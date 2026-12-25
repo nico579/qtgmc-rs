@@ -79,7 +79,7 @@ pub fn interpolate(fields: &Fields, edi: &EdiSettings, rough: Option<&Clip>, s: 
     }
     let chroma = if clip.fmt.is_gray() { "" } else { edi.chroma.as_str() };
     let planes = planes_of(&clip.fmt, chroma.is_empty());
-    let nnedi3 = || nnedi3::bob(clip, s.tff, &planes, &nnedi3_params(edi, s));
+    let nnedi3 = || nnedi3::bob(clip, s.tff, &planes, &nnedi3_params(edi, s), s.gpu);
     let eedi3 = |guide: Option<&Clip>| eedi3::bob(clip, s.tff, &planes, &eedi3_params(edi, s), guide);
     let image = match edi.mode.as_str() {
         "nnedi3" => fields.in_order(nnedi3()?),
@@ -97,7 +97,7 @@ pub fn interpolate(fields: &Fields, edi: &EdiSettings, rough: Option<&Clip>, s: 
         "bob" => bob(clip, s),
         "nnedi3" => {
             let small = nnedi3::Params { nsize: 4, nns: 0, qual: 1, ..nnedi3_params(edi, s) };
-            nnedi3::bob(clip, s.tff, &[1, 2], &small)?
+            nnedi3::bob(clip, s.tff, &[1, 2], &small, s.gpu)?
         }
         // havsfunc continue, avec une chroma que znedi3 n'a jamais écrite.
         _ => return Err(format!("QTGMC: ChromaEdi='{chroma}' does not exist ('nnedi3', 'bob' or nothing)")),

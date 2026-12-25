@@ -27,10 +27,10 @@ const PAIRS: [usize; 5] = [16, 32, 64, 128, 256];
 
 pub struct Predictor {
     /// La fenêtre : ses colonnes et ses lignes.
-    w: usize,
-    h: usize,
+    pub(super) w: usize,
+    pub(super) h: usize,
     /// Un réseau, ou deux dont on prend la moyenne.
-    networks: Vec<Network>,
+    pub(super) networks: Vec<Network>,
 }
 
 /// Un réseau. Ses neurones sont rangés d'un trait : ceux qui disent le crédit, puis ceux qui

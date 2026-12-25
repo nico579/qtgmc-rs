@@ -814,7 +814,9 @@ en entiers de 16 bits, plus vite, mais ne rendent pas les mêmes octets ; les no
 [AviSynth+](https://github.com/AviSynth/AviSynthPlus) (GPL 2) n'apportent rien de plus aux
 petits étages. Sur carte graphique, QTGMC existe en CUDA
 ([AviSynthCUDAFilters](https://github.com/nekopanda/AviSynthCUDAFilters)) et en OpenCL
-([QSVEnc](https://github.com/rigaya/QSVEnc)), avec d'autres images en sortie. Reste
+([QSVEnc](https://github.com/rigaya/QSVEnc)), avec d'autres images en sortie, et en Vulkan
+([emcodem](https://forum.doom9.org/showthread.php?t=187172)), au bit près ou presque ; ce que le
+port confie à la carte est raconté dans [`carte-graphique.md`](carte-graphique.md). Reste
 [vs-dfttest2](https://github.com/AmusementClub/vs-dfttest2), que sa licence GPL 3 interdit
 de joindre à FFT3DFilter, qui est en GPL 2 sans « ou ultérieure ».
 

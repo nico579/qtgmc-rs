@@ -40,8 +40,8 @@ Les autres défauts trouvés, tous corrigés :
   trames ;
 - `Border=True` prolongeait toute image ligne par ligne ; quand la source la dit
   entrelacée, il faut le faire trame par trame ;
-- `EdiExt` et `opencl=True` étaient acceptés, puis ignorés. Le premier fait maintenant
-  ce qu'il promet, le second est refusé.
+- `EdiExt` et `opencl=True` étaient acceptés, puis ignorés. L'un et l'autre font maintenant
+  ce qu'ils promettent.
 
 Sur le programme corrigé, 4 200 tirages nouveaux ont donné 3 007 sorties identiques et 652
 refus communs. 480 cas étaient mis de côté d'avance, parce que la référence y lit une
@@ -69,8 +69,8 @@ Le port s'arrête alors avec un message qui nomme ce qui manque.
   donner de graine, et AddGrain prend alors l'heure : deux lancements de havsfunc ne se
   ressemblent pas, et il n'y a pas d'octets à reproduire. `NoiseDeint=bob`, celui de
   `NoisePreset='Slow'`, est porté.
-- **`Denoiser='knlmeanscl'`** et **`opencl=True`**, qui calculent sur la carte
-  graphique, et que -Vit- n'avait pas.
+- **`Denoiser='knlmeanscl'`**, un débruiteur fait pour la carte graphique, que -Vit-
+  n'avait pas.
 - **Le 4:1:1**, celui du DV NTSC. MVTools le refuse aussi : havsfunc ne le traite pas
   davantage. Quand le programme ouvre la vidéo lui-même, il la fait convertir en 4:2:2 par
   ffmpeg, ce qui ne touche que les colonnes et ne mêle donc pas les trames. Dans un tube,
@@ -108,6 +108,12 @@ elle est entrelacée, et dans quel ordre ; znedi3 croit cette marque plutôt que
 `InputType=3` sur des images marquées entrelacées devient sans le dire `InputType=2`.
 Dans le port, comme dans le QTGMC d'AviSynth, le réglage l'emporte : `TFF` donné est
 obéi, et une entrée d'`InputType` 1 à 3 est tenue pour progressive.
+
+Une autre tient à la carte graphique. Avec `opencl=True`, havsfunc change de greffons :
+NNEDI3CL et EEDI3CL y remplacent znedi3 et EEDI3m, et rien ne dit que leurs octets soient les
+mêmes. Le port, lui, ne change que d'exécutant. La carte y refait les calculs de znedi3 au bit
+près, et la sortie est celle qu'on aurait eue sans elle ; EEDI3 reste au processeur. Le travail
+est raconté dans [`carte-graphique.md`](carte-graphique.md).
 
 ## Ce que havsfunc avait déjà changé
 

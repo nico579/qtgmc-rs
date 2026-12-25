@@ -30,6 +30,8 @@ pub struct Cli {
     /// .y4m gets the raw frames.
     pub output: PathBuf,
     /// QTGMC settings as Key=Value, under the names havsfunc gives them.
+    ///
+    /// Among them, opencl=True lets the graphics card do part of the work: the same frames, sooner.
     #[arg(value_name = "KEY=VALUE")]
     pub params: Vec<String>,
     #[arg(last = true, value_name = "FFMPEG OPTIONS")]

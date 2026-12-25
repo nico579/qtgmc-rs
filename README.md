@@ -52,6 +52,13 @@ both. The processor does about half the work. If the video is 4:2:2, as many dig
 makes 43, against 25 and 15. This was [measured](docs/verification.md#la-vitesse) on a public clip,
 and anyone can do it again.
 
+**It can also share the work with the graphics card**, and the frames are still the same, byte for
+byte. Add `opencl=True`: even the modest chip of that little laptop takes it from 52 frames a second
+to 72. [One page](docs/carte-graphique.md), in French, tells what the card is given to do, and how
+we know that it does it right. So far we have tried it on an Intel chip only. Nothing in it is
+peculiar to Intel, though, and the program puts any card through an examination before trusting it
+with the film.
+
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
 tells every step to someone who knows nothing about it, and [one page](docs/ecarts.md), in French,
@@ -62,12 +69,12 @@ one step of a longer restoration, made of other filters you tune while watching 
 preview window; or if your setup works and you are happy with it. If you would rather have buttons
 than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, and
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), on Windows, macOS and Linux, run QTGMC
-for you. And if you would like your graphics card to do the work, and can do without QTGMC's exact
-frames, look at rigaya's encoders, [NVEncC](https://github.com/rigaya/NVEnc) for Nvidia,
-[QSVEncC](https://github.com/rigaya/QSVEnc) for Intel and
-[VCEEncC](https://github.com/rigaya/VCEEnc) for AMD: they read the video, deinterlace it and encode
-it by themselves, and since the spring of 2026 their `--vpp-rtgmc` filter is a QTGMC of their own,
-relaxed to suit the card.
+for you. And if you have a powerful graphics card, would like it to do everything, and can do
+without QTGMC's exact frames, look at rigaya's encoders,
+[NVEncC](https://github.com/rigaya/NVEnc) for Nvidia, [QSVEncC](https://github.com/rigaya/QSVEnc)
+for Intel and [VCEEncC](https://github.com/rigaya/VCEEnc) for AMD: they read the video, deinterlace
+it and encode it by themselves, and since the spring of 2026 their `--vpp-rtgmc` filter is a QTGMC
+of their own, relaxed to suit the card.
 
 ## Install
 
@@ -175,6 +182,7 @@ The number of frames does not change. If some teeth remain, try `InputType=2 TFF
 | To | Add |
 |---|---|
 | go three times as fast | `Preset=Faster` |
+| have the graphics card help, for the same frames | `opencl=True` |
 | get a gentler picture, without rims around the edges | `Sharpness=0.4` |
 | get a crisper picture | `Sharpness=1.2 SLMode=1` |
 | calm a picture that still shimmers | `TR2=3` |
@@ -249,8 +257,9 @@ the one Windows usually opens, damages the frames that pass from one program to 
 ## What it does not do
 
 - **More than 8 bits per component.** It stops, and gives the option that has ffmpeg convert the video.
-- **Compute on the graphics card**: `opencl=True` and `Denoiser=knlmeanscl` are refused. So is
-  `NoiseDeint=generate`: it draws random noise, and the original itself never gives the same twice.
+- **Two of the settings for noise**: `Denoiser=knlmeanscl`, a denoiser made for graphics cards, and
+  `NoiseDeint=generate`, which draws random noise, so that the original itself never gives the same
+  twice.
 - **Films.** A film made for the cinema is not interlaced video. On a European DVD, the two fields
   of a frame usually come from the same moment, and there is nothing to deinterlace; on an American
   DVD, they are spread over several frames, and that is a job for ffmpeg's `fieldmatch` and
@@ -301,6 +310,8 @@ In French:
   measurements of speed.
 - [`docs/pipeline-qtgmc.md`](docs/pipeline-qtgmc.md): the original chain, operation by operation,
   and how it was made fast.
+- [`docs/carte-graphique.md`](docs/carte-graphique.md): what `opencl=True` gives the graphics card to
+  do, and why the frames do not change.
 - [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
   [`docs/debruiteurs.md`](docs/debruiteurs.md) and [`docs/arm.md`](docs/arm.md): the arithmetic of
   each plugin, and the port to Apple's chips.

@@ -821,6 +821,27 @@ l'autre. Seuls les calculs vectoriels s'écrivent à part pour chacun, car leurs
 se correspondent pas une à une ; c'est peu de chose, et les images sont les mêmes à l'octet
 près. L'histoire de ce travail est dans [`arm.md`](arm.md).
 
+### La carte graphique
+
+Presque tous les ordinateurs contiennent un second calculateur, la **puce graphique**, conçue pour
+dessiner les jeux. Il ne ressemble pas au premier. Le processeur est un petit groupe d'artisans, à
+qui l'on peut confier un travail où chaque geste dépend du précédent. La puce graphique est une
+foule : des centaines d'ouvriers lents, qui font tous le même geste au même moment. Donnez-leur cent
+mille pixels qui ne se doivent rien, la foule l'emporte. Demandez-leur de suivre un chemin où chaque
+pas dépend du dernier, et presque tous attendront.
+
+Notre chaîne contient les deux sortes de travail. NNEDI3 devine chaque pixel à part, sans rien
+demander aux autres : c'est l'affaire de la foule. La recherche de proche en proche va d'un carré au
+suivant, et chacun part de ce que le précédent a trouvé : c'est celle de l'artisan. Avec le réglage
+`opencl=True`, le programme partage ainsi, et les deux travaillent en même temps.
+[OpenCL](https://www.khronos.org/opencl/) est la langue commune à toutes ces puces ; Apple l'a
+proposée en 2008.
+
+Reste à savoir si la foule arrondit comme l'artisan, et la section suivante dira pourquoi cela
+compte. On l'y a obligée. Et comme promettre n'est pas tenir, le programme lui fait passer un examen
+avant de lui confier le film : qu'elle se trompe d'un seul pixel, et le processeur garde tout pour
+lui. Le reste de l'histoire est dans [`carte-graphique.md`](carte-graphique.md).
+
 ### Le même résultat, à l'octet près
 
 Ce programme promet de rendre les mêmes images que les scripts d'origine. Non pas des images
@@ -901,6 +922,7 @@ n'ouvrira que par curiosité, sont dans les autres fichiers.
 | Ne calculer que ce qu'on demande | `src/clip.rs`, puis `node.rs` et `render.rs` dans son dossier | |
 | Les tubes et leur fenêtre | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
 | Trente-deux pixels d'un coup | `src/simd.rs`, les fichiers `avx2.rs`, `x86.rs` et `neon.rs` | |
+| La carte graphique | `src/nnedi3/gpu.rs` et `src/nnedi3/kernels.cl`, puis `src/opencl.rs` | `opencl`, `device` |
 
 Le détail de chaque opération, avec les mesures et les essais manqués, est dans
 [`pipeline-qtgmc.md`](pipeline-qtgmc.md) ; l'arithmétique de NNEDI3, dans
@@ -1001,6 +1023,8 @@ vérifient ici :
 - **Pixel** : un petit carré uni de l'image.
 - **Poids** : le nombre de voix qu'on donne à chacun dans une moyenne.
 - **Progressive** : se dit d'une vidéo dont chaque image a été prise d'un seul coup.
+- **Puce graphique** : le second calculateur d'un ordinateur, une foule de petits processeurs qui
+  font tous le même geste. Quand elle a sa propre mémoire, on parle plutôt de carte.
 - **Réaffûter**, raviver : renforcer les détails fins.
 - **Réseau de neurones** : un ensemble de questions posées à un morceau d'image, dont les
   coefficients ont été réglés sur des exemples.

@@ -75,10 +75,42 @@ fn round_to_12_bits(x: f64) -> f32 {
     f64::from_bits((x.to_bits() + unit / 2) & !(unit - 1)) as f32
 }
 
+/// Tout ce que ce processeur peut répondre, pour qui doit l'imiter (`nnedi3::gpu`).
+///
+/// Chez Intel comme chez AMD, la réponse ne dépend que des douze premiers bits de la mantisse, puis suit
+/// l'exposant. Il suffit donc de l'interroger une fois par tranche : 4 096 fois entre 1 et 2 pour l'inverse,
+/// puis 8 192 fois entre 1 et 4 pour celui de la racine, qui ne se retrouve que d'une puissance de quatre à
+/// l'autre. D'un processeur qui ferait autrement, on ne rend rien.
+pub(crate) fn estimate_tables() -> Option<Vec<u32>> {
+    const SLICE: u32 = 1 << 11;
+    let table = |slices: u32, estimate: fn(f32) -> f32| {
+        let answer = move |i: u32| estimate(f32::from_bits(1f32.to_bits() + i)).to_bits();
+        (0..slices).map(move |s| Some(answer(s * SLICE)).filter(|&a| a == answer((s + 1) * SLICE - 1)))
+    };
+    table(1 << 12, rcp_estimate).chain(table(1 << 13, rsqrt_estimate)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_util::Fnv;
+
+    /// Les tables disent tout : on y retrouve la réponse du processeur, quel que soit le nombre. La lecture est
+    /// celle de `nnedi3/kernels.cl`.
+    #[test]
+    fn tables_hold_every_estimate() {
+        let tables = estimate_tables().unwrap();
+        let mut draws = crate::test_util::Lcg(2027);
+        for _ in 0..1_000_000 {
+            let x = f32::from_bits((draws.below(200) as u32 + 20) << 23 | draws.below(1 << 23) as u32);
+            let bits = x.to_bits().wrapping_sub(1f32.to_bits());
+            let inverse = tables[(bits >> 11 & 0xFFF) as usize].wrapping_sub(bits & 0xFF80_0000);
+            let halved = (bits as i32 >> 24 << 23) as u32;
+            let inverse_root = tables[4096 + (bits >> 11 & 0x1FFF) as usize].wrapping_sub(halved);
+            assert_eq!(inverse, rcp_estimate(x).to_bits(), "1/{x}");
+            assert_eq!(inverse_root, rsqrt_estimate(x).to_bits(), "1/√{x}");
+        }
+    }
 
     /// Les formules rendent, bit pour bit, les réponses d'un processeur Intel, sur toutes les mantisses.
     /// Un autre processeur x86 a ses propres tables, et il n'y a alors rien à comparer.

@@ -104,7 +104,7 @@ fn check_height(input: &Clip, s: &Settings) -> Result<(), String> {
     }
     Err(format!(
         "SeparateFields: clip height must be mod 2 in the smallest subsampled plane \
-         ({h} lignes : rognez à un multiple de {multiple})"
+         ({h} lines: crop to a multiple of {multiple})"
     ))
 }
 
