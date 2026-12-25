@@ -33,8 +33,10 @@ machine; delete it when you no longer want it. One short command is enough, for 
 hundred. It starts at once, where most of the plugins that open videos first read the whole file to
 index it, and it shares the work between the processor's cores by itself.
 
-**Yet these are the same frames,** to the pixel, and the same 89 settings under the same names:
-what has been written about QTGMC since 2010 still applies.
+**Yet these are the same frames:** those of havsfunc to the pixel, and those of the original script,
+under AviSynth, to within one level out of 255 on average,
+[neither being truer than the other](docs/ecarts.md#loriginal-exécuté). They are also the same 89
+settings, under the same names: what has been written about QTGMC since 2010 still applies.
 
 **And they will stay so.** A workshop is alive, and its parts change. havsfunc
 [dropped QTGMC](https://github.com/HomeOfVapourSynthEvolution/havsfunc/releases/tag/r34) in
@@ -43,12 +45,12 @@ another picture. Since [its version R80](https://github.com/vapoursynth/vapoursy
 of September 2026, VapourSynth no longer loads the plugins made for its old interface. This file
 depends on neither, and will give in ten years what it gives today.
 
-**It is faster than havsfunc.** On a small laptop of 2018 (Intel i3-8130U, two cores), it makes
-43 frames a second out of a 704 by 576 video where havsfunc makes 25, with the ordinary settings,
-and 144 against 85 with `Preset=Faster`. The processor does about half the work. If the video is
-4:2:2, as many digitised tapes are, the gap widens: 38 against 13. This was
-[measured](docs/verification.md#la-vitesse) on a public clip, and anyone can do it again. We have
-not measured it against AviSynth, and so shall say nothing about that.
+**It is faster than either.** On a small laptop of 2018 (Intel i3-8130U, two cores), with the
+ordinary settings, it makes 52 frames a second out of a 704 by 576 video, where QTGMC makes 30 under
+AviSynth+ and 29 under VapourSynth, with havsfunc. With `Preset=Faster`, it is 166 against 94 for
+both. The processor does about half the work. If the video is 4:2:2, as many digitised tapes are, it
+makes 43, against 25 and 15. This was [measured](docs/verification.md#la-vitesse) on a public clip,
+and anyone can do it again.
 
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)

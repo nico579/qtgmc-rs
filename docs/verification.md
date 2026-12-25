@@ -142,7 +142,8 @@ Une même graine redonne les mêmes cas. Avec `--noise`, il tire aussi le débru
 
 Pour savoir ce que pèse une différence entre havsfunc et le script d'AviSynth,
 `tools/havsfunc_original.py` remet dans havsfunc les pièces de l'original, une à une ou toutes
-ensemble, et calcule la sortie.
+ensemble, et calcule la sortie. Le script d'AviSynth lui-même tourne avec
+`tools/bench_speed.py --avisynth`, dont il est question [plus bas](#la-vitesse).
 
 ## Sans VapourSynth
 
@@ -212,43 +213,57 @@ deux :
     ffmpeg -i soccer_i.y4m -vf format=yuv422p -f yuv4mpegpipe soccer_422.y4m
 
     python -I tools/bench_speed.py soccer_i.y4m HAVSFUNC_DIR VSPIPE \
-        target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR
+        target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR \
+        --avisynth LOADER.avs --ffmpeg FFMPEG
 
-Les deux programmes reçoivent les mêmes images et jettent leur sortie. Ils passent chacun à leur
-tour, trois fois sur 20 images et trois fois sur 200 ; on garde les médianes, et l'écart entre les
-deux longueurs donne la cadence, sans le temps du démarrage. Avant chaque mesure, l'outil s'assure
-que leurs sorties sont les mêmes. Voici ce qu'on obtient sur un portable à processeur Intel
-i3-8130U, de 2018 (deux cœurs, quatre fils), que rien d'autre n'occupait. Les deux dernières
-colonnes disent ce qu'il en coûte de temps de processeur pour 100 images, et de mémoire ; le
-premier nombre est celui du port, le second celui de havsfunc.
+Trois programmes reçoivent les mêmes images et jettent leur sortie : le port, QTGMC sous AviSynth+,
+et havsfunc r33 sous VapourSynth. Ils passent chacun à leur tour, trois fois sur 20 images et trois
+fois sur 200, et mènent à tour de rôle, car un processeur va plus vite quand il est frais ; on garde
+les médianes, et l'écart entre les deux longueurs donne la cadence, sans le temps du démarrage.
+Voici ce qu'on obtient sur un portable à processeur Intel i3-8130U, de 2018 (deux cœurs, quatre
+fils), que rien d'autre n'occupait. Les deux dernières colonnes disent ce qu'il en coûte de temps de
+processeur pour 100 images, et de mémoire, aux trois programmes dans le même ordre.
 
-| Réglages | Port (images/s) | havsfunc r33 | Rapport | Processeur (s) | Mémoire (Mo) |
+| Réglages | Port (images/s) | AviSynth+ | havsfunc r33 | Processeur (s) | Mémoire (Mo) |
 |---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 42,7 | 25,2 | 1,69 | 6,9 / 14,4 | 508 / 429 |
-| `Preset=Slow` | 58,1 | 38,8 | 1,50 | 4,7 / 9,5 | 398 / 414 |
-| `Preset=Medium` | 82,1 | 50,6 | 1,62 | 3,4 / 7,5 | 272 / 277 |
-| `Preset=Fast` | 123,0 | 65,8 | 1,87 | 2,9 / 6,0 | 242 / 243 |
-| `Preset=Faster` | 144,4 | 85,4 | 1,69 | 2,3 / 4,4 | 232 / 267 |
-| `Preset="Very Fast"` | 164,1 | 95,5 | 1,72 | 2,1 / 3,9 | 231 / 265 |
-| `Preset="Super Fast"` | 170,4 | 137,6 | 1,24 | 2,1 / 2,8 | 180 / 255 |
-| `Preset="Ultra Fast"` | 164,9 | 137,3 | 1,20 | 2,2 / 2,8 | 179 / 256 |
-| `Preset=Draft` | 900 | 376 | 2,39 | 0,4 / 1,0 | 107 / 234 |
+| ordinaires (`Preset=Slower`) | 52,5 | 30,4 | 29,4 | 6,2 / 13,2 / 13,6 | 507 / 507 / 425 |
+| `Preset=Slow` | 65,9 | 47,3 | 43,3 | 4,3 / 8,8 / 9,2 | 398 / 408 / 412 |
+| `Preset=Medium` | 87,9 | 56,8 | 55,2 | 3,3 / 7,3 / 7,2 | 272 / 313 / 276 |
+| `Preset=Fast` | 127,6 | 67,4 | 68,6 | 2,7 / 6,1 / 5,8 | 241 / 255 / 244 |
+| `Preset=Faster` | 166,4 | 94,5 | 93,6 | 2,1 / 4,3 / 4,3 | 231 / 209 / 263 |
+| `Preset="Very Fast"` | 176,0 | 109,7 | 105,8 | 2,0 / 3,7 / 3,8 | 231 / 219 / 266 |
+| `Preset="Super Fast"` | 198,8 | 139,2 | 149,4 | 2,0 / 2,9 / 2,7 | 180 / 164 / 251 |
+| `Preset="Ultra Fast"` | 198,3 | 142,7 | 150,6 | 2,0 / 2,8 / 2,7 | 179 / 162 / 251 |
+| `Preset=Draft` | 887 | 581 | 417 | 0,4 / 0,6 / 0,9 | 107 / 96 / 235 |
 
 La même vidéo en 4:2:2, le format de beaucoup de cassettes numérisées :
 
-| Réglages | Port (images/s) | havsfunc r33 | Rapport | Processeur (s) | Mémoire (Mo) |
+| Réglages | Port (images/s) | AviSynth+ | havsfunc r33 | Processeur (s) | Mémoire (Mo) |
 |---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 38,2 | 12,9 | 2,96 | 8,3 / 28,3 | 670 / 552 |
-| `ThSCD1=300 ChromaMotion=False` | 46,2 | 27,9 | 1,66 | 6,9 / 13,5 | 567 / 533 |
-| `Preset=Faster` | 136,0 | 73,0 | 1,86 | 2,5 / 5,3 | 287 / 326 |
+| ordinaires (`Preset=Slower`) | 43,5 | 24,9 | 14,6 | 7,8 / 16,1 / 27,0 | 670 / 595 / 552 |
+| `ThSCD1=300 ChromaMotion=False` | 51,4 | 31,3 | 30,5 | 6,2 / 12,5 / 13,1 | 564 / 549 / 532 |
+| `Preset=Faster` | 143,2 | 76,8 | 75,7 | 2,5 / 5,3 / 5,3 | 288 / 252 / 324 |
 
-L'écart se creuse en 4:2:2 quand la chroma prend part à la recherche du mouvement. Ses blocs y ont
-8 pixels sur 16, une taille que MVTools v24, sur un PC, ne sait comparer qu'un pixel après l'autre.
+Le port va donc de 1,4 à 1,9 fois plus vite que QTGMC sous AviSynth+, et de 1,3 à 3 fois plus vite que
+havsfunc. L'écart avec havsfunc se creuse en 4:2:2 quand la chroma prend part à la recherche du
+mouvement : ses blocs y ont 8 pixels sur 16, une taille que MVTools v24, celui de VapourSynth, ne sait
+comparer, sur un PC, qu'un pixel après l'autre. Le MVTools d'AviSynth n'a pas cette faiblesse.
+
+Le port et havsfunc rendent les mêmes octets, et l'outil s'en assure avant chaque mesure. AviSynth+,
+non : ses greffons n'arrondissent pas comme ceux de VapourSynth, et ses images s'écartent des nôtres
+d'environ un niveau sur 255 ([`ecarts.md`](ecarts.md) dit d'où cela vient). Mais c'est bien le même
+travail, à deux réglages près. Son préréglage Ultra Fast part de Yadif : on lui a demandé
+`EdiMode=NNEDI3`, comme aux deux autres. Et il nous laisse le soin de partager le calcul entre les
+cœurs : on a essayé une vingtaine de réglages, et gardé celui qui lui allait le mieux sur cette
+machine, `Prefetch(6)` à la fin du script et `EdiThreads=1` dans QTGMC. C'était l'atelier de décembre
+2026 : AviSynth+ 3.7.6, MVTools 2.7.50, MaskTools 2.3, RgTools 1.3, NNEDI3 0.9.4.70, et le QTGMC 3.396s
+qu'entretient real.finder.
 
 Ces nombres ne valent que pour cette vidéo et cette machine. Une image floue ou bruitée ménage NNEDI3
-et change les proportions ; un processeur qui a plus de cœurs aussi. Ils ne comptent ni la lecture de
-la vidéo d'origine, ni son enregistrement, qui peut demander à lui seul autant de travail. Et ils ne
-disent rien d'AviSynth, que nous n'avons pas mesuré.
+et change les proportions ; un processeur qui a plus de cœurs aussi. Ce portable lui-même change
+d'allure : ses cadences bougent parfois de 20 % d'un jour à l'autre, les rapports beaucoup moins. Et
+l'on ne compte ici ni la lecture de la vidéo d'origine, ni son enregistrement, qui peut demander à lui
+seul autant de travail.
 
 ## Les images en vol, et le tube
 

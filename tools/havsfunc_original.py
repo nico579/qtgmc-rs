@@ -10,6 +10,7 @@ PIECES is "none" (r33 as it is, hence the bytes of the port), "all", or a comma-
     brightness  the search clip keeps its brightness: no DitherLumaRebuild
     margin      a margin of 8 pixels around the frame, not of one block
     nine        the repairs take the average of nine points, RemoveGrain(20)
+    bell        the Gaussian blurs reach four neighbours on both sides: fmtconv drops the last one of one side
     lambda      ShutterBlur 2 and 3 refine the vectors with Lambda, not rLambda
 
 It needs the Python of the reference environment, like compare_havsfunc.py.
@@ -22,7 +23,7 @@ import types
 
 import vapoursynth as vs
 
-PIECES = ("cuts", "brightness", "margin", "nine", "lambda")
+PIECES = ("cuts", "brightness", "margin", "nine", "bell", "lambda")
 
 
 def replace(text, old, new):
@@ -55,6 +56,18 @@ def nine_points(clip, op, planes):
     return vs.core.std.Expr([clip, mean], [f"x y {op}" if p in planes else "" for p in range(count)])
 
 
+def symmetric_blur(resize):
+    """Le Resize de havsfunc, dont le noyau gaussien garde ses quatre voisins de chaque côté."""
+    def blur(clip, w, h, *args, kernel=None, a1=None, **rest):
+        if kernel != "gauss":
+            return resize(clip, w, h, *args, kernel=kernel, a1=a1, **rest)
+        bell = [round(1000 * 2 ** (-a1 / 10 * k * k)) for k in range(-4, 5)]
+        wide = clip.fmtc.bitdepth(bits=16).std.Convolution(bell, mode="h").std.Convolution(bell, mode="v")
+        return wide.fmtc.bitdepth(bits=clip.format.bits_per_sample, dmode=1)
+
+    return blur
+
+
 def original(havs_dir, pieces):
     """Le module havsfunc, une fois les pièces remises."""
     path = os.path.join(havs_dir, "havsfunc.py")
@@ -74,6 +87,8 @@ def original(havs_dir, pieces):
     module.__file__ = path
     sys.path.insert(0, havs_dir)  # ses modules mvsfunc et adjust
     exec(compile(text, path, "exec"), module.__dict__)
+    if "bell" in pieces:
+        module.Resize = symmetric_blur(module.Resize)
     if "cuts" in pieces:
 
         def average_frames(clip, weights, scenechange=None, planes=None):

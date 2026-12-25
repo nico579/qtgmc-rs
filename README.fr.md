@@ -37,8 +37,11 @@ pour cent. Il commence aussitôt, quand la plupart des greffons qui ouvrent les 
 d'abord le fichier entier pour en dresser l'index, et il partage lui-même le travail entre les
 cœurs du processeur.
 
-**Ce sont pourtant les mêmes images,** au pixel près, et les mêmes 89 réglages sous les mêmes
-noms : ce qu'on a écrit sur QTGMC depuis 2010 sert toujours.
+**Ce sont pourtant les mêmes images :** celles de havsfunc au pixel près, et celles du script
+d'origine, sous AviSynth, à un niveau sur 255 près en moyenne,
+[sans que les unes soient plus fidèles que les autres](docs/ecarts.md#loriginal-exécuté). Ce sont
+aussi les mêmes 89 réglages, sous les mêmes noms : ce qu'on a écrit sur QTGMC depuis 2010 sert
+toujours.
 
 **Et elles le resteront.** Un atelier vit, et ses pièces changent. havsfunc
 [a retiré QTGMC](https://github.com/HomeOfVapourSynthEvolution/havsfunc/releases/tag/r34) en
@@ -47,12 +50,12 @@ autre image. Depuis [sa version R80](https://github.com/vapoursynth/vapoursynth/
 de septembre 2026, VapourSynth ne charge plus les greffons faits pour son ancienne interface. Ce
 fichier-ci ne dépend ni de l'un ni de l'autre, et donnera dans dix ans ce qu'il donne aujourd'hui.
 
-**Il va plus vite que havsfunc.** Sur un petit portable de 2018 (Intel i3-8130U, deux cœurs), il
-rend 43 images par seconde d'une vidéo de 704 pixels sur 576 quand havsfunc en rend 25, avec les
-réglages ordinaires, et 144 contre 85 avec `Preset=Faster`. Le processeur y travaille environ
-moitié moins. Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, l'écart se
-creuse : 38 contre 13. La [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun
-peut la refaire. Nous ne l'avons pas faite contre AviSynth, et n'en dirons donc rien.
+**Il va plus vite que l'un et l'autre.** Sur un petit portable de 2018 (Intel i3-8130U, deux
+cœurs), avec les réglages ordinaires, il rend 52 images par seconde d'une vidéo de 704 pixels sur
+576, quand QTGMC en rend 30 sous AviSynth+ et 29 sous VapourSynth, avec havsfunc. Avec
+`Preset=Faster`, c'est 166 contre 94 pour les deux. Le processeur y travaille environ moitié moins.
+Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 43, contre 25 et 15. La
+[mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la refaire.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)

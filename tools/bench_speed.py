@@ -1,14 +1,16 @@
-"""Speed of the port against the QTGMC of havsfunc r33, run by vspipe.
+"""Speed of the port against the QTGMC of havsfunc r33, run by vspipe, and that of AviSynth+ on request.
 
-Both programs read the same y4m file and throw their output away, each with its default parallelism: as
-many threads as the processor offers. Every case runs on SHORT then LONG input frames, RUNS times each, the
-two programs taking turns so that a warming processor weighs on both alike; medians are kept. The gap
-between the two lengths gives the steady rate, start-up excluded (VapourSynth and havsfunc on one side, the
-weights of NNEDI3 on both), and the start-up follows. The CPU time and the peak working set of the process
-are read at LONG.
+The programs read the same frames and throw their output away. The port and havsfunc keep their default
+parallelism: as many threads as the processor offers. Every case runs on SHORT then LONG input frames, RUNS
+times each, the programs taking turns, and the lead in turn, so that a warming processor weighs on all alike;
+medians are kept. The gap between the two lengths gives the steady rate, start-up excluded (loading the
+plugins and the script, the weights of NNEDI3), and the start-up follows. The CPU time and the peak working
+set of the process are read at LONG.
 
-Before a case is timed, a warm-up run of SHORT frames writes both outputs and checks that they are
-identical: the two programs do the same work, and the caches (BestSource's index, the file) are warm.
+Before a case is timed, a warm-up run of SHORT frames writes the outputs. Those of the port and of havsfunc
+must be identical: the two programs do the same work, and the caches (BestSource's index, the file) are warm.
+That of AviSynth+, whose script and plugins have a history of their own, comes close without being identical:
+its PSNR against the port says how close.
 
 It needs the reference environment (VapourSynth R76, havsfunc r33 and its plugins, BestSource) and the port
 built with --release. Windows only: CPU time and memory are read through the Win32 API once the process has
@@ -18,12 +20,18 @@ in Scripts: it would be the one measured.
 Usage: python -I tools/bench_speed.py INPUT.y4m HAVSFUNC_DIR VSPIPE \\
            target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR [CASES]
            [--short 20] [--long 200] [--runs 3]
+           [--avisynth LOADER.avs --ffmpeg FFMPEG --prefetch 6 --edithreads 1]
 
 CASES has the format of tools/cases; without it, the presets are measured.
+
+LOADER.avs is an AviSynth script that loads masktools2, mvtools2, RgTools and nnedi3, then imports
+Zs_RF_Shared.avsi and QTGMC.avsi. FFMPEG runs it, and finds AviSynth.dll in its own folder or in System32.
+The best values of --prefetch and --edithreads depend on the processor: try a few before measuring.
 """
 import argparse
 import ctypes
 import os
+import re
 import shlex
 import statistics
 import subprocess
@@ -32,7 +40,7 @@ from ctypes import wintypes
 
 VPY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qtgmc_bench.vpy")
 DEFAULT = ['Preset=Slower', 'Preset=Slow', 'Preset=Medium', 'Preset=Fast', 'Preset=Faster', 'Preset="Very Fast"',
-           'Preset="Super Fast"', 'Preset="Ultra Fast"', 'Preset=Draft']
+           'Preset="Super Fast"', 'Preset="Ultra Fast" EdiMode=NNEDI3', 'Preset=Draft']
 
 
 class Counters(ctypes.Structure):
@@ -85,6 +93,13 @@ def frames_in(path):
     return (os.path.getsize(path) - len(head)) // (len(b"FRAME\n") + (w * h + chroma) * depth)
 
 
+def psnr(ffmpeg, one, other):
+    """Ressemblance de deux y4m, en décibels, sur toutes les images et tous les plans."""
+    log = subprocess.run([ffmpeg, "-hide_banner", "-i", one, "-i", other, "-lavfi", "psnr", "-f", "null", "-"],
+                         capture_output=True, text=True, errors="replace").stderr
+    return re.search(r"PSNR .*average:(\S+)", log)[1]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("source", "havs", "vspipe", "exe", "diff", "tmp"):
@@ -93,8 +108,12 @@ def main():
     ap.add_argument("--short", type=int, default=20)
     ap.add_argument("--long", type=int, default=200)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--avisynth", metavar="LOADER.avs")
+    ap.add_argument("--ffmpeg", default="ffmpeg")
+    ap.add_argument("--prefetch", type=int, default=6)
+    ap.add_argument("--edithreads", type=int, default=1)
     a = ap.parse_args()
-    exe, diff = os.path.abspath(a.exe), os.path.abspath(a.diff)  # CreateProcess de Windows
+    exe, diff, tmp = (os.path.abspath(p) for p in (a.exe, a.diff, a.tmp))  # CreateProcess de Windows
     if a.cases:
         with open(a.cases, encoding="utf-8") as f:
             lines = [ln for ln in f if ln.strip() and not ln.lstrip().startswith("#")]
@@ -108,45 +127,69 @@ def main():
         return [a.vspipe, "-c", "y4m", "-a", f"src={a.source}", "-a", f"n={n}", "-a", f"havs={a.havs}",
                 "-a", "args=" + " ".join(shlex.quote(x) for x in args), VPY, out]
 
+    avi = os.path.join(tmp, "speed.avi")
+    with open(a.source, "rb") as f:
+        packed = b" C422" in f.readline()  # une 4:2:2 brute voyage dans un AVI en YUY2
+
+    def avisynth(args, n, out):
+        """Écrit le script, qui ne reçoit pas d'arguments, et le fait lire par ffmpeg."""
+        def literal(arg):
+            name, value = arg.split("=", 1)
+            return arg if re.fullmatch(r"-?[\d.]+|true|false", value, re.I) else f'{name}="{value}"'
+
+        settings = ", ".join([*map(literal, args), f"EdiThreads={a.edithreads}"])
+        script = [f'Import("{os.path.abspath(a.avisynth)}")', f'AviSource("{avi}", audio=false)', f"Trim(0, -{n})",
+                  "AssumeTFF()", *(["ConvertToYV16()"] if packed else []), f"QTGMC({settings})",
+                  f"Prefetch({a.prefetch})"]
+        path = os.path.join(tmp, "speed.avs")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(script) + "\n")
+        sink = ["-c", "copy", "-f", "null", "-"] if out == "-" else ["-f", "yuv4mpegpipe", "-y", out]
+        return [a.ffmpeg, "-v", "error", "-i", path, "-map", "0:v", *sink]
+
+    programs = {"port": port, "havsfunc": havs}
+    if a.avisynth:
+        programs["AviSynth+"] = avisynth
+        pixels = ["-pix_fmt", "yuyv422", "-vtag", "YUY2"] if packed else ["-pix_fmt", "yuv420p", "-vtag", "I420"]
+        subprocess.run([a.ffmpeg, "-v", "error", "-y", "-i", a.source, "-c:v", "rawvideo", *pixels, avi], check=True)
+
+    names = list(programs)
     print(f"{a.source}: {frames_in(a.source)} frames; runs of {a.short} and {a.long}, "
           f"{a.runs} of each, taking turns; medians", flush=True)
     for line in lines:
         args = shlex.split(line)
         label = " ".join(args)
-        # Échauffement : les deux sorties à la longueur courte, comparées.
-        outs = [os.path.join(a.tmp, f"speed_{side}.y4m") for side in ("port", "havs")]
+        # Échauffement : les sorties à la longueur courte, comparées.
+        outs = {name: os.path.join(tmp, f"speed_{name.strip('+')}.y4m") for name in programs}
         try:
-            run(port(args, a.short, outs[0]), subprocess.DEVNULL)
-            run(havs(args, a.short, outs[1]), subprocess.DEVNULL)
+            for name, command in programs.items():
+                run(command(args, a.short, outs[name]), subprocess.DEVNULL)
         except (RuntimeError, OSError) as e:
             print(f"{label}: FAILED: {e}", flush=True)
             continue
-        verdict = subprocess.run([diff, outs[1], outs[0]], capture_output=True, text=True).stdout.strip()
+        verdict = subprocess.run([diff, outs["havsfunc"], outs["port"]], capture_output=True, text=True).stdout.strip()
         verdict = verdict.splitlines()[-1] if verdict else "?"
-        ratio = frames_in(outs[0]) / a.short  # 2 au double débit, 1 avec FPSDivisor=2
-        res = {(side, n): [] for side in ("port", "havs") for n in (a.short, a.long)}
-        for _ in range(a.runs):
+        if a.avisynth:
+            verdict += f"; AviSynth+ against the port: PSNR {psnr(a.ffmpeg, outs['port'], outs['AviSynth+'])} dB"
+        ratio = frames_in(outs["port"]) / a.short  # 2 au double débit, 1 avec FPSDivisor=2
+        res = {(name, n): [] for name in names for n in (a.short, a.long)}
+        for turn in range(a.runs):
+            first = turn % len(names)  # chacun passe à son tour en tête, quand le processeur est le plus frais
             for n in (a.short, a.long):
-                for side, cmd in (("port", port), ("havs", havs)):
-                    res[side, n].append(run(cmd(args, n, "-"), subprocess.DEVNULL)[:3])
-        stat = {}
-        for side in ("port", "havs"):
-            ts = statistics.median(r[0] for r in res[side, a.short])
-            tl = statistics.median(r[0] for r in res[side, a.long])
-            rate = ratio * (a.long - a.short) / (tl - ts)
-            stat[side] = dict(rate=rate, start=ts - ratio * a.short / rate, wall=tl,
-                              spread=max(r[0] for r in res[side, a.long]) - min(r[0] for r in res[side, a.long]),
-                              cpu=statistics.median(r[1] for r in res[side, a.long]) / (ratio * a.long) * 100,
-                              mem=max(r[2] for r in res[side, a.long]))
-        p, h = stat["port"], stat["havs"]
-        print(f"{label}: {verdict}\n"
-              f"    steady rate: port {p['rate']:.1f} fps, havsfunc {h['rate']:.1f}; "
-              f"port/havsfunc {p['rate'] / h['rate']:.2f}\n"
-              f"    {int(ratio * a.long)} frames: port {p['wall']:.2f} s (±{p['spread'] / 2:.2f}), "
-              f"havsfunc {h['wall']:.2f} s (±{h['spread'] / 2:.2f}); "
-              f"start-up: port {p['start']:.2f} s, havsfunc {h['start']:.2f} s\n"
-              f"    CPU for 100 frames: port {p['cpu']:.1f} s, havsfunc {h['cpu']:.1f} s; "
-              f"peak memory: port {p['mem']:.0f} MB, havsfunc {h['mem']:.0f} MB", flush=True)
+                for name in names[first:] + names[:first]:
+                    res[name, n].append(run(programs[name](args, n, "-"), subprocess.DEVNULL)[:3])
+        print(f"{label}: {verdict}", flush=True)
+        rates = {}
+        for name in names:
+            short = statistics.median(r[0] for r in res[name, a.short])
+            walls, cpus, peaks = zip(*res[name, a.long])
+            wall = statistics.median(walls)
+            rates[name] = rate = ratio * (a.long - a.short) / (wall - short)
+            print(f"    {name + ':':10} {rate:6.1f} fps (port x{rates['port'] / rate:.2f}); "
+                  f"start-up {short - ratio * a.short / rate:.2f} s; "
+                  f"{int(ratio * a.long)} frames in {wall:.2f} s (±{(max(walls) - min(walls)) / 2:.2f}); "
+                  f"CPU for 100 frames {statistics.median(cpus) / (ratio * a.long) * 100:.1f} s; "
+                  f"peak memory {max(peaks):.0f} MB", flush=True)
 
 
 if __name__ == "__main__":
