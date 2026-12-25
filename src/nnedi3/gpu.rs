@@ -14,7 +14,7 @@ use super::predict::Network;
 use super::rows::MARGIN;
 use super::screen::{New, Screener};
 use super::{Nnedi3, Params};
-use crate::opencl::{Arg, Buffer, Device, Event, Kernel};
+use crate::opencl::{Arg, Buffer, Device, Event, Kernel, Pinned};
 use crate::plane::{Frame, Plane, nearest};
 use crate::simd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,6 +27,9 @@ const GROUP: usize = 64;
 
 /// Le temps d'un somme, entre deux regards sur la puce.
 const NAP: Duration = Duration::from_micros(300);
+
+/// Au bout de tant de sommes, dix secondes au moins, on se passe d'une puce qui ne répond plus.
+const PATIENCE: usize = 30_000;
 
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
@@ -165,7 +168,12 @@ impl Engine {
         let end = lock(&self.chip).launch(&mut slot)?;
         // Les attentes d'OpenCL ne dorment pas : le pilote d'Intel y tourne en rond, et prendrait aux autres
         // calculs un fil entier du processeur.
+        let mut naps = 0;
         while !lock(&self.chip).is_over(&end)? {
+            if naps == PATIENCE {
+                return Err(format!("the {} does not answer", self.name));
+            }
+            naps += 1;
             thread::sleep(NAP);
         }
         let bobbed = image.map_planes(|i, p| match planes.iter().position(|&k| k == i) {
@@ -230,8 +238,8 @@ struct Slot {
     output: Buffer,
     hard: Buffer,
     counts: Buffer,
-    given: Vec<u8>,
-    guessed: Vec<u8>,
+    given: Pinned,
+    guessed: Pinned,
 }
 
 impl Chip {
@@ -258,28 +266,24 @@ impl Chip {
             output: self.device.buffer(pitch * top)?,
             hard: self.device.buffer(4 * pixels)?,
             counts: self.device.buffer(8)?,
-            given: vec![0; pitch * top],
-            guessed: vec![0; pitch * top],
+            given: self.device.pinned(pitch * top)?,
+            guessed: self.device.pinned(pitch * top)?,
             places,
             pitch,
             pixels,
         })
     }
 
-    /// Met une image en route. Jusqu'à la fin, la puce lit et écrit chez nous, dans `slot` : `bob` le garde
-    /// jusque-là, et en cas d'erreur on attend ici qu'elle n'y touche plus.
-    fn launch(&mut self, slot: &mut Slot) -> Result<Event, String> {
-        self.enqueue(slot).inspect_err(|_| self.device.finish())
-    }
-
     fn is_over(&self, end: &Event) -> Result<bool, String> {
-        end.is_over().inspect_err(|_| self.device.finish())
+        end.is_over()
     }
 
-    fn enqueue(&mut self, slot: &mut Slot) -> Result<Event, String> {
+    /// Met une image en route. Jusqu'à la fin, la puce lit et écrit d'elle-même dans `slot`.
+    fn launch(&mut self, slot: &mut Slot) -> Result<Event, String> {
         static ZEROS: [u8; 8] = [0; 8];
         let pitch = slot.pitch as i32;
-        // SAFETY : `given` ne change plus jusqu'à la fin (voir `launch`).
+        // SAFETY : `bob` garde `slot` jusqu'à la fin ; s'il y renonce, le pilote ne rend cette mémoire
+        // qu'après son dernier ordre.
         unsafe {
             slot.input.write(&slot.given)?;
             slot.counts.write(&ZEROS)?;

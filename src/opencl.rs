@@ -5,7 +5,9 @@
 //! leurs noms et leurs nombres sont ceux de la norme de Khronos.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
+use std::ops::{Deref, DerefMut};
 use std::ptr::{null, null_mut};
+use std::slice::{from_raw_parts, from_raw_parts_mut};
 use std::sync::Arc;
 
 type Handle = *mut c_void;
@@ -44,8 +46,9 @@ functions! {
     clEnqueueWriteBuffer(Handle, Handle, c_uint, usize, usize, *const c_void, c_uint, *const Handle, *mut Handle) -> c_int;
     clEnqueueReadBuffer(Handle, Handle, c_uint, usize, usize, *mut c_void, c_uint, *const Handle, *mut Handle) -> c_int;
     clEnqueueNDRangeKernel(Handle, Handle, c_uint, *const usize, *const usize, *const usize, c_uint, *const Handle, *mut Handle) -> c_int;
+    clEnqueueMapBuffer(Handle, Handle, c_uint, u64, usize, usize, c_uint, *const Handle, *mut Handle, *mut c_int) -> *mut c_void;
+    clEnqueueUnmapMemObject(Handle, Handle, *mut c_void, c_uint, *const Handle, *mut Handle) -> c_int;
     clFlush(Handle) -> c_int;
-    clFinish(Handle) -> c_int;
     clGetEventInfo(Handle, c_uint, usize, *mut c_void, *mut usize) -> c_int;
     clReleaseEvent(Handle) -> c_int;
     clReleaseMemObject(Handle) -> c_int;
@@ -234,6 +237,26 @@ impl Device {
         }
     }
 
+    /// `size` octets de notre mémoire, où la puce peut lire et écrire d'elle-même.
+    ///
+    /// D'ordinaire le système déplace la mémoire à sa guise, et le pilote doit d'abord la faire tenir en place, à
+    /// chaque image. Celle-ci l'est une fois pour toutes : l'envoi coûte deux fois moins au processeur.
+    pub fn pinned(self: &Arc<Self>, size: usize) -> Result<Pinned, String> {
+        const READ_WRITE_HOST: u64 = 1 | 16;
+        const READ_WRITE: u64 = 1 | 2;
+        let mut error = 0;
+        // SAFETY : aucun pointeur vers nos données.
+        let id = unsafe { (self.cl.clCreateBuffer)(self.context, READ_WRITE_HOST, size, null_mut(), &mut error) };
+        check(error, "pinned buffer")?;
+        let buffer = Buffer { device: self.clone(), id };
+        // SAFETY : on demande tout le tampon, et l'appel ne rend la main qu'une fois sa mémoire en place.
+        let data = unsafe {
+            (self.cl.clEnqueueMapBuffer)(self.queue, id, 1, READ_WRITE, 0, size, 0, null(), null_mut(), &mut error)
+        };
+        check(error, "map")?;
+        Ok(Pinned { buffer, data: data.cast(), size })
+    }
+
     /// Un tampon de `size` octets dans la mémoire de la puce.
     pub fn buffer(self: &Arc<Self>, size: usize) -> Result<Buffer, String> {
         const READ_WRITE: u64 = 1;
@@ -262,18 +285,11 @@ impl Device {
         // SAFETY : la file existe.
         check(unsafe { (self.cl.clFlush)(self.queue) }, "flush")
     }
-
-    /// Attend que tous les ordres soient finis, ou perdus.
-    pub fn finish(&self) {
-        // SAFETY : la file existe. Si la puce ne répond plus, ses ordres sont annulés.
-        unsafe { (self.cl.clFinish)(self.queue) };
-    }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        self.finish();
-        // SAFETY : plus rien ne s'en sert.
+        // SAFETY : la norme diffère leur fin jusqu'à celle des derniers ordres.
         unsafe {
             (self.cl.clReleaseCommandQueue)(self.queue);
             (self.cl.clReleaseContext)(self.context);
@@ -351,6 +367,40 @@ impl Drop for Buffer {
     fn drop(&mut self) {
         // SAFETY : la norme diffère la fin du tampon jusqu'à celle des ordres qui s'en servent.
         unsafe { (self.device.cl.clReleaseMemObject)(self.id) };
+    }
+}
+
+/// Des octets de notre mémoire, qui restent en place (`Device::pinned`).
+pub struct Pinned {
+    buffer: Buffer,
+    data: *mut u8,
+    size: usize,
+}
+
+// SAFETY : c'est de la mémoire ordinaire, et elle vit autant que son tampon.
+unsafe impl Send for Pinned {}
+
+impl Deref for Pinned {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY : le pilote a donné `size` octets, qui ne sont rendus qu'à la fin.
+        unsafe { from_raw_parts(self.data, self.size) }
+    }
+}
+
+impl DerefMut for Pinned {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY : de même, et ils ne sont qu'à nous.
+        unsafe { from_raw_parts_mut(self.data, self.size) }
+    }
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        let device = &self.buffer.device;
+        // SAFETY : plus personne ne lit ces octets chez nous, et la puce, qui prend ses ordres un par un, n'y
+        // touchera plus quand elle en viendra à celui-ci.
+        unsafe { (device.cl.clEnqueueUnmapMemObject)(device.queue, self.buffer.id, self.data.cast(), 0, null(), null_mut()) };
     }
 }
 
