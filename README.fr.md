@@ -57,6 +57,11 @@ cœurs), avec les réglages ordinaires, il rend 52 images par seconde d'une vid�
 Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 43, contre 25 et 15. La
 [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la refaire.
 
+**Il sait aussi partager le travail avec la carte graphique**, et les images restent les mêmes, à
+l'octet près. Ajoutez `opencl=True` : même la puce modeste de ce petit portable le fait passer de 52
+à 72 images par seconde. [Une page](docs/carte-graphique.md) dit ce qu'on confie à la carte, et
+comment on sait qu'elle le fait bien.
+
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
 raconte chaque étape à qui n'y connaît rien, et [une page](docs/ecarts.md) recense tout ce qui
@@ -67,8 +72,8 @@ qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règ
 l'image dans une fenêtre d'aperçu ; ou si votre installation marche et vous suffit. Si vous
 préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows, et
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), sous Windows, macOS et Linux, font
-tourner QTGMC pour vous. Et si vous voulez confier le travail à votre carte graphique, quitte à ne
-pas avoir exactement les images de QTGMC, voyez les encodeurs de rigaya,
+tourner QTGMC pour vous. Et si vous avez une puissante carte graphique, et voulez tout lui confier,
+quitte à ne pas avoir exactement les images de QTGMC, voyez les encodeurs de rigaya,
 [NVEncC](https://github.com/rigaya/NVEnc) pour Nvidia,
 [QSVEncC](https://github.com/rigaya/QSVEnc) pour Intel et
 [VCEEncC](https://github.com/rigaya/VCEEnc) pour AMD : ils lisent la vidéo, la désentrelacent et
@@ -181,6 +186,7 @@ Le nombre d'images ne change pas. S'il reste des dents, essayez `InputType=2 TFF
 | Pour | Ajoutez |
 |---|---|
 | aller trois fois plus vite | `Preset=Faster` |
+| se faire aider de la carte graphique, pour les mêmes images | `opencl=True` |
 | une image moins dure, sans liseré autour des contours | `Sharpness=0.4` |
 | une image plus vive | `Sharpness=1.2 SLMode=1` |
 | calmer une image qui frémit encore | `TR2=3` |
@@ -256,9 +262,9 @@ venue la première : d'où le `TFF`. Et sous Windows, tapez ces deux commandes d
 ## Ce qu'il ne fait pas
 
 - **Plus de 8 bits par composante.** Il s'arrête, et donne l'option qui fait convertir la vidéo par ffmpeg.
-- **Calculer sur la carte graphique** : `opencl=True` et `Denoiser=knlmeanscl` sont refusés.
-  `NoiseDeint=generate` l'est aussi : il tire un bruit au hasard, et l'original lui-même n'en
-  rend pas deux fois le même.
+- **Deux des réglages du bruit** : `Denoiser=knlmeanscl`, un débruiteur fait pour les cartes
+  graphiques, et `NoiseDeint=generate`, qui tire un bruit au hasard, si bien que l'original lui-même
+  ne rend pas deux fois le même.
 - **Les films.** Un film de cinéma n'est pas une vidéo entrelacée. Sur un DVD européen, les deux
   trames d'une image viennent d'ordinaire du même instant, et il n'y a rien à désentrelacer ; sur
   un DVD américain, elles sont étalées sur plusieurs images, et c'est l'affaire des filtres
@@ -304,6 +310,8 @@ aucune option de compilation n'est nécessaire.
   les mesures de vitesse.
 - [`docs/pipeline-qtgmc.md`](docs/pipeline-qtgmc.md) : la chaîne d'origine, opération par
   opération, et comment on l'a rendue rapide.
+- [`docs/carte-graphique.md`](docs/carte-graphique.md) : ce que `opencl=True` confie à la carte
+  graphique, et pourquoi les images n'y changent pas.
 - [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
   [`docs/debruiteurs.md`](docs/debruiteurs.md) et [`docs/arm.md`](docs/arm.md) : l'arithmétique de
   chaque greffon, et le port sur les puces d'Apple.

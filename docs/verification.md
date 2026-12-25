@@ -56,9 +56,9 @@ de 20. Sont identiques :
   la police Terminus de VapourSynth, chaque valeur écrite comme Python l'écrit
   (`Sharpness=1` si on a donné 1, `Sharpness=1.0` par défaut).
 
-Ne sont pas portés les vidéos de 9 à 16 bits, le débruiteur KNLMeansCL et `opencl=True`, qui
-calculent sur la carte graphique, et le bruit inventé de `NoiseDeint=generate`, que havsfunc
-tire au hasard à chaque lancement. Le programme s'arrête alors en nommant ce qui manque. Les
+Ne sont pas portés les vidéos de 9 à 16 bits, le débruiteur KNLMeansCL, qui calcule sur la carte
+graphique, et le bruit inventé de `NoiseDeint=generate`, que havsfunc tire au hasard à chaque
+lancement. Le programme s'arrête alors en nommant ce qui manque. Les
 rares cas où le port fait exprès autrement que havsfunc, et ce que havsfunc avait lui-même
 changé au script d'AviSynth, sont dans [`ecarts.md`](ecarts.md).
 
@@ -264,6 +264,9 @@ et change les proportions ; un processeur qui a plus de cœurs aussi. Ce portabl
 d'allure : ses cadences bougent parfois de 20 % d'un jour à l'autre, les rapports beaucoup moins. Et
 l'on ne compte ici ni la lecture de la vidéo d'origine, ni son enregistrement, qui peut demander à lui
 seul autant de travail.
+
+Tout cela est l'œuvre du processeur seul. Avec `opencl=True`, la puce graphique en prend une part, et
+[`carte-graphique.md`](carte-graphique.md#ce-quon-y-gagne) dit ce qu'on y gagne.
 
 ## Les images en vol, et le tube
 

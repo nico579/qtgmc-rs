@@ -163,6 +163,8 @@ et le port 97,4. Sans trieur, quand le grand réseau voit tous les pixels, znedi
 - tout processeur Intel de 64 bits, avec ou sans AVX2 : les octets de znedi3 r3.3 en AVX2, ce que
   confirme Intel SDE en imitant un Pentium 4 et un Sandy Bridge, qui n'ont pas FMA ;
 - AMD : les mêmes, à la table de `rcpps` près, propre au fabricant ;
+- une puce graphique, avec `opencl=True` : ceux du processeur qu'elle seconde, dont elle reçoit la
+  table (`docs/carte-graphique.md`) ;
 - ARM et les autres : la réponse d'Intel, refaite par le calcul, donc les mêmes octets. Un Mac à
   puce M5 Pro l'a confirmé : 388 rendus sur 388 y sont ceux du PC (`docs/arm.md`) ;
 - znedi3 lui-même n'est pas reproductible : sans AVX2 il prend ses noyaux SSE, avec AVX-512 un

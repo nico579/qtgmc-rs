@@ -811,6 +811,28 @@ computations are written separately for each, for their instructions do not corr
 one; it is a small matter, and the pictures are the same to the byte. The story of that work is
 in [`arm.md`](arm.md), in French.
 
+### The graphics card
+
+Nearly every computer holds a second calculator, the **graphics chip**, designed to draw games. It is
+nothing like the first. The processor is a small group of craftsmen, who can be given work in which
+every gesture depends on the one before. The graphics chip is a crowd: hundreds of slow workers, all
+making the same gesture at the same moment. Give them a hundred thousand pixels that owe each other
+nothing, and the crowd wins. Ask them to follow a path in which every step depends on the last, and
+nearly all of them will stand waiting.
+
+Our chain holds both kinds of work. NNEDI3 guesses each pixel by itself, asking nothing of the others:
+that is a matter for the crowd. The search from place to place goes from one square to the next, and
+each starts from what the last one found: that is one for the craftsman. With the setting
+`opencl=True`, the program shares the work in just that way, and the two go on at the same time.
+[OpenCL](https://www.khronos.org/opencl/) is the language that all these chips have in common; Apple
+proposed it in 2008.
+
+It remains to be seen whether the crowd rounds as the craftsman does, and the next section will tell
+why it matters. It has been made to. And as a promise is not a proof, the program puts it through an
+examination before trusting it with the film: let it be wrong by a single pixel, and the processor
+keeps all the work to itself. The rest of the story is in
+[`carte-graphique.md`](carte-graphique.md), in French.
+
 ### The same result, to the byte
 
 This program promises to give the same pictures as the original scripts. Not similar pictures:
@@ -889,6 +911,7 @@ only out of curiosity, are in the other files. The comments of the program are i
 | Computing only what is asked for | `src/clip.rs`, then `node.rs` and `render.rs` in its folder | |
 | The pipes and their window | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
 | Thirty-two pixels at a stroke | `src/simd.rs`, the files `avx2.rs`, `x86.rs` and `neon.rs` | |
+| The graphics card | `src/nnedi3/gpu.rs` and `src/nnedi3/kernels.cl`, then `src/opencl.rs` | `opencl`, `device` |
 
 The detail of each operation, with the measurements and the failed attempts, is written in
 French: the chain in [`pipeline-qtgmc.md`](pipeline-qtgmc.md), the arithmetic of NNEDI3 in
@@ -981,6 +1004,8 @@ are those named by the programs themselves; the other names and the dates can be
 - **Filter**: any operation that takes a picture and gives another.
 - **Gauss, bell of**: the curve that is high in the middle and low at both ends, by which QTGMC
   weighs the pictures it mixes. It is also the curve of errors of measurement.
+- **Graphics chip**: the second calculator of a computer, a crowd of small processors that all make
+  the same gesture. When it has a memory of its own, one rather speaks of a card.
 - **Interlacing**: the custom of reading and displaying every other line.
 - **Interpolate**: guess a value between two known values.
 - **Luma**: the number that tells how bright a pixel is.
