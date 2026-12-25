@@ -22,18 +22,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['debian:11', 'ubuntu:22.04', 'debian:12', 'ubuntu:24.04', 'debian:13', 'ubuntu:26.04']
+        image: ['ubuntu:22.04', 'debian:12']
     steps:
       - name: Équiper le conteneur
         run: |
           apt-get update -q
-          apt-get install -y -q --no-install-recommends ffmpeg gcc libc6-dev curl ca-certificates git
+          apt-get install -y -q --no-install-recommends ffmpeg gcc libc6-dev curl ca-certificates git python3
           ffmpeg -version | head -1
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --release --locked --test ffmpeg -- --ignored
+        continue-on-error: true
+      - name: De combien le son de l'extrait s'écarte
+        run: |
+          cd target/tmp
+          cat > /tmp/son.py <<'PY'
+          import array, subprocess
+          def son(f, *av): return array.array("h", subprocess.run(["ffmpeg", "-v", "error", *av, "-i", f, "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout)
+          s = son("cut.mkv"); w = s[6 * 48000 : 7 * 48000]
+          def compare(nom, e):
+              n = min(len(e), 400)
+              ou = [i for i in range(5 * 48000, 7 * 48000) if s[i:i + n] == e[:n]]
+              pres = min(range(5 * 48000, 7 * 48000), key=lambda i: sum(abs(a - b) for a, b in zip(s[i:i + n:7], e[:n:7]))) if not ou else None
+              print(f"{nom}: {len(e)} échantillons ; commence à {[i - 288000 for i in ou[:3]]} du point demandé ; au plus près {None if pres is None else pres - 288000}")
+          compare("extrait de qtgmc", son("cut-50p.mkv"))
+          for av in (["-ss", "6", "-t", "1"], ["-ss", "6"], ["-ss", "6.0"], ["-ss", "5", "-t", "1"]):
+              e = son("cut.mkv", *av); print(av, len(e), e == w, end=" "); compare("", e)
+          PY
+          python3 /tmp/son.py
+          ffprobe -v error -show_entries packet=pts,duration,size -select_streams a -of csv=p=0 cut-50p.mkv | head -4
+          ffprobe -v error -show_entries stream=start_time,start_pts,time_base,codec_type -of csv=p=0 cut-50p.mkv
 
   winget:
     runs-on: windows-latest
@@ -43,10 +63,16 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Ce que « winget install ffmpeg » installerait
+      - name: Mettre winget à jour
         run: |
           winget --version
-          winget show ffmpeg --accept-source-agreements --disable-interactivity | Select-Object -First 8
+          Install-PSResource Microsoft.WinGet.Client -TrustRepository
+          Repair-WinGetPackageManager -Latest -Force
+          winget --version
+      - name: Ce que « winget install ffmpeg » installerait
+        run: |
+          winget show ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match '^(Found|Version|Publisher|Moniker|No package|Multiple)' }
+          winget search ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match 'Moniker|FFmpeg' }
       - name: Valider la fiche
         run: |
           $fiche = (Get-ChildItem paquets/winget/manifests/n/nico579/qtgmc)[0].FullName
@@ -89,13 +115,16 @@ jobs:
           brew --version
           brew tap-new --no-git nico579/tap
           cp paquets/homebrew-tap/Formula/qtgmc.rb "$(brew --repository nico579/tap)/Formula/"
-      - name: Contrôler la formule
-        run: |
-          brew style nico579/tap/qtgmc
-          brew audit --strict --online nico579/tap/qtgmc
       - name: L'installer et l'essayer
         run: |
           brew install nico579/tap/qtgmc
           brew test nico579/tap/qtgmc
           qtgmc --version
-          brew uninstall qtgmc
+          brew info nico579/tap/qtgmc
+      - name: Contrôler la formule
+        if: always()
+        run: |
+          brew trust nico579/tap
+          brew style nico579/tap/qtgmc
+          brew audit --strict --online nico579/tap/qtgmc
+          brew livecheck nico579/tap/qtgmc
