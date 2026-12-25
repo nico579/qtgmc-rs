@@ -12,23 +12,23 @@ class Qtgmc < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.1.0/qtgmc-macos-arm64.zip"
-      sha256 "d5793d7b7c37c0a8a80b2b7c7bf63f855d87e5a93822b9584bf2fc4994674ce7"
+      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.2.0/qtgmc-macos-arm64.zip"
+      sha256 "6564bce0d78de062a55adee747deda08a01e446e25f5425dab6f56131c66aab6"
     end
     on_intel do
-      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.1.0/qtgmc-macos-x86_64.zip"
-      sha256 "d596b3027e49d7655472f077eb95b66b7945eabd306b505f131a560d806f1916"
+      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.2.0/qtgmc-macos-x86_64.zip"
+      sha256 "ca0bd387d8e7a940975574621f0e60f71a157ad257c4a5e40e6a6f4040582a9b"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.1.0/qtgmc-linux-arm64.tar.gz"
-      sha256 "b07748d3479a246901336d2fb94d515008b8956d40ab6e755fffd937671ef58a"
+      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.2.0/qtgmc-linux-arm64.tar.gz"
+      sha256 "4a2ab6952a52df95b86a47484cb2bcad8e8cb130fb3961670857d48e1eae2532"
     end
     on_intel do
-      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.1.0/qtgmc-linux-x86_64.tar.gz"
-      sha256 "9ac7f71adb6f1e521862a23147f8f6879d73965be6daf5a7a217a82b95ba189e"
+      url "https://github.com/nico579/qtgmc-rs/releases/download/v0.2.0/qtgmc-linux-x86_64.tar.gz"
+      sha256 "37784f6a6d2a8eded4b710a2a31b50454be2e8792ac9505d957399fb0e61e564"
     end
   end
 
@@ -39,8 +39,8 @@ class Qtgmc < Formula
 
   test do
     system "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=192x160:r=50:d=1", "-vf", "interlace=scan=tff",
-           "interlaced.y4m"
-    system bin/"qtgmc", "interlaced.y4m", "deinterlaced.y4m", "Preset=Draft"
-    assert_path_exists testpath/"deinterlaced.y4m"
+           "-c:v", "ffv1", "interlaced.mkv"
+    system bin/"qtgmc", "interlaced.mkv", "deinterlaced.mp4", "Preset=Draft"
+    assert_path_exists testpath/"deinterlaced.mp4"
   end
 end

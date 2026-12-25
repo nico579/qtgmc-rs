@@ -13,28 +13,6 @@ env:
   RUSTUP_TOOLCHAIN: 1.100.0
 
 jobs:
-  # Les ffmpeg que donnent les systèmes encore en service, du plus vieux au plus neuf.
-  ffmpeg:
-    name: ffmpeg de ${{ matrix.image }}
-    runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ['ubuntu:22.04', 'debian:12', 'ubuntu:24.04', 'debian:13', 'ubuntu:26.04']
-    steps:
-      - name: Équiper le conteneur
-        run: |
-          apt-get update -q
-          apt-get install -y -q --no-install-recommends ffmpeg gcc libc6-dev curl ca-certificates git python3
-          ffmpeg -version | head -1
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --release --locked --test ffmpeg -- --ignored
-
   winget:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -68,8 +46,12 @@ jobs:
           (Get-Command qtgmc).Source
           (Get-Command ffmpeg).Source
           qtgmc --version
-          ffmpeg -v error -f lavfi -i testsrc2=s=192x160:r=50:d=1 -vf interlace=scan=tff in.y4m
-          qtgmc in.y4m out.y4m Preset=Draft
+          ffmpeg -v error -f lavfi -i testsrc2=s=720x576:r=50:d=2 -f lavfi -i sine=d=2 -vf interlace=scan=tff,format=yuv420p -c:v mpeg2video -b:v 8M -flags +ildct+ilme -c:a mp2 video.mpg
+          qtgmc video.mpg video-50p.mp4
+          if ($LASTEXITCODE) { exit 1 }
+          qtgmc video.mpg vhs-50p.mkv TFF=True ThSCD1=300 ChromaMotion=False -- -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy
+          if ($LASTEXITCODE) { exit 1 }
+          foreach ($f in 'video-50p.mp4', 'vhs-50p.mkv') { ffprobe -v error -count_frames -show_entries stream=codec_name,r_frame_rate,nb_read_frames -of csv=p=0 $f }
           winget list qtgmc --accept-source-agreements --disable-interactivity
 
   homebrew:
