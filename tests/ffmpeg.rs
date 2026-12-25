@@ -105,6 +105,27 @@ fn sound_and_picture_keep_their_distance() {
     assert!((0..=40).contains(&sound) && (428..=432).contains(&frames), "{sound} ms, {frames} images");
 }
 
+/// Dans beaucoup de captures, la clarté va de 0 à 255. Une archive la garde ainsi ; une vidéo à regarder est
+/// ramenée à l'échelle des téléviseurs, de 16 à 235.
+#[test]
+#[ignore = "needs ffmpeg"]
+fn brightness_suits_the_use() {
+    ffmpeg(
+        "-f lavfi -i color=gray:s=256x160:r=25:d=1 -vf format=yuvj422p,geq=lum=X:cb=128:cr=128 \
+         -c:v mjpeg -q:v 2 full.avi",
+    );
+    let brightness = |video: &str| {
+        let luma = ffmpeg(&format!("-i {video} -vf extractplanes=y -f rawvideo -"));
+        (*luma.iter().min().unwrap(), *luma.iter().max().unwrap())
+    };
+    qtgmc("full.avi full-50p.mkv -y TFF=True Preset=Draft -- -c:v ffv1");
+    let (darkest, brightest) = brightness("full-50p.mkv");
+    assert!(darkest < 4 && brightest > 251, "de {darkest} à {brightest}");
+    qtgmc("full.avi full-50p.mp4 -y TFF=True Preset=Draft");
+    let (darkest, brightest) = brightness("full-50p.mp4");
+    assert!((13..20).contains(&darkest) && (231..239).contains(&brightest), "de {darkest} à {brightest}");
+}
+
 /// Quand quelque chose ne va pas, le programme le dit, et ne laisse ni n'abîme de fichier.
 #[test]
 #[ignore = "needs ffmpeg"]
