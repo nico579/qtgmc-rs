@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['ubuntu:22.04', 'debian:12']
+        image: ['ubuntu:22.04', 'debian:12', 'ubuntu:24.04', 'debian:13', 'ubuntu:26.04']
     steps:
       - name: Équiper le conteneur
         run: |
@@ -34,26 +34,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --release --locked --test ffmpeg -- --ignored
-        continue-on-error: true
-      - name: De combien le son de l'extrait s'écarte
-        run: |
-          cd target/tmp
-          cat > /tmp/son.py <<'PY'
-          import array, subprocess
-          def son(f, *av): return array.array("h", subprocess.run(["ffmpeg", "-v", "error", *av, "-i", f, "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout)
-          s = son("cut.mkv"); w = s[6 * 48000 : 7 * 48000]
-          def compare(nom, e):
-              n = min(len(e), 400)
-              ou = [i for i in range(5 * 48000, 7 * 48000) if s[i:i + n] == e[:n]]
-              pres = min(range(5 * 48000, 7 * 48000), key=lambda i: sum(abs(a - b) for a, b in zip(s[i:i + n:7], e[:n:7]))) if not ou else None
-              print(f"{nom}: {len(e)} échantillons ; commence à {[i - 288000 for i in ou[:3]]} du point demandé ; au plus près {None if pres is None else pres - 288000}")
-          compare("extrait de qtgmc", son("cut-50p.mkv"))
-          for av in (["-ss", "6", "-t", "1"], ["-ss", "6"], ["-ss", "6.0"], ["-ss", "5", "-t", "1"]):
-              e = son("cut.mkv", *av); print(av, len(e), e == w, end=" "); compare("", e)
-          PY
-          python3 /tmp/son.py
-          ffprobe -v error -show_entries packet=pts,duration,size -select_streams a -of csv=p=0 cut-50p.mkv | head -4
-          ffprobe -v error -show_entries stream=start_time,start_pts,time_base,codec_type -of csv=p=0 cut-50p.mkv
 
   winget:
     runs-on: windows-latest
@@ -90,8 +70,7 @@ jobs:
           qtgmc --version
           ffmpeg -v error -f lavfi -i testsrc2=s=192x160:r=50:d=1 -vf interlace=scan=tff in.y4m
           qtgmc in.y4m out.y4m Preset=Draft
-          winget list --id nico579.qtgmc --accept-source-agreements --disable-interactivity
-          winget uninstall --id nico579.qtgmc --disable-interactivity
+          winget list qtgmc --accept-source-agreements --disable-interactivity
 
   homebrew:
     name: Homebrew sur ${{ matrix.os }}
@@ -120,7 +99,6 @@ jobs:
           brew install nico579/tap/qtgmc
           brew test nico579/tap/qtgmc
           qtgmc --version
-          brew info nico579/tap/qtgmc
       - name: Contrôler la formule
         if: always()
         run: |

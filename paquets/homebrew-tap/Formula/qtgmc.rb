@@ -1,7 +1,6 @@
 class Qtgmc < Formula
   desc "Deinterlace videos the QTGMC way, without AviSynth or VapourSynth"
   homepage "https://github.com/nico579/qtgmc-rs"
-  version "0.1.0"
   license "GPL-2.0-only"
 
   livecheck do
