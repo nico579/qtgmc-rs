@@ -357,6 +357,7 @@ mod tests {
         for (nsize, nns, qual, pscrn) in [(1, 1, 1, 2), (1, 2, 1, 2), (5, 1, 1, 2), (5, 0, 1, 3), (4, 0, 1, 2), (0, 3, 2, 4)] {
             let params = Params { nsize, nns, qual, pscrn };
             let Ok(device) = Device::open(None) else { return };
+            eprintln!("{params:?} : {}", device.name());
             let gpu = Engine::new(&params, device).unwrap();
             let nnedi3 = Nnedi3::new(&params).unwrap();
             for (w, h) in [(720usize, 64usize), (64, 32), (61, 18), (6, 8), (3, 4), (353, 288)] {

@@ -117,8 +117,11 @@ mod info {
 
 impl Functions {
     /// Toutes les puces graphiques, de tous les pilotes.
+    ///
+    /// Les essais prennent tout ce qui parle OpenCL, processeurs compris : l'intégration continue n'a pas de
+    /// carte, et éprouve les noyaux par PoCL.
     fn graphics_devices(&self) -> Vec<Handle> {
-        const GPU: u64 = 4;
+        const KIND: u64 = if cfg!(test) { 0xFFFF_FFFF } else { 4 };
         let mut all = Vec::new();
         // SAFETY : chaque appel reçoit un tampon de la taille qu'il annonce.
         unsafe {
@@ -126,7 +129,7 @@ impl Functions {
             (self.clGetPlatformIDs)(16, platforms.as_mut_ptr(), &mut count);
             for &platform in &platforms[..count.min(16) as usize] {
                 let (mut devices, mut count) = ([null_mut(); 16], 0);
-                if (self.clGetDeviceIDs)(platform, GPU, 16, devices.as_mut_ptr(), &mut count) == 0 {
+                if (self.clGetDeviceIDs)(platform, KIND, 16, devices.as_mut_ptr(), &mut count) == 0 {
                     all.extend(&devices[..count.min(16) as usize]);
                 }
             }
