@@ -7,7 +7,7 @@
 
 use super::params::Params;
 use super::settings_text::settings_text;
-use super::unsupported;
+use crate::nnedi3::Graphics;
 use crate::zimg::ChromaLoc;
 
 /// Les préréglages, du plus soigné au plus rapide. Leur rang choisit la ligne des tableaux.
@@ -200,6 +200,7 @@ pub struct Settings {
     pub gamma: Option<f64>,
     pub nrad: Option<i64>,
     pub vcheck: Option<i64>,
+    pub gpu: Graphics,
 
     pub scene_cuts: bool,
 
@@ -326,6 +327,7 @@ fn as_given(p: &Params) -> Settings {
         gamma: p.gamma,
         nrad: p.nrad,
         vcheck: p.vcheck,
+        gpu: Graphics::default(),
 
         scene_cuts: p.scene_cuts,
         ..Settings::default()
@@ -377,8 +379,10 @@ fn interpolation(s: &mut Settings, p: &Params, [preset, match1, match2]: [usize;
     edi.neurons = p.neurons.unwrap_or(edi.neurons);
     edi.qual = p.edi_qual;
     edi.max_d = p.edi_max_d.unwrap_or(edi.max_d);
+    // Comme dans havsfunc, `device` ne compte qu'avec `opencl`.
     if p.opencl {
-        return Err(unsupported("opencl=True (NNEDI3CL and EEDI3CL, on the graphics card)"));
+        let rank = p.device.map(|n| usize::try_from(n).map_err(|_| format!("QTGMC: device={n} must be 0 or more")));
+        s.gpu = Graphics::Device(rank.transpose()?);
     }
 
     // Avec SourceMatch, la première interpolation n'est qu'une ébauche, plus rapide ; c'est

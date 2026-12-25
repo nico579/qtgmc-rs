@@ -17,6 +17,7 @@ mod aligned;
 mod arith;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
+mod gpu;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod predict;
@@ -58,14 +59,29 @@ impl Default for Params {
     }
 }
 
+/// Faut-il confier NNEDI3 à une puce graphique ? Et à laquelle, s'il y en a plusieurs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Graphics {
+    #[default]
+    No,
+    Device(Option<usize>),
+}
+
 /// znedi3.nnedi3(c, field = 3 si tff, 2 sinon) : une image par trame. Les plans qu'on ne demande pas
-/// passent tels quels.
+/// passent tels quels. `gpu` : par la puce graphique de ce rang, quand elle le peut (`gpu::Gpu`).
 #[track_caller]
-pub fn bob(c: &Clip, tff: bool, planes: &[usize], params: &Params) -> Result<Clip, String> {
+pub fn bob(c: &Clip, tff: bool, planes: &[usize], params: &Params, gpu: Graphics) -> Result<Clip, String> {
     let nnedi3 = Nnedi3::new(params)?;
+    let gpu = match gpu {
+        Graphics::No => None,
+        Graphics::Device(rank) => Some(gpu::Gpu::shared(params, rank)),
+    };
     let planes = planes.to_vec();
     Ok(c.per_field(tff, move |_, image, parity| {
-        image.map_planes(|i, p| if planes.contains(&i) { nnedi3.bob_plane(p, parity) } else { p.clone() })
+        let bobbed = gpu.as_ref().and_then(|gpu| gpu.bob(image, parity, &planes));
+        bobbed.unwrap_or_else(|| {
+            image.map_planes(|i, p| if planes.contains(&i) { nnedi3.bob_plane(p, parity) } else { p.clone() })
+        })
     }))
 }
 

@@ -52,7 +52,6 @@ pub(crate) fn rcp_newton(a: f32) -> f32 {
 /// désignent, et en rend l'inverse, arrondi à douze bits de mantisse. Intel ne publie pas cette règle :
 /// elle a été cherchée sur toutes les mantisses d'un Core i3-8130U, et n'en manque aucune. La division se
 /// fait en `f64` : en `f32`, son propre arrondi mettrait une réponse sur 2 048 du mauvais côté.
-#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 pub(super) fn rcp_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0xFFF) | 0x800);
@@ -60,7 +59,6 @@ pub(super) fn rcp_intel(x: f32) -> f32 {
 }
 
 /// Ce qu'il répond à `rsqrtps`, sur dix bits au lieu de onze. x doit être positif.
-#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 fn rsqrt_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0x1FFF) | 0x1000);
@@ -68,11 +66,21 @@ fn rsqrt_intel(x: f32) -> f32 {
 }
 
 /// x arrondi à douze bits de mantisse, au plus proche.
-#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 fn round_to_12_bits(x: f64) -> f32 {
     let unit = 1u64 << (52 - 12);
     f64::from_bits((x.to_bits() + unit / 2) & !(unit - 1)) as f32
+}
+
+/// Ce processeur estime-t-il les inverses comme un Intel ? La puce graphique, elle, suit la règle d'Intel
+/// (`nnedi3::gpu`). La règle va par paliers : on compare les deux bouts de chacun.
+pub(crate) fn estimates_like_intel() -> bool {
+    let one = 1f32.to_bits();
+    let same = |x: u32, y: u32| {
+        let (x, y) = (f32::from_bits(one + x), f32::from_bits(one + y));
+        rcp_estimate(x) == rcp_intel(x) && rsqrt_estimate(y) == rsqrt_intel(y)
+    };
+    (0..2048u32).all(|i| same(i << 12, i << 13) && same((i << 12) + 0xFFF, (i << 13) + 0x1FFF))
 }
 
 #[cfg(test)]
