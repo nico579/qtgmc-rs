@@ -140,14 +140,20 @@ fn writing(cli: &Cli, input: &Header, output: &Header) -> Vec<OsString> {
         args.option("-i", &cli.input);
         args.words("-map 0:v -map 1:a? -map_metadata 1");
     }
-    // Beaucoup de captures vont de 0 à 255. Certains formats ne le notent pas, et ffmpeg y resserrerait
-    // l'échelle si l'on ne disait rien.
-    if output.extra.iter().any(|word| word == "XCOLORRANGE=FULL") {
-        args.words("-color_range pc");
-    }
+    // Dans beaucoup de captures, la clarté va de 0 à 255, au lieu de 16 à 235.
+    let full_range = output.extra.iter().any(|word| word == "XCOLORRANGE=FULL");
     if cli.encoding.is_empty() {
+        // Une vidéo à regarder : beaucoup de téléviseurs n'attendent que 16 à 235, et boucheraient les noirs.
+        if full_range {
+            args.words("-vf scale=out_range=tv");
+        }
         args.words(ENCODING);
     } else {
+        // Qui choisit son encodage garde son échelle. Certains formats ne la notent pas, et ffmpeg la
+        // resserrerait si l'on ne disait rien.
+        if full_range {
+            args.words("-color_range pc");
+        }
         args.0.extend(mended(&cli.encoding));
     }
     args.0.push(cli.output.clone().into());
@@ -247,6 +253,8 @@ mod tests {
         assert!(writing.contains(" -y -f yuv4mpegpipe -i - -ss 90 -t 10 -i a.avi "), "{writing}");
         assert!(writing.contains(" -color_range pc -c:v ffv1 -c:a copy b.mkv "), "{writing}");
         assert!(!writing.contains("libx264"), "{writing}");
+        let [_, writing] = commands("qtgmc a.avi b.mp4", "YUV4MPEG2 W688 H560 F25:1 It C422 XCOLORRANGE=FULL");
+        assert!(writing.contains(" -vf scale=out_range=tv -c:v libx264 "), "{writing}");
         // Trop près du début pour partir cinq secondes plus tôt.
         let [reading, _] = commands("qtgmc a.avi b.mkv --ss 2", "YUV4MPEG2 W688 H560 F25:1 It C422");
         assert!(reading.contains(" -ss 0 -i a.avi ") && reading.contains(" -ss 2 -strict"), "{reading}");
