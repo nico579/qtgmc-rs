@@ -1,0 +1,65 @@
+# Un tour d'horizon, sur les deux petits films que dessine tests/images.rs : chaque étape de la chaîne y
+# travaille au moins une fois. À droite, l'empreinte des images attendues, une par film ; `cargo test`
+# les retrouve sans VapourSynth. Un tiret remplace celles dont havsfunc ne peut pas juger. Il se trompe au
+# bord gauche quand il débruite par FFT3DFilter (docs/debruiteurs.md), sauf si ce bord est uni, comme
+# dans le second film ; et il ne suit pas le réglage quand il contredit ce que l'image dit de l'ordre de
+# ses trames (docs/ecarts.md), ce que le second film ne dit pas.
+
+# Les préréglages. Placebo et Very Slow débruitent par FFT3DFilter.
+Preset=Placebo # - de8e67308efba2ee
+Preset="Very Slow" # - 6cd87e7ff28726e0
+Preset=Slower # 398058b9edc6067f 6852f5b6b6ca4248
+Preset=Slow # f785547989047592 6ede395f69d11452
+Preset=Medium # 19e5d8ad23c8a1ef be47d5f5ef906f70
+Preset=Fast # 13d3f3c387926297 09264c58510829ff
+Preset=Faster # 38cef8116c4accb1 c22144f06a710171
+Preset="Very Fast" # 15d6e0b5d57c5ac6 0372a299f72de800
+Preset="Super Fast" # f009ef2f9a9c5bd8 27d673eb0409cd4c
+Preset="Ultra Fast" # f009ef2f9a9c5bd8 27d673eb0409cd4c
+Preset=Draft EdiMode=Bob ThSCD1=1000 # 29587d8bb2b82cfa 7cfdfa1b37aa0baa
+ThSCD1=300 ChromaMotion=False # f53da7d9008d57ce 1000dbeca65c2b51
+
+# Les interpolations
+NNSize=3 NNeurons=4 EdiQual=2 ChromaEdi=Bob # c0cfbaec5017fb3e e29a07ced1be52ee
+EdiMode=EEDI3 EdiMaxD=8 ChromaEdi=NNEDI3 # 1654f8ab6605d620 8bdcfa1431a99213
+EdiMode=EEDI3+NNEDI3 TFF=False # - 5f5b02c0e9d61448
+SourceMatch=1 InputType=2 # 5ab52e1f09944cc0 315b8b686c7f5e1e
+SourceMatch=3 Lossless=2 MatchPreset=Fast MatchPreset2="Ultra Fast" # 8c06fe9fff30b24f 496b9cf7dd28fa6c
+
+# Les débruiteurs
+EZDenoise=2.0 # - b3f11e009497beaa
+EZKeepGrain=1.0 Denoiser=dfttest # 4dfd5d319c6f1b07 5407c5b47b55aca8
+NoiseProcess=1 NoiseTR=2 NoisePreset=Faster # - bc0f1630921bc786
+NoiseProcess=2 NoiseDeint=Bob DenoiseMC=True ChromaNoise=True StabilizeNoise=True # - 9d756daf1c9bc9a1
+NoiseProcess=2 Denoiser=dfttest NoiseTR=2 GrainRestore=0.5 NoiseRestore=0.3 # 90e637c2b0e6648d bebd0b667557e7c9
+NoiseProcess=2 Denoiser=dfttest InputType=1 # 0bc7800ce9811602 8322b5569a2fbf7f
+ShowNoise=5 Denoiser=dfttest # aa980be2cdb49177 e4ab3a044180761d
+
+# Le reste de la chaîne. Avec EdiMode=Bob, qui n'a pas besoin d'inverses approchés, les images sont les
+# mêmes sur tous les processeurs, ceux d'AMD compris.
+EdiMode=Bob # 81bd6ea9e781a617 1357f89e50c5827b
+EdiMode=Bob ShowSettings=True # b3fe19a1c430c90c dd0d833fa189e7ce
+EdiMode=Bob Border=True # 89bc324158d5076e fe16627d12570ea0
+EdiMode=Bob TFF=False # - c572ceb3d1fb2bbc
+EdiMode=Bob InputType=1 # e054fa9e6ee49eb1 a9b4a81b4f000113
+EdiMode=Bob InputType=2 ProgSADMask=0.0 # 0c03b069d08846d1 3333412bab34da75
+EdiMode=Bob InputType=3 Lossless=1 # - 0ffc15bfe81bea46
+EdiMode=Bob SourceMatch=2 MatchEdi=Bob MatchEdi2=Bob MatchEnhance=0.0 MatchTR2=2 Lossless=1 # c36b70e28dba7e62 75eaf6d4b9c37190
+EdiMode=Bob TR0=1 Rep0=5 Rep1=7 Rep2=21 SrchClipPP=2 TR1=1 # a450ac0962d8985f 7c1e251e98c01f6d
+EdiMode=Bob TR0=0 Rep0=0 TR1=0 TR2=2 RepChroma=False # 03543d43b7dbe65a af2bc8c90897526b
+EdiMode=Bob TR1=0 TR2=0 SLMode=0 MatchTR2=0 NoiseTR=0 # 6afddc1192057d28 3ff0dcacd4edbcf2
+EdiMode=Bob SubPel=4 Search=5 TR2=3 # 53464873ddf008fc e332f2a44042c77d
+EdiMode=Bob SubPel=4 Search=0 PLevel=1 # 82abafa6dec882fb 85bd1908afcc5fd8
+EdiMode=Bob SubPel=1 Search=1 SearchParam=3 # d97fdc08e756bdf1 17823dfc117ff73d
+EdiMode=Bob SubPelInterp=0 Search=2 TrueMotion=True # 33320cb3b1d1997b a2436a0bb0f8979c
+EdiMode=Bob SubPelInterp=1 Search=3 SearchParam=3 PelSearch=2 # 1c969ae8a87a1077 65ef9779bd3b5e89
+EdiMode=Bob Search=4 SearchParam=5 PelSearch=4 GlobalMotion=False # 0b17fd3db16d3821 52751bb743abfa28
+EdiMode=Bob BlockSize=8 Overlap=4 DCT=5 ThSCD1=500 # b955ef3a622598b8 b105b5745d7d93c0
+EdiMode=Bob BlockSize=32 Overlap=0 SLMode=1 DCT=9 ThSCD1=500 # 7bb11abe152bb158 d78e372234ab55ca
+EdiMode=Bob BlockSize=64 Overlap=32 DCT=3 ThSCD1=500 # 7c685a2534cc817a 44b5cf0b0c6f53d0
+EdiMode=Bob DCT=1 SMode=1 SLMode=3 ThSCD1=500 # aab0a6f0b664af10 27a20962ed477f12
+EdiMode=Bob SVThin=1.0 Sbb=3 SLMode=1 SLRad=3 SOvs=2 # 0bf63ff957c90ef4 44d2bdd51ab26876
+EdiMode=Bob SLMode=4 SLRad=3 TR2=3 Sbb=1 Precise=True # 4387a5642a8e11cd f143b13872c9326c
+EdiMode=Bob ShutterBlur=1 ShutterAngleSrc=0 ShutterAngleOut=360 SBlurLimit=0 # 9fb7eba17b6510fb c81a5670da8867a8
+EdiMode=Bob FPSDivisor=2 ShutterBlur=2 ThSAD1=200 # bec3f126ca016a40 a7b13e23d9df99e8
+EdiMode=Bob FPSDivisor=2 ShutterBlur=3 Search=5 DCT=8 ThSCD1=500 # 60a409f4d39788f3 99b7d44780dd2b6e

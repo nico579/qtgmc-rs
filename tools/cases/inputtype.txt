@@ -1,0 +1,21 @@
+InputType=1
+InputType=2
+InputType=3
+InputType=2 TFF=False
+InputType=3 TFF=False
+InputType=2 ProgSADMask=0
+InputType=2 ProgSADMask=2.5
+InputType=3 ProgSADMask=40
+InputType=2 Preset=Fast
+InputType=2 Preset="Very Fast"
+InputType=2 Preset="Super Fast"
+InputType=2 Preset=Draft
+InputType=2 EdiMode="bob"
+InputType=2 ChromaEdi="bob"
+InputType=2 ChromaEdi="nnedi3"
+InputType=2 ChromaMotion=True
+InputType=2 Lossless=1
+InputType=2 Lossless=2
+InputType=3 Lossless=1 TFF=False
+InputType=2 Border=True
+InputType=3 Border=True Lossless=2

@@ -1,0 +1,26 @@
+# EEDI3 (eedi3m r8) comme interpolateur principal, seul ou avec NNEDI3 pour
+# vCheck, et dans les étapes de SourceMatch. EdiMaxD (mdis) va de 1 à 40 ;
+# alpha, beta, gamma, nrad et vcheck sont ceux que QTGMC transmet. La version
+# AVX2 du greffon, celle de la référence, lit au-delà du bord droit pour les
+# grandes directions : EdiMaxD=40 le vérifie.
+EdiMode=EEDI3
+EdiMode=EEDI3+NNEDI3
+EdiMode=EEDI3 EdiMaxD=1
+EdiMode=EEDI3 EdiMaxD=12
+EdiMode=EEDI3 EdiMaxD=40
+EdiMode=EEDI3+NNEDI3 EdiMaxD=20 NNSize=0 NNeurons=2
+EdiMode=EEDI3 alpha=0.5 beta=0.1
+EdiMode=EEDI3 alpha=0.0 beta=0.0 gamma=0.0
+EdiMode=EEDI3 gamma=50.0
+EdiMode=EEDI3 nrad=0
+EdiMode=EEDI3 nrad=3
+EdiMode=EEDI3 vcheck=0
+EdiMode=EEDI3 vcheck=1
+EdiMode=EEDI3+NNEDI3 vcheck=3
+EdiMode=EEDI3 ChromaEdi=nnedi3
+EdiMode=EEDI3 ChromaEdi=bob
+EdiMode=EEDI3 TFF=False
+EdiMode=EEDI3 InputType=2
+EdiMode=EEDI3 Preset=Fast
+SourceMatch=1 MatchEdi=EEDI3
+SourceMatch=3 MatchEdi=EEDI3+NNEDI3 MatchEdi2=EEDI3

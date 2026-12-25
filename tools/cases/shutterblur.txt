@@ -1,0 +1,49 @@
+# ShutterBlur ne joue que si ShutterAngleOut x FPSDivisor diffère de ShutterAngleSrc.
+ShutterBlur=1 ShutterAngleOut=360
+ShutterBlur=1 ShutterAngleOut=270
+ShutterBlur=1 ShutterAngleSrc=0 ShutterAngleOut=360
+ShutterBlur=1 ShutterAngleSrc=0 ShutterAngleOut=720
+ShutterBlur=1 ShutterAngleSrc=90 ShutterAngleOut=200
+ShutterBlur=1 FPSDivisor=2
+ShutterBlur=1 FPSDivisor=2 ShutterAngleOut=360
+ShutterBlur=1 ShutterAngleOut=360 SBlurLimit=0
+ShutterBlur=1 ShutterAngleOut=360 SBlurLimit=1
+ShutterBlur=1 ShutterAngleOut=360 SBlurLimit=3
+ShutterBlur=1 ShutterAngleOut=360 SBlurLimit=7
+ShutterBlur=1 ShutterAngleOut=360 SBlurLimit=10
+ShutterBlur=1 ShutterAngleOut=360 TFF=False
+ShutterBlur=1 ShutterAngleOut=360 Preset=Fast
+ShutterBlur=1 ShutterAngleOut=360 Preset="Super Fast"
+ShutterBlur=1 ShutterAngleOut=360 SubPel=1
+ShutterBlur=1 ShutterAngleOut=360 ChromaMotion=True
+ShutterBlur=1 ShutterAngleOut=360 ThSCD1=150 ThSCD2=60
+ShutterBlur=1 ShutterAngleOut=360 Border=True
+ShutterBlur=1 ShutterAngleOut=360 TR2=0
+ShutterBlur=1 ShutterAngleOut=360 Lossless=1
+ShutterBlur=1 ShutterAngleOut=360 SourceMatch=3 Lossless=2
+ShutterBlur=1 ShutterAngleOut=360 InputType=1
+ShutterBlur=1 ShutterAngleOut=360 InputType=2
+ShutterBlur=1 ShutterAngleOut=360 InputType=3 TFF=False
+ShutterBlur=2 ShutterAngleOut=360
+ShutterBlur=3 ShutterAngleOut=360
+ShutterBlur=2 ShutterAngleOut=360 SBlurLimit=0
+ShutterBlur=3 ShutterAngleOut=360 TFF=False
+ShutterBlur=2 ShutterAngleOut=360 Preset=Fast
+ShutterBlur=3 ShutterAngleOut=360 Preset=Fast
+ShutterBlur=3 ShutterAngleOut=360 Preset="Super Fast"
+ShutterBlur=3 ShutterAngleOut=360 Preset=Draft
+ShutterBlur=2 ShutterAngleOut=360 Search=0
+ShutterBlur=2 ShutterAngleOut=360 Search=1
+ShutterBlur=2 ShutterAngleOut=360 Search=2
+ShutterBlur=2 ShutterAngleOut=360 Search=3
+ShutterBlur=2 ShutterAngleOut=360 Search=4 SearchParam=3
+ShutterBlur=2 ShutterAngleOut=360 Search=5
+ShutterBlur=2 ShutterAngleOut=360 Search=6
+ShutterBlur=2 ShutterAngleOut=360 Search=7
+ShutterBlur=3 ShutterAngleOut=360 TrueMotion=True
+ShutterBlur=3 ShutterAngleOut=360 ChromaMotion=True
+ShutterBlur=3 ShutterAngleOut=360 SubPel=1
+ShutterBlur=2 ShutterAngleOut=360 BlockSize=32 Overlap=16
+ShutterBlur=3 ShutterAngleOut=360 BlockSize=8 Overlap=2
+ShutterBlur=3 ShutterAngleOut=360 InputType=2
+ShutterBlur=2 ShutterAngleOut=360 ThSAD1=200

@@ -1,0 +1,278 @@
+*[English](README.md) | **Français***
+
+# qtgmc
+
+Une cassette, un caméscope, un DVD : leurs vidéos sont **entrelacées**. Chaque image y mêle
+deux instants, une ligne sur deux, et sur les écrans d'aujourd'hui tout ce qui bouge se
+hérisse de dents. QTGMC sépare ces deux instants et rend à chacun son image entière, sans
+peigne ni scintillement. Depuis 2010, c'est l'outil de ceux qui restaurent leurs vidéos avec
+soin.
+
+Didée en a trouvé la méthode, -Vit- en a fait QTGMC pour AviSynth, et HolyWu l'a transposé
+pour VapourSynth dans havsfunc. Il fallait jusqu'ici installer l'un de ces deux ateliers, une
+demi-douzaine de greffons et un script. Voici le même outil en un seul programme, récrit en
+Rust, pour Windows, Linux et macOS : un fichier, rien à installer, et les images de havsfunc
+r33 à l'octet près.
+
+![Le peigne : une ligne sur deux montre l'objet à un autre instant](docs/img/peigne.svg)
+
+**Le [guide](docs/comprendre.md) part de zéro et explique tout, avec des schémas** : ce qu'est
+une trame, pourquoi une vidéo mal désentrelacée scintille, et ce que fait chaque étape pour
+l'éviter.
+
+## Pourquoi lui plutôt qu'AviSynth ou VapourSynth ?
+
+QTGMC est un script : il fait travailler ensemble les greffons des autres. Sur un ordinateur
+neuf, il faut donc commencer par monter l'atelier. Pour AviSynth, ce sont AviSynth+, quatre
+greffons (MaskTools2, MVTools2, nnedi3, RgTools), deux scripts, et de quoi ouvrir la vidéo ;
+pour VapourSynth, Python, VapourSynth, cinq greffons, trois modules et, là encore, de quoi
+ouvrir la vidéo. Chaque pièce a sa version, il faut qu'elles s'entendent, et il reste ensuite à
+écrire son propre script.
+
+**Ici, tout est dans un seul fichier, et il n'y a rien à installer.** Il pèse une vingtaine de
+mégaoctets et ne demande à côté de lui que ffmpeg. On le pose dans un dossier, sans être
+administrateur de la machine ; on l'efface quand on n'en veut plus. Une ligne de commande
+suffit, pour une vidéo comme pour cent. Il commence aussitôt, quand la plupart des greffons qui
+ouvrent les vidéos lisent d'abord le fichier entier pour en dresser l'index, et il partage
+lui-même le travail entre les cœurs du processeur.
+
+**Ce sont pourtant les mêmes images,** au pixel près, et les mêmes 89 réglages sous les mêmes
+noms : ce qu'on a écrit sur QTGMC depuis 2010 sert toujours.
+
+**Et elles le resteront.** Un atelier vit, et ses pièces changent. havsfunc
+[a retiré QTGMC](https://github.com/HomeOfVapourSynthEvolution/havsfunc/releases/tag/r34) en
+novembre 2025, au profit d'une réécriture, dans vs-jetpack, qui a ses propres réglages et rend une
+autre image. Depuis [sa version R80](https://github.com/vapoursynth/vapoursynth/blob/master/ChangeLog),
+de septembre 2026, VapourSynth ne charge plus les greffons faits pour son ancienne interface. Ce
+fichier-ci ne dépend ni de l'un ni de l'autre, et donnera dans dix ans ce qu'il donne aujourd'hui.
+
+**Il va plus vite que havsfunc.** Sur un petit portable de 2018 (Intel i3-8130U, deux cœurs), il
+rend 43 images par seconde d'une vidéo de 704 pixels sur 576 quand havsfunc en rend 25, avec les
+réglages ordinaires, et 144 contre 85 avec `Preset=Faster`. Le processeur y travaille environ
+moitié moins. Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, l'écart se
+creuse : 38 contre 13. La [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun
+peut la refaire. Nous ne l'avons pas faite contre AviSynth, et n'en dirons donc rien.
+
+**Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
+trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
+raconte chaque étape à qui n'y connaît rien, et [une page](docs/ecarts.md) recense tout ce qui
+manque au port, ou qu'il fait autrement.
+
+Gardez AviSynth ou VapourSynth si votre vidéo a plus de 8 bits par composante ; si QTGMC n'est
+qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règle en regardant
+l'image dans une fenêtre d'aperçu ; ou si votre installation marche et vous suffit. Et si vous
+préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows,
+livre l'original tout monté.
+
+## Installer
+
+| Système | Archive, dans les [releases](../../releases) | Une fois décompressée |
+|---|---|---|
+| Windows 10 ou 11 | `qtgmc-windows-x86_64.zip` | rien d'autre |
+| Linux, PC | `qtgmc-linux-x86_64.tar.gz` | rien d'autre |
+| Linux, ARM | `qtgmc-linux-arm64.tar.gz` | rien d'autre |
+| macOS, puce Apple | `qtgmc-macos-arm64.zip` | `xattr -d com.apple.quarantine qtgmc` |
+| macOS, puce Intel | `qtgmc-macos-x86_64.zip` | `xattr -d com.apple.quarantine qtgmc` |
+
+Rangez `qtgmc` dans un dossier du `PATH`, et ouvrez un terminal dans celui de vos vidéos. Il vous
+faut aussi [ffmpeg](https://ffmpeg.org/download.html) : c'est lui qui lit et enregistre les
+fichiers, qtgmc ne connaît que les images brutes qu'il lui passe.
+
+**Sous Windows, ce terminal doit être l'invite de commandes (`cmd`).** PowerShell 5, celui que
+Windows ouvre d'ordinaire, abîme les images qui passent d'un programme à l'autre ; PowerShell
+7.4 et les suivants les respectent. Sous macOS, le système refuse les programmes téléchargés
+qu'il ne connaît pas, et la commande du tableau lève ce refus. Sous Linux, une distribution de
+2019 ou plus récente convient.
+
+## Exemples
+
+### Une vidéo, du début à la fin
+
+```
+ffmpeg -i video.mpg -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i video.mpg -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac video-50p.mp4
+```
+
+Le premier ffmpeg lit la vidéo, qtgmc la désentrelace, le second l'enregistre en H.264 et
+reprend le son dans l'original. Les deux tirets de `qtgmc - -` veulent dire : lis ce qu'on
+t'envoie, envoie ce que tu rends. La sortie a deux fois plus d'images, 50 par seconde au lieu
+de 25, ou 59,94 au lieu de 29,97 : chacun des deux instants a la sienne, et le mouvement
+redevient fluide.
+
+Si qtgmc s'arrête et réclame `TFF`, c'est que la vidéo ne dit pas laquelle de ses deux trames
+est venue la première. Écrivez alors `qtgmc - - TFF=True` ; si ce qui bouge tremble d'avant en
+arrière, c'était `TFF=False`. Et si vous ne savez même pas que la vidéo est entrelacée, ffmpeg
+compte, dans ses dernières lignes, les images de chaque sorte, `TFF`, `BFF` (c'est `TFF=False`)
+ou `Progressive` :
+
+```
+ffmpeg -i video.mpg -vf idet -an -f null -
+```
+
+Tous les réglages s'ajoutent de la même façon, à la suite. Ce sont ceux de QTGMC, sous leurs
+noms : ce qu'un script appelle `QTGMC(Preset="Slow", EZDenoise=2.0)` s'écrit ici
+`qtgmc - - Preset=Slow EZDenoise=2.0`.
+
+### Selon la vidéo
+
+**Une cassette VHS numérisée**, qu'on veut archiver sans rien perdre :
+
+```
+ffmpeg -i vhs.avi -vf crop=688:560:16:8,setsar=12/11 -f yuv4mpegpipe - | qtgmc - - TFF=True ThSCD1=300 ChromaMotion=False | ffmpeg -i - -i vhs.avi -map 0:v -map 1:a -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy vhs-50p.mkv
+```
+
+`crop` ôte les bords instables de la bande : la largeur, la hauteur, puis ce qu'on retire à
+gauche et en haut, toujours par multiples de 4. `setsar` donne la forme des pixels, que
+beaucoup de captures ne disent pas : 12/11 en Europe, 10/11 en Amérique. `ThSCD1=300
+ChromaMotion=False` tient compte du grain de la bande, qui sans cela fait croire à un
+changement de scène, et l'image se met à alterner entre le net et le mou. FFV1, enfin,
+enregistre sans perte ; on en tirera plus tard des copies à regarder. Si la capture est en
+MJPEG, ajoutez `-color_range pc` juste avant `vhs-50p.mkv`, sans quoi ffmpeg resserre
+l'échelle des clartés.
+
+**Un caméscope DV** :
+
+```
+ffmpeg -i dv.avi -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i dv.avi -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac dv-50p.mp4
+```
+
+Le DV américain et japonais, en 480 lignes, range ses couleurs autrement, et qtgmc le refuse
+tel quel : ajoutez `-pix_fmt yuv422p` avant le premier `-f`.
+
+**Un caméscope HD** en 1080i, AVCHD ou HDV :
+
+```
+ffmpeg -i 00001.MTS -f yuv4mpegpipe - | qtgmc - - Preset=Faster | ffmpeg -i - -i 00001.MTS -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy 00001-50p.mkv
+```
+
+Il y a cinq fois plus de pixels, donc cinq fois plus de calcul ; et, -Vit- le disait lui-même,
+la HD gagne peu aux préréglages les plus lents.
+
+**Une vidéo déjà progressive qui scintille**, parce qu'on l'a mal désentrelacée autrefois, ou
+réduite sans soin :
+
+```
+ffmpeg -i film.mkv -f yuv4mpegpipe - | qtgmc - - InputType=1 | ffmpeg -i - -i film.mkv -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy film-qtgmc.mkv
+```
+
+Le nombre d'images ne change pas. S'il reste des dents, essayez `InputType=2 TFF=True`, puis
+`InputType=3 TFF=True`. Une vidéo progressive saine, elle, n'a besoin de rien.
+
+### Selon ce que vous cherchez
+
+| Pour | Ajoutez |
+|---|---|
+| aller trois fois plus vite | `Preset=Faster` |
+| une image moins dure, sans liseré autour des contours | `Sharpness=0.4` |
+| une image plus vive | `Sharpness=1.2 SLMode=1` |
+| calmer une image qui frémit encore | `TR2=3` |
+| ôter du bruit | `EZDenoise=2.5` |
+| l'ôter avec plus de soin, et bien plus lentement | `EZDenoise=2.5 NoisePreset=Slow` |
+| voir ce qui serait ôté | `EZDenoise=2.5 ShowNoise=True` |
+| garder le grain de l'original | `EZKeepGrain=1.0` |
+| rester plus près de l'original | `SourceMatch=1` |
+| en rester le plus près possible, deux à trois fois plus lentement | `SourceMatch=3 Lossless=2` |
+| des obliques moins en escalier | `EdiMode=EEDI3+NNEDI3` |
+| garder 25 images par seconde au lieu de 50 | `FPSDivisor=2` |
+| les mêmes 25, au mouvement adouci par un peu de flou | `FPSDivisor=2 ShutterBlur=1 ShutterAngleSrc=30 ShutterAngleOut=180` |
+| la première ou la dernière ligne qui clignote | `Border=True` |
+| une vidéo montée, aux coupes nombreuses | `--scene-cuts` |
+| voir tous les réglages employés, écrits sur l'image | `ShowSettings=True` |
+
+Les valeurs sont, pour la plupart, celles que conseille
+[la documentation de -Vit-](http://avisynth.nl/index.php/QTGMC), qui décrit chaque réglage et
+reste la référence.
+
+### Essayer avant de lancer
+
+Dix secondes prises à la première minute, montrées aussitôt à l'écran :
+
+```
+ffmpeg -ss 60 -t 10 -i video.mpg -f yuv4mpegpipe - | qtgmc - - Preset=Draft | ffplay -
+```
+
+`Preset=Draft` est grossier, mais dix fois plus rapide : il suffit pour vérifier l'ordre des
+trames et le recadrage. Pour comparer deux réglages, enregistrez l'extrait avec chacun, puis
+regardez-les côte à côte :
+
+```
+ffmpeg -i a.mp4 -i b.mp4 -filter_complex hstack a-b.mp4
+```
+
+### Tout un dossier
+
+Sous Windows, dans l'invite de commandes :
+
+```
+for %f in (*.mpg) do ffmpeg -i "%f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "%f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "%~nf-50p.mp4"
+```
+
+Sous Linux et macOS :
+
+```
+for f in *.mpg; do ffmpeg -i "$f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "$f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "${f%.*}-50p.mp4"; done
+```
+
+## Ce qu'il ne fait pas
+
+- **Plus de 8 bits par composante.** Il s'arrête, et donne la conversion à demander à ffmpeg.
+- **Calculer sur la carte graphique** : `opencl=True` et `Denoiser=knlmeanscl` sont refusés.
+  `NoiseDeint=generate` l'est aussi : il tire un bruit au hasard, et l'original lui-même n'en
+  rend pas deux fois le même.
+- **Les films.** Un film de cinéma n'est pas une vidéo entrelacée. Sur un DVD européen, les deux
+  trames d'une image viennent d'ordinaire du même instant, et il n'y a rien à désentrelacer ; sur
+  un DVD américain, elles sont étalées sur plusieurs images, et c'est l'affaire des filtres
+  `fieldmatch` et `decimate` de ffmpeg.
+
+[`docs/ecarts.md`](docs/ecarts.md) tient la liste complète.
+
+## Comment on sait que les images sont les mêmes
+
+Deux programmes qui prétendent faire la même chose peuvent se servir de juge l'un à l'autre. Le
+port et havsfunc r33 reçoivent donc les mêmes vidéos et les mêmes réglages, et l'on compare
+leurs sorties octet par octet : 433 cas choisis, chaque réglage y ayant son tour ; 354 pour le
+seul interpolateur, NNEDI3 ; 4 200 tirés au sort, la vidéo comme les réglages. Partout où
+l'original a une réponse, le port donne la même. Les outils sont dans [`tools/`](tools), pour qui
+voudrait [refaire l'expérience](docs/verification.md). Et pour qui n'a pas VapourSynth, `cargo test`
+dessine deux petits films, les désentrelace de cinquante façons, et retrouve l'empreinte des images
+de havsfunc.
+
+Une nuance : certains greffons de l'original arrondissent autrement d'une famille de processeurs
+à l'autre. Le port suit leur calcul AVX2, celui de presque tous les PC, et s'y tient partout :
+sur un Mac à puce M5 Pro, 388 rendus sur 388 étaient ceux du PC.
+
+## Compiler
+
+Il faut un Rust récent, que [rustup](https://rustup.rs) installe, et rien d'autre :
+
+```
+cargo test --release
+cargo build --release
+```
+
+Le programme est dans `target/release`. Il reconnaît lui-même ce que sait faire le processeur :
+aucune option de compilation n'est nécessaire.
+
+## Documents
+
+- [`docs/comprendre.md`](docs/comprendre.md) : le guide, de la trame jusqu'aux derniers réglages.
+- [`docs/essais.md`](docs/essais.md) : ce que nous avons tenté pour faire mieux que QTGMC, et ce
+  qui en est resté.
+- [`docs/ecarts.md`](docs/ecarts.md) : ce qui manque au port, ce qu'il fait autrement, et les sept
+  points où havsfunc s'éloignait déjà du script de -Vit-.
+- [`docs/verification.md`](docs/verification.md) : ce qui a été comparé, comment le refaire, et
+  les mesures de vitesse.
+- [`docs/pipeline-qtgmc.md`](docs/pipeline-qtgmc.md) : la chaîne d'origine, opération par
+  opération, et comment on l'a rendue rapide.
+- [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
+  [`docs/debruiteurs.md`](docs/debruiteurs.md) et [`docs/arm.md`](docs/arm.md) : l'arithmétique de
+  chaque greffon, et le port sur les puces d'Apple.
+
+## Licence, auteur et crédits
+
+[GPL, version 2 seulement](LICENSE). Le programme est traduit de programmes que leurs auteurs ont
+donnés, presque tous sous cette licence : la [page des crédits](CREDITS.md) les nomme un par un,
+avec ce qui vient de chacun. Le mérite de QTGMC revient à Didée, à -Vit-, et à ceux qui en ont
+écrit les greffons.
+
+Conçu et architecturé par Nicolas Martin ([@nico579](https://github.com/nico579)). Code développé
+avec l'assistance de Claude (Anthropic) comme outil de développement.

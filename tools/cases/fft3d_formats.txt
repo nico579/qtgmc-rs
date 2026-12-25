@@ -1,0 +1,4 @@
+# FFT3DFilter dans les formats de formats.txt (4:2:0, 4:4:4, gris), avec
+# --white-left comme tools/cases/fft3d.txt.
+NoiseProcess=1 DenoiseMC=True
+NoiseProcess=2 ChromaNoise=True StabilizeNoise=True

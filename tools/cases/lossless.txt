@@ -1,0 +1,8 @@
+Lossless=1
+Lossless=2
+Lossless=1 TFF=False
+Lossless=2 TFF=False
+Lossless=1 Preset=Fast
+Lossless=2 Preset="Very Fast"
+Lossless=2 SLMode=1 SVThin=0.5
+Lossless=1 Preset=Draft

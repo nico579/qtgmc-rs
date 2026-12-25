@@ -1,0 +1,6 @@
+Border=True
+Border=True TFF=False
+Border=True Preset=Medium
+Border=True Preset="Very Fast"
+Border=True Preset=Draft
+Border=True Lossless=1

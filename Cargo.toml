@@ -1,0 +1,32 @@
+[package]
+name = "qtgmc"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "The QTGMC deinterlacer (havsfunc r33), ported to Rust"
+# Les poids de NNEDI3 pèsent plus que ce que crates.io accepte.
+publish = false
+
+[lints.clippy]
+# Les fonctions portées gardent les paramètres de leur modèle (MVTools,
+# havsfunc, znedi3) : les regrouper en structures ne servirait qu'au lint.
+too_many_arguments = "allow"
+# Arrondis et dimensions s'écrivent comme dans le C de référence,
+# (a + b + 1) / 2 plutôt que (a + b).div_ceil(2), pour qu'on puisse les
+# comparer ligne à ligne.
+manual_div_ceil = "allow"
+# Les boucles des noyaux, avec leurs indices et leurs chunks_exact, ont été
+# mesurées sous cette forme : en changer se juge au banc, noyau par noyau.
+needless_range_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+libm = "0.2.16"
+rayon = "1.12.0"
+
+[dev-dependencies]
+# Sur x86, libm::fmaf prend l'instruction FMA quand le processeur l'a. Pour que
+# les tests exercent le calcul logiciel, celui des processeurs sans FMA, on le
+# force ici : cela ne vaut que pour `cargo test`, pas pour le binaire.
+libm = { version = "0.2.16", features = ["force-soft-floats"] }

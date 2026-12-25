@@ -1,0 +1,27 @@
+# Le débruitage de QTGMC par FFT3DFilter, son débruiteur par défaut
+# (NoisePreset='Fast'). À lancer avec --white-left : FFT3DFilter R2 remplit le
+# miroir gauche de chaque ligne avant d'y copier la ligne, et la bande blanche
+# rend sa sortie indépendante de l'ordre de calcul (compare_havsfunc.py).
+NoiseProcess=1
+NoiseProcess=1 Denoiser=fft3df Sigma=4
+NoiseProcess=1 Sigma=1.7
+NoiseProcess=1 NoiseTR=0
+NoiseProcess=1 NoiseTR=2
+NoiseProcess=1 ChromaNoise=True
+NoiseProcess=1 DenoiseMC=True
+NoiseProcess=1 DenoiseMC=True NoiseTR=2 ChromaNoise=True
+NoiseProcess=1 NoiseDeint=bob
+NoiseProcess=2
+NoiseProcess=2 GrainRestore=0.5 NoiseRestore=0.3
+NoiseProcess=2 StabilizeNoise=True
+NoiseProcess=1 ShowNoise=10
+EZDenoise=2.0
+EZKeepGrain=1.0
+NoisePreset=Faster NoiseProcess=1
+Preset="Very Slow"
+Preset=Placebo
+InputType=1 NoiseProcess=1 Denoiser=fft3dfilter
+InputType=2 NoiseProcess=1
+Border=True NoiseProcess=2 StabilizeNoise=True
+NoiseProcess=2 ChromaNoise=True StabilizeNoise=True NoiseDeint=bob
+NoiseProcess=1 DenoiseMC=True TFF=False

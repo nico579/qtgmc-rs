@@ -1,0 +1,20 @@
+Search=0
+Search=1
+Search=2
+Search=3
+Search=5
+Search=6
+Search=7
+Search=0 SearchParam=4
+Search=1 SearchParam=3
+Search=2 SearchParam=5
+Search=5 SearchParam=8
+Search=6 PelSearch=3
+Search=7 PelSearch=1
+Search=1 SearchParam=0
+Search=3 SearchParam=0
+Preset=Fast Search=2
+Preset=Medium Search=5 PelSearch=2
+PLevel=1
+PLevel=2
+TrueMotion=True

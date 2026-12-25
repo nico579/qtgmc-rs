@@ -1,0 +1,28 @@
+# Le débruitage de QTGMC (NoiseProcess), par dfttest : réglages de bruit,
+# préréglages, raccourcis et restauration du grain. Les cas qui débruitent
+# tournent sur un seul fil, la sagesse de FFTW figée (compare_havsfunc.py).
+NoiseProcess=1 Denoiser=dfttest
+NoiseProcess=1 Denoiser=dfttest Sigma=4
+NoiseProcess=1 Denoiser=dfttest NoiseTR=0
+NoiseProcess=1 Denoiser=dfttest NoiseTR=2
+NoiseProcess=1 Denoiser=dfttest ChromaNoise=True
+NoiseProcess=1 Denoiser=dfttest DenoiseMC=True
+# NoiseDeint=generate demande AddGrain (grain), absent de l'environnement de référence.
+# NoiseProcess=1 Denoiser=dfttest NoiseDeint=generate
+NoiseProcess=1 Denoiser=dfttest NoiseDeint=bob
+NoiseProcess=2 Denoiser=dfttest
+NoiseProcess=2 Denoiser=dfttest GrainRestore=0.5 NoiseRestore=0.3
+NoiseProcess=2 Denoiser=dfttest StabilizeNoise=True
+NoiseProcess=1 Denoiser=dfttest ShowNoise=10
+EZDenoise=2.0 Denoiser=dfttest
+EZKeepGrain=1.0 Denoiser=dfttest
+Preset=Fast NoiseProcess=1 Denoiser=dfttest
+Preset="Very Slow" Denoiser=dfttest
+InputType=1 NoiseProcess=1 Denoiser=dfttest
+InputType=1 NoiseProcess=2 Denoiser=dfttest DenoiseMC=True GrainRestore=0.5 NoiseRestore=0.3
+InputType=2 NoiseProcess=1 Denoiser=dfttest
+Border=True NoiseProcess=2 Denoiser=dfttest StabilizeNoise=True
+NoiseProcess=2 Denoiser=dfttest ChromaNoise=True StabilizeNoise=True NoiseDeint=bob
+ShowNoise=5 ChromaNoise=True Denoiser=dfttest
+Lossless=1 NoiseProcess=2 Denoiser=dfttest
+NoiseProcess=1 Denoiser=dfttest DenoiseMC=True TFF=False

@@ -1,0 +1,52 @@
+name: CI
+
+# Les essais du projet, refaits à chaque envoi sur les cinq sortes de machines pour lesquelles nous
+# publions un programme. Le plus parlant est tests/images.rs : il dessine deux petits films, les
+# désentrelace de cinquante façons, et retrouve les empreintes des images de havsfunc.
+#
+# Ce qui n'est pas fait ici : la comparaison avec havsfunc lui-même. Il y faut un VapourSynth et des
+# greffons que ces machines n'ont pas (voir docs/verification.md).
+
+on:
+  push:
+    branches: [main]
+    # Les README, eux, comptent : un essai vérifie que le programme accepte leurs exemples.
+    paths-ignore:
+      - 'docs/**'
+  pull_request:
+  workflow_dispatch:
+
+# Droits minimaux du GITHUB_TOKEN : lecture seule.
+permissions:
+  contents: read
+
+env:
+  # Le Rust avec lequel le port a été comparé à havsfunc. Il est figé parce que chaque nouvelle version
+  # de Clippy apporte ses remarques : un essai qui passait hier échouerait demain, sans que le code ait
+  # changé. rustup lit cette variable de lui-même.
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  essais:
+    name: essais ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Les machines x86 de GitHub sont tantôt des Intel, tantôt des AMD, qui n'arrondissent pas tout à
+        # fait de même. Le Mac à puce Intel, lui, est toujours un Intel, et rien n'y échappe à l'essai.
+        # macos-latest est un Mac à puce Apple.
+        os: [windows-latest, ubuntu-latest, ubuntu-26.04-arm, macos-latest, macos-26-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Installer Rust
+        shell: bash
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+
+      - name: Clippy ne doit rien signaler
+        run: cargo clippy --release --all-targets --locked -- -D warnings
+
+      - name: Essais
+        run: cargo test --release --locked

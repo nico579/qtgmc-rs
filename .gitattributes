@@ -1,0 +1,2 @@
+# Les poids de NNEDI3 sont des flottants bruts : aucune conversion de fin de ligne.
+*.bin binary

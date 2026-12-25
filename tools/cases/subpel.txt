@@ -1,0 +1,34 @@
+# SubPel=4 : MSuper au quart de pixel (seize sous-plans), la recherche de MAnalyse et de
+# MRecalculate à ce pas, et ce qui lit ces plans (MDegrain, MCompensate, MFlowBlur). Aucun
+# préréglage ne le prend : le quart de pixel ne vient que d'un réglage explicite.
+SubPel=4
+SubPel=4 TFF=False
+Preset=Medium SubPel=4
+Preset=Fast SubPel=4
+Preset="Very Fast" SubPel=4
+Preset="Super Fast" SubPel=4
+SubPel=4 Search=0
+SubPel=4 Search=1
+SubPel=4 Search=2
+SubPel=4 Search=3
+SubPel=4 Search=5
+SubPel=4 Search=6
+SubPel=4 Search=7
+SubPel=4 PelSearch=1
+SubPel=4 PelSearch=4
+SubPel=4 Search=0 PelSearch=8
+SubPel=4 TrueMotion=True
+SubPel=4 PLevel=2
+SubPel=4 DCT=1
+SubPel=4 DCT=5
+SubPel=4 DCT=9
+SubPel=4 BlockSize=8 Overlap=4
+SubPel=4 BlockSize=32 Overlap=16
+SubPel=4 Lossless=1
+SubPel=4 SourceMatch=3
+SubPel=4 SourceMatch=3 Lossless=2
+SubPel=4 InputType=1
+SubPel=4 InputType=2
+SubPel=4 ShutterBlur=1 ShutterAngleOut=360
+SubPel=4 ShutterBlur=2 ShutterAngleOut=360
+SubPel=4 ShutterBlur=3 ShutterAngleOut=360 FPSDivisor=2

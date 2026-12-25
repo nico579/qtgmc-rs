@@ -1,0 +1,38 @@
+# DCT : la mesure de l'écart entre blocs de MAnalyse, et de MRecalculate pour ShutterBlur 2 et 3.
+# Sans recouvrement, SLMode 1 : voir blocks.txt.
+DCT=1
+DCT=2
+DCT=3
+DCT=4
+DCT=5
+DCT=6
+DCT=7
+DCT=8
+DCT=9
+DCT=10
+DCT=1 BlockSize=8 Overlap=4
+DCT=4 BlockSize=8 Overlap=2
+DCT=3 BlockSize=32 Overlap=16
+DCT=2 BlockSize=4 Overlap=2
+DCT=1 BlockSize=4 Overlap=0 SLMode=1
+DCT=5 BlockSize=4 Overlap=2
+DCT=7 BlockSize=32 Overlap=8
+DCT=8 ChromaMotion=True
+DCT=6 Search=3
+DCT=7 TrueMotion=True
+DCT=9 SubPel=1
+DCT=10 Preset="Super Fast"
+DCT=2 Preset=Fast
+DCT=4 TFF=False
+DCT=1 ShutterBlur=3 ShutterAngleOut=360
+DCT=4 ShutterBlur=2 ShutterAngleOut=360
+DCT=5 ShutterBlur=3 ShutterAngleOut=360
+DCT=9 ShutterBlur=2 ShutterAngleOut=360
+DCT=2 InputType=1
+DCT=6 InputType=2
+DCT=1 BlockSize=64 Overlap=32
+DCT=4 BlockSize=64 Overlap=16
+DCT=2 BlockSize=128 Overlap=64
+DCT=3 BlockSize=128 Overlap=32
+DCT=1 BlockSize=128 Overlap=64 ShutterBlur=3 ShutterAngleOut=360
+DCT=7 BlockSize=128 Overlap=64

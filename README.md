@@ -1,0 +1,275 @@
+***English** | [Français](README.fr.md)*
+
+# qtgmc
+
+Tapes, camcorders, DVDs: their video is **interlaced**. Every frame holds two moments, on
+alternate lines, and on today's screens everything that moves grows teeth. QTGMC takes the two
+moments apart and gives each its own full frame, without combing or shimmer. Since 2010 it has
+been the tool of people who restore their footage with care.
+
+Didée found the method, -Vit- made it into QTGMC for AviSynth, and HolyWu carried it over to
+VapourSynth in havsfunc. Until now you had to install one of these two frameworks, half a dozen
+plugins and a script. Here is the same tool as a single program, rewritten in Rust, for Windows,
+Linux and macOS: one file, nothing to install, and the frames of havsfunc r33, byte for byte.
+
+![Combing: every other line shows the object at another moment](docs/img/en/peigne.svg)
+
+**The [guide](docs/understanding.md) starts from scratch and explains everything, with diagrams**:
+what a field is, why badly deinterlaced video shimmers, and what each step does about it.
+
+## Why this rather than AviSynth or VapourSynth?
+
+QTGMC is a script: it makes other people's plugins work together. On a new computer, you
+therefore begin by building the workshop. For AviSynth, that means AviSynth+, four plugins
+(MaskTools2, MVTools2, nnedi3, RgTools), two scripts, and something to open the video; for
+VapourSynth, Python, VapourSynth, five plugins, three modules and, again, something to open the
+video. Every part has its version, they have to get along, and you still have your own script to
+write.
+
+**Here, everything is in one file, and there is nothing to install.** It takes some twenty
+megabytes and asks for nothing beside it but ffmpeg. Drop it in a folder, without being an
+administrator of the machine; delete it when you no longer want it. One command line is enough,
+for one video or for a hundred. It starts at once, where most of the plugins that open videos
+first read the whole file to index it, and it shares the work between the processor's cores by
+itself.
+
+**Yet these are the same frames,** to the pixel, and the same 89 settings under the same names:
+what has been written about QTGMC since 2010 still applies.
+
+**And they will stay so.** A workshop is alive, and its parts change. havsfunc
+[dropped QTGMC](https://github.com/HomeOfVapourSynthEvolution/havsfunc/releases/tag/r34) in
+November 2025 in favour of a rewrite, in vs-jetpack, which has settings of its own and gives
+another picture. Since [its version R80](https://github.com/vapoursynth/vapoursynth/blob/master/ChangeLog),
+of September 2026, VapourSynth no longer loads the plugins made for its old interface. This file
+depends on neither, and will give in ten years what it gives today.
+
+**It is faster than havsfunc.** On a small laptop of 2018 (Intel i3-8130U, two cores), it makes
+43 frames a second out of a 704 by 576 video where havsfunc makes 25, with the ordinary settings,
+and 144 against 85 with `Preset=Faster`. The processor does about half the work. If the video is
+4:2:2, as many digitised tapes are, the gap widens: 38 against 13. This was
+[measured](docs/verification.md#la-vitesse) on a public clip, and anyone can do it again. We have
+not measured it against AviSynth, and so shall say nothing about that.
+
+**It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
+gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
+tells every step to someone who knows nothing about it, and [one page](docs/ecarts.md), in French,
+lists everything the port lacks or does differently.
+
+Keep AviSynth or VapourSynth if your video has more than 8 bits per component; if QTGMC is only
+one step of a longer restoration, made of other filters you tune while watching the picture in a
+preview window; or if your setup works and you are happy with it. And if you would rather have
+buttons than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, comes with the
+original ready to run.
+
+## Install
+
+| System | Archive, in the [releases](../../releases) | Once unpacked |
+|---|---|---|
+| Windows 10 or 11 | `qtgmc-windows-x86_64.zip` | nothing else |
+| Linux, PC | `qtgmc-linux-x86_64.tar.gz` | nothing else |
+| Linux, ARM | `qtgmc-linux-arm64.tar.gz` | nothing else |
+| macOS, Apple chip | `qtgmc-macos-arm64.zip` | `xattr -d com.apple.quarantine qtgmc` |
+| macOS, Intel chip | `qtgmc-macos-x86_64.zip` | `xattr -d com.apple.quarantine qtgmc` |
+
+Put `qtgmc` in a folder of your `PATH`, and open a terminal where your videos are. You also need
+[ffmpeg](https://ffmpeg.org/download.html): it reads and writes the files; qtgmc only knows the
+raw frames ffmpeg hands it.
+
+**On Windows, that terminal must be the Command Prompt (`cmd`).** PowerShell 5, the one Windows
+usually opens, damages the frames that pass from one program to the next; PowerShell 7.4 and later
+leave them alone. On macOS, the system refuses downloaded programs it does not know, and the
+command in the table lifts that refusal. On Linux, a distribution from 2019 or later will do.
+
+## Examples
+
+### One video, from start to finish
+
+```
+ffmpeg -i video.mpg -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i video.mpg -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac video-50p.mp4
+```
+
+The first ffmpeg reads the video, qtgmc deinterlaces it, the second saves it as H.264 and takes
+the sound from the original. The two dashes of `qtgmc - -` mean: read what you are sent, send
+what you make. The result has twice as many frames, 50 a second instead of 25, or 59.94 instead
+of 29.97: each of the two moments has its own, and motion is fluid again.
+
+If qtgmc stops and asks for `TFF`, the video does not say which of its two fields came first.
+Write `qtgmc - - TFF=True`; if moving things then jitter back and forth, it was `TFF=False`. And
+if you do not even know whether the video is interlaced, ffmpeg counts, in its last lines, the
+frames of each kind, `TFF`, `BFF` (that is `TFF=False`) or `Progressive`:
+
+```
+ffmpeg -i video.mpg -vf idet -an -f null -
+```
+
+Every setting is added the same way, one after the other. They are those of QTGMC, under their
+own names: what a script calls `QTGMC(Preset="Slow", EZDenoise=2.0)` is written here
+`qtgmc - - Preset=Slow EZDenoise=2.0`.
+
+### Depending on the video
+
+**A digitised VHS tape**, to be archived without losing anything:
+
+```
+ffmpeg -i vhs.avi -vf crop=688:560:16:8,setsar=12/11 -f yuv4mpegpipe - | qtgmc - - TFF=True ThSCD1=300 ChromaMotion=False | ffmpeg -i - -i vhs.avi -map 0:v -map 1:a -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy vhs-50p.mkv
+```
+
+`crop` removes the unstable edges of the tape: the width, the height, then what is taken off on
+the left and at the top, always in multiples of 4. `setsar` gives the shape of the pixels, which
+many captures do not tell: 12/11 in Europe, 10/11 in America. `ThSCD1=300 ChromaMotion=False`
+allows for the grain of the tape, which otherwise passes for a scene change, and the picture
+starts to alternate between sharp and soft. FFV1, finally, saves without loss; you will make
+copies for watching from it later. If the capture is MJPEG, add `-color_range pc` just before
+`vhs-50p.mkv`, or ffmpeg will squeeze the scale of brightness.
+
+**A DV camcorder**:
+
+```
+ffmpeg -i dv.avi -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i dv.avi -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac dv-50p.mp4
+```
+
+American and Japanese DV, in 480 lines, stores its colours in another way, and qtgmc refuses it
+as it is: add `-pix_fmt yuv422p` before the first `-f`.
+
+**An HD camcorder** in 1080i, AVCHD or HDV:
+
+```
+ffmpeg -i 00001.MTS -f yuv4mpegpipe - | qtgmc - - Preset=Faster | ffmpeg -i - -i 00001.MTS -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy 00001-50p.mkv
+```
+
+There are five times as many pixels, hence five times as much to compute; and, as -Vit- said
+himself, HD gains little from the slowest presets.
+
+**A video that is already progressive but shimmers**, because it was badly deinterlaced long ago,
+or shrunk without care:
+
+```
+ffmpeg -i film.mkv -f yuv4mpegpipe - | qtgmc - - InputType=1 | ffmpeg -i - -i film.mkv -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy film-qtgmc.mkv
+```
+
+The number of frames does not change. If some teeth remain, try `InputType=2 TFF=True`, then
+`InputType=3 TFF=True`. A sound progressive video needs nothing at all.
+
+### Depending on what you want
+
+| To | Add |
+|---|---|
+| go three times as fast | `Preset=Faster` |
+| get a gentler picture, without rims around the edges | `Sharpness=0.4` |
+| get a crisper picture | `Sharpness=1.2 SLMode=1` |
+| calm a picture that still shimmers | `TR2=3` |
+| remove noise | `EZDenoise=2.5` |
+| remove it with more care, and much more slowly | `EZDenoise=2.5 NoisePreset=Slow` |
+| see what would be removed | `EZDenoise=2.5 ShowNoise=True` |
+| keep the grain of the original | `EZKeepGrain=1.0` |
+| stay closer to the original | `SourceMatch=1` |
+| stay as close to it as possible, two to three times more slowly | `SourceMatch=3 Lossless=2` |
+| get slanting lines with fewer steps | `EdiMode=EEDI3+NNEDI3` |
+| keep 25 frames a second instead of 50 | `FPSDivisor=2` |
+| the same 25, with motion softened by a little blur | `FPSDivisor=2 ShutterBlur=1 ShutterAngleSrc=30 ShutterAngleOut=180` |
+| cure a first or last line that flickers | `Border=True` |
+| treat an edited video, with many cuts | `--scene-cuts` |
+| see all the settings in use, written on the picture | `ShowSettings=True` |
+
+Most of these values are the ones advised by
+[-Vit-'s documentation](http://avisynth.nl/index.php/QTGMC), which describes every setting and
+remains the reference.
+
+### Try before you launch
+
+Ten seconds taken from the first minute, shown on the screen at once:
+
+```
+ffmpeg -ss 60 -t 10 -i video.mpg -f yuv4mpegpipe - | qtgmc - - Preset=Draft | ffplay -
+```
+
+`Preset=Draft` is coarse, but ten times as fast: it is enough to check the field order and the
+cropping. To compare two settings, save the extract with each of them, then watch them side by
+side:
+
+```
+ffmpeg -i a.mp4 -i b.mp4 -filter_complex hstack a-b.mp4
+```
+
+### A whole folder
+
+On Windows, in the Command Prompt:
+
+```
+for %f in (*.mpg) do ffmpeg -i "%f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "%f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "%~nf-50p.mp4"
+```
+
+On Linux and macOS:
+
+```
+for f in *.mpg; do ffmpeg -i "$f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "$f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "${f%.*}-50p.mp4"; done
+```
+
+## What it does not do
+
+- **More than 8 bits per component.** It stops, and gives the conversion to ask ffmpeg for.
+- **Compute on the graphics card**: `opencl=True` and `Denoiser=knlmeanscl` are refused. So is
+  `NoiseDeint=generate`: it draws random noise, and the original itself never gives the same twice.
+- **Films.** A film made for the cinema is not interlaced video. On a European DVD, the two fields
+  of a frame usually come from the same moment, and there is nothing to deinterlace; on an American
+  DVD, they are spread over several frames, and that is a job for ffmpeg's `fieldmatch` and
+  `decimate` filters.
+
+[`docs/ecarts.md`](docs/ecarts.md) has the complete list, in French.
+
+## How we know that the frames are the same
+
+Two programs that claim to do the same thing can judge each other. So the port and havsfunc r33
+are given the same videos and the same settings, and their outputs are compared byte by byte: 433
+chosen cases, in which every setting takes its turn; 354 for the interpolator alone, NNEDI3; 4,200
+drawn at random, video and settings alike. Wherever the original has an answer, the port gives the
+same one. The tools are in [`tools/`](tools), for anyone who would like to
+[repeat the experiment](docs/verification.md). And for those without VapourSynth, `cargo test` draws
+two small films, deinterlaces them in fifty ways, and checks the fingerprints of havsfunc's frames.
+
+One qualification: some of the original's plugins round differently from one family of processors
+to another. The port follows their AVX2 computation, that of nearly every PC, and keeps to it
+everywhere: on a Mac with an M5 Pro chip, 388 outputs out of 388 were those of the PC.
+
+## Build
+
+It takes a recent Rust, which [rustup](https://rustup.rs) installs, and nothing else:
+
+```
+cargo test --release
+cargo build --release
+```
+
+The program is in `target/release`. It finds out by itself what the processor can do: no
+compilation option is needed.
+
+## Documents
+
+In English:
+
+- [`docs/understanding.md`](docs/understanding.md): the guide, from what a field is to the last
+  settings.
+- [`docs/trials.md`](docs/trials.md): what we tried in order to do better than QTGMC, and what is
+  left of it.
+
+In French:
+
+- [`docs/ecarts.md`](docs/ecarts.md): what the port lacks, what it does differently, and the seven
+  points where havsfunc had already moved away from -Vit-'s script.
+- [`docs/verification.md`](docs/verification.md): what was compared, how to do it again, and the
+  measurements of speed.
+- [`docs/pipeline-qtgmc.md`](docs/pipeline-qtgmc.md): the original chain, operation by operation,
+  and how it was made fast.
+- [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
+  [`docs/debruiteurs.md`](docs/debruiteurs.md) and [`docs/arm.md`](docs/arm.md): the arithmetic of
+  each plugin, and the port to Apple's chips.
+
+## Licence, author and credits
+
+[GPL, version 2 only](LICENSE). The program is translated from programs that their authors gave
+away, nearly all of them under this licence: the [credits](CREDITS.md) name them one by one, with
+what comes from each. The merit of QTGMC belongs to Didée, to -Vit-, and to those who wrote its
+plugins.
+
+Designed and architected by Nicolas Martin ([@nico579](https://github.com/nico579)). Code developed
+with the assistance of Claude (Anthropic) as a development tool.

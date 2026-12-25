@@ -1,0 +1,4 @@
+# Avec le compilateur de Microsoft, un programme cherche d'ordinaire vcruntime140.dll, que tous les
+# Windows n'ont pas. On l'inclut : le programme ne demande alors plus rien à installer.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

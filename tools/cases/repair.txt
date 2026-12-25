@@ -1,0 +1,36 @@
+# La réparation (KeepOnlyBobShimmerFixes) à toutes ses profondeurs : les
+# préréglages n'en prennent que 0, 3 et 4. Au-delà de 9, le chiffre des
+# unités fait déborder ce que la réparation rend.
+Rep0=0
+Rep0=1
+Rep0=2
+Rep0=3
+Rep0=5
+Rep0=6
+Rep0=7
+Rep0=13
+Rep0=21
+Rep0=52
+Rep1=1
+Rep1=2
+Rep1=3
+Rep1=4
+Rep1=5
+Rep1=6
+Rep1=7
+Rep1=11
+Rep1=22
+Rep1=43
+Rep2=0
+Rep2=1
+Rep2=2
+Rep2=3
+Rep2=5
+Rep2=6
+Rep2=7
+Rep2=13
+Rep2=21
+Rep2=52
+RepChroma=False
+RepChroma=False Rep1=4
+RepChroma=False ChromaMotion=False Rep0=5 Rep2=2

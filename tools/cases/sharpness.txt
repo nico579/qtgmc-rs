@@ -1,0 +1,25 @@
+SLMode=1
+SLMode=1 SLRad=2
+SLMode=3
+SLMode=3 SLRad=3
+SLMode=1 Preset=Fast
+SLMode=3 Preset="Very Fast" SLRad=2
+SVThin=0.25
+SVThin=0.3
+SVThin=1.0
+SVThin=1.7 SLMode=1
+SVThin=0.5 Preset=Medium
+SLMode=0
+SLMode=2 SLRad=1
+SLMode=4 SOvs=3
+SLMode=2 SOvs=1 Sbb=0
+Sbb=1
+Sbb=2
+Sbb=3
+SMode=0
+SMode=1
+SMode=1 Sharpness=0.37
+Sharpness=0.37
+Sharpness=1.3 Precise=True
+Sharpness=0.0
+Preset=Faster Sharpness=0.9

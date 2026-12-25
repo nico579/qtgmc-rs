@@ -1,0 +1,311 @@
+# Vérifier et mesurer
+
+Le README promet deux choses : les mêmes images que havsfunc r33, et plus vite. Cette page dit
+comment on s'en est assuré, et comment le refaire.
+
+## Ce qui a été comparé
+
+Le port et havsfunc reçoivent les mêmes images et les mêmes réglages, et `y4mdiff` compare
+leurs sorties octet par octet. Chaque réglage essayé donne 40 images désentrelacées, à partir
+de 20. Sont identiques :
+
+- les préréglages Slower, Slow, Medium, Fast, Faster, Very Fast, Super Fast,
+  Ultra Fast et Draft, en 4:2:2 ;
+- Slower et Very Fast en 4:2:0, en 4:4:4 et en gris, Super Fast aussi (avec les
+  trois emplacements de chroma du 4:2:0) ;
+- les huit recherches de MAnalyse (`Search` de 0 à 7, avec `SearchParam` et
+  `PelSearch`), `PLevel` 1 et 2, `TrueMotion` ;
+- le réaffûtage et sa limitation : `Sharpness`, `SMode`, `SLMode` de 0 à 4,
+  `SLRad`, `SOvs`, `SVThin`, `Sbb`, `Precise` ;
+- `Lossless` 1 et 2, `Border`, dans les deux ordres de trames ;
+- `InputType` 1, 2 et 3, avec ou sans `ProgSADMask`, dans les deux ordres de
+  trames et dans tous les formats (en gris, havsfunc refuse ProgSADMask, et le
+  port aussi) ;
+- `SourceMatch` 1, 2 et 3 avec ses réglages (`MatchPreset`, `MatchPreset2`,
+  `MatchEdi`, `MatchEdi2`, `MatchTR2`, `MatchEnhance`), dans tous les formats et
+  avec chaque `InputType` ;
+- `ShutterBlur` 1, 2 et 3 (le flou de bougé de MFlowBlur, les vecteurs affinés
+  de MRecalculate et le masque de mouvement de MMask), avec `ShutterAngleSrc`,
+  `ShutterAngleOut`, `SBlurLimit` et `FPSDivisor`, les huit recherches et tous
+  les formats ;
+- la taille des blocs (`BlockSize` de 4 à 64) et leur recouvrement (`Overlap`),
+  nul compris, sauf avec la limitation temporelle du réaffûtage (voir plus bas) ;
+- `DCT` de 1 à 10, la mesure de l'écart entre blocs de MAnalyse et de
+  MRecalculate : la SATD de x264 (modes 5 à 10) et le DCT de FFTW (modes 1 à 4,
+  pour des blocs de 4 à 128 pixels), seuls ou mêlés à la SAD ;
+- le quart de pixel (`SubPel=4`), dont MSuper bâtit seize sous-plans, avec les
+  préréglages, les recherches, `DCT`, `Lossless`, `SourceMatch`, `InputType`,
+  `ShutterBlur` et tous les formats, et les trois filtres qui calculent entre les
+  pixels (`SubPelInterp` de 0 à 2) ;
+- `EdiExt`, une interpolation faite ailleurs, qui prend la place de celle de NNEDI3 :
+  un clip dans havsfunc, ici un fichier y4m de la taille de l'entrée, avec deux images
+  pour chaque image entrelacée (`EdiExt=interpolee.y4m`) ;
+- NNEDI3 sur ses 354 réglages atteignables depuis QTGMC
+  (`tools/sweep_nnedi3.py`) ;
+- EEDI3 (`EdiMode='eedi3'` et `'eedi3+nnedi3'`, où NNEDI3 sert à sa
+  vérification verticale), `EdiMaxD` de 1 à 40 et les réglages que QTGMC lui
+  transmet (`alpha`, `beta`, `gamma`, `nrad`, `vcheck`), en interpolation
+  principale comme dans SourceMatch (`MatchEdi`, `MatchEdi2`) ;
+- le débruitage (`NoiseProcess` 1 et 2) par FFT3DFilter, le débruiteur par
+  défaut, et par dfttest, et ses réglages : `Sigma`, `NoiseTR`, `ChromaNoise`,
+  `DenoiseMC`, `NoiseDeint='bob'` ou le tissage par défaut, `StabilizeNoise`,
+  `GrainRestore`, `NoiseRestore`, `ShowNoise`, `EZDenoise`, `EZKeepGrain`, avec
+  `InputType`, `Border`, `Lossless`, dans les deux ordres de trames et dans tous
+  les formats (voir plus bas) ;
+- `ShowSettings`, les réglages finaux écrits sur l'image par `text.Text`, dans
+  la police Terminus de VapourSynth, chaque valeur écrite comme Python l'écrit
+  (`Sharpness=1` si on a donné 1, `Sharpness=1.0` par défaut).
+
+Ne sont pas portés les vidéos de 9 à 16 bits, le débruiteur KNLMeansCL et `opencl=True`, qui
+calculent sur la carte graphique, et le bruit inventé de `NoiseDeint=generate`, que havsfunc
+tire au hasard à chaque lancement. Le programme s'arrête alors en nommant ce qui manque. Les
+rares cas où le port fait exprès autrement que havsfunc, et ce que havsfunc avait lui-même
+changé au script d'AviSynth, sont dans [`ecarts.md`](ecarts.md).
+
+Le débruitage a demandé de rendre d'abord la référence fidèle à elle-même : tels quels, dfttest
+et FFT3DFilter ne rendent pas deux fois la même image. FFT3DFilter R2 a en outre un défaut, que
+le port ne reproduit pas, et qui fait dépendre les dix premières colonnes d'une image de celle
+qu'on a calculée juste avant. Quand on débruite, le port et havsfunc diffèrent donc près du
+bord gauche, et l'erreur est du côté de FFT3DFilter R2. Rendus comparables, les deux programmes
+donnent les mêmes images dans 46 réglages, et dans deux de plus par débruiteur pour chacun des
+formats. [`debruiteurs.md`](debruiteurs.md) raconte comment.
+
+Les modes `DCT` 1 à 4 méritent un mot. MVTools y calcule un DCT en virgule flottante, qu'il
+confie à FFTW : un seul arrondi différent changerait parfois le vecteur retenu. Pour toutes les
+tailles de bloc, de 4 à 128 pixels, le plan que FFTW choisit n'est fait que de codelets
+scalaires, des suites fixes d'additions et de multiplications en `float` (jusqu'à 32, une
+transformée d'un seul tenant ; pour 64 et 128, une passe de Cooley-Tukey sur des transformées
+de 8). `src/fftw/codelets.rs` en est la traduction mot pour mot, produite par
+`tools/codelet2rs.py` à partir des sources de FFTW 3.3.10, et `src/fftw/dct.rs` les assemble
+avec la table de facteurs de rotation que FFTW calcule en double ; on retrouve les coefficients
+de la bibliothèque au bit près (90 000 blocs comparés jusqu'à 32, et le test `dct_matches_fftw`
+pour toutes les tailles, dont `tools/fftw_pins.py` tire les empreintes de la DLL de référence).
+Rust n'enchaîne jamais un produit et une somme en une seule opération sans qu'on le lui
+demande : le calcul est le même sur tout matériel.
+
+Le port reproduit aussi deux bizarreries de havsfunc. En `InputType` 2 ou 3 sans ProgSADMask
+(Fast et au-delà), une source d'un nombre impair d'images donne une image de plus en sortie :
+`ShufflePlanes` prend la longueur de la réinterpolation, qui compte une image de plus que la
+source ; avec `SourceMatch`, c'est vrai même avec ProgSADMask, sa propre réinterpolation
+donnant sa longueur à la sortie, et l'image en trop reçoit la correction de `Rep2` calculée sur
+l'image précédente. Et si l'ordre effectif des trames est BFF, les deux dernières images de
+cette réinterpolation sont échangées, parce que `DoubleWeave` marque TFF sa dernière image
+(voir [`pipeline-qtgmc.md`](pipeline-qtgmc.md)).
+
+Un réglage, en revanche, ne se compare pas : `Overlap=0` avec la limitation temporelle du
+réaffûtage (`SLMode` 2 ou 4, la valeur par défaut de Placebo à Very Fast). Sans recouvrement,
+MCompensate copie ses blocs sans fenêtres, avec une fonction de MVTools v24 qui prend la
+largeur du bloc pour le pas de l'image (`nDstPitch = width;` dans `CopyCode.cpp`). Seule la
+première ligne de chaque rangée de blocs est écrite ; les autres gardent ce que contenait le
+tampon que VapourSynth a recyclé : des zéros sur la première image, des restes d'images
+précédentes ensuite. La sortie de havsfunc dépend alors de la mémoire, et le port fait la copie
+voulue. En blocs de 4, les premières lignes de chaque rangée sont identiques des deux côtés
+(1728 sur 1728, sur 12 images), toutes les autres diffèrent dès que MVTools compense. Avec
+`SLMode` 0, 1 ou 3, MCompensate n'est pas appelé, et `Overlap=0` donne les mêmes images que
+havsfunc.
+
+## Refaire les comparaisons
+
+Il y faut un Python avec VapourSynth R76, havsfunc r33 et ses greffons (MVTools v24, znedi3,
+EEDI3m, fmtconv, RemoveGrain, MiscFilters, dfttest, FFT3DFilter, BestSource). Un VapourSynth plus
+récent ne convient pas : depuis R80, il ne charge plus les greffons de l'ancienne interface, dont
+MVTools v24 et dfttest. havsfunc r33 y demande une retouche de trois arguments. Il passe à MVTools `_lambda` et `_global` : sous l'API 3 de
+VapourSynth, le soulignement initial était retiré, ce qui permettait de nommer un argument
+comme un mot réservé de Python. VapourSynth R76 ne le retire plus, et MAnalyse comme
+MRecalculate refusent l'appel. Les outils supposent ces arguments réécrits en
+`**{'lambda': ...}` et `**{'global': ...}` (lignes 1212, 1213 et 1514 de `havsfunc.py`), sans
+rien changer d'autre :
+
+    python -I tools/compare_havsfunc.py SOURCE 20 HAVSFUNC_DIR \
+        target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR [CASES]
+    python -I tools/sweep_nnedi3.py SOURCE target/release/qtgmc.exe \
+        target/release/y4mdiff.exe WORK_DIR
+
+Sans CASES, le premier compare les préréglages. Les autres listes validées sont dans
+`tools/cases/`, une par famille de réglages (`search.txt`, `sharpness.txt`, `lossless.txt`,
+`border.txt`, `srchclip.txt`, `inputtype.txt`, `sourcematch.txt`, `shutterblur.txt`, `dct.txt`,
+`blocks.txt`, `eedi3.txt`, `showsettings.txt`, `subpel.txt`, `noise.txt`, `repair.txt`,
+`temporal.txt`) ; `formats.txt` se passe sur des sources en 4:2:0, en 4:4:4 et en gris.
+`fft3d.txt` se passe avec `--white-left`, et `fft3d_formats.txt` de même sur les sources de
+`formats.txt` (voir [`debruiteurs.md`](debruiteurs.md)) ; `images.txt`, sur les deux films de la
+section suivante. Avec `--scene-cuts`, on juge l'option du même nom, contre un havsfunc dont on a
+corrigé l'argument. L'outil compare aussi la cadence écrite dans les en-têtes.
+
+Ces listes ne contiennent que ce à quoi l'on a pensé. Un autre outil tire au sort la vidéo et
+les réglages, bons ou mauvais, et compare de même :
+
+    python -I -X utf8 tools/fuzz_havsfunc.py HAVSFUNC_DIR \
+        target/release/qtgmc.exe WORK_DIR --seed=1 --count=300
+
+Une même graine redonne les mêmes cas. Avec `--noise`, il tire aussi le débruitage ; avec
+`--cuts`, il juge `--scene-cuts`. Ce qu'il a trouvé est raconté dans [`ecarts.md`](ecarts.md).
+
+Pour savoir ce que pèse une différence entre havsfunc et le script d'AviSynth,
+`tools/havsfunc_original.py` remet dans havsfunc les pièces de l'original, une à une ou toutes
+ensemble, et calcule la sortie.
+
+## Sans VapourSynth
+
+Il ne devrait pas falloir monter tout cet atelier pour savoir si une machine calcule juste. Le
+jugement de havsfunc voyage donc avec le code :
+
+    cargo test --release
+
+Parmi les essais que cette commande lance, `tests/images.rs` dessine deux petits films entrelacés,
+toujours les mêmes, les désentrelace de cinquante façons, et compare l'empreinte de chaque sortie à
+celle qu'on lit dans `tools/cases/images.txt`. Ces empreintes sont celles des images de havsfunc :
+`compare_havsfunc.py` a jugé les mêmes réglages sur les mêmes films, que l'essai laisse dans
+`target/tmp`. Pour huit réglages, havsfunc ne peut servir de juge que sur l'un des deux films ; la
+liste dit pourquoi.
+
+Un filet ne vaut que par ce qu'il arrête. Nous y avons donc jeté des fautes, une à la fois, trente en
+tout : un coefficient faux d'un centième, une pénalité trop forte d'une unité, un arrondi oublié, un
+seuil pris pour un autre. La première liste en laissait passer cinq. Un obturateur trop peu ouvert ne
+déplaçait aucun pixel, et rien, dans les films, ne mettait à l'épreuve la recherche élargie, que
+MVTools réserve aux blocs qui ne ressemblent à rien. On a ouvert l'obturateur en grand, on a fait
+filer un carré blanc dans la nuit, et les trente fautes ont été prises.
+
+Le même essai juge aussi un programme déjà compilé, par exemple celui d'une archive téléchargée,
+pourvu qu'on le lui nomme. Sous Linux et macOS :
+
+    QTGMC=dossier/qtgmc cargo test --release --test images
+
+et sous Windows, dans l'invite de commandes :
+
+    set QTGMC=dossier\qtgmc.exe
+    cargo test --release --test images
+
+Sur un processeur AMD, il n'exige que vingt-sept des cinquante réglages. Les autres passent par
+NNEDI3 ou par un débruiteur, qui demandent au processeur des inverses approchés, et les derniers
+chiffres de ces inverses changent d'un fabricant à l'autre (voir
+[plus bas](#selon-le-processeur)).
+
+GitHub refait ces essais à chaque changement du code, sur cinq sortes de machines : Windows, Linux et
+macOS, à processeur Intel ou AMD comme à processeur ARM. Le programme de chaque archive y passe à son
+tour avant d'être publié. Les deux recettes sont dans `.github/workflows/`.
+
+    cargo clippy --release --all-targets
+
+Clippy, l'analyseur de code de Rust, ne doit rien signaler. Les lints que le projet écarte pour
+tout le code, parce qu'ils l'éloigneraient du code de référence ou feraient réécrire des
+boucles mesurées, sont justifiés dans la table `[lints.clippy]` de `Cargo.toml` ; les autres
+exceptions sont posées sur la fonction ou la constante qu'elles concernent, avec leur raison.
+
+## La vitesse
+
+Pour qu'on puisse refaire la mesure, il faut une vidéo que chacun puisse avoir. Nous avons pris un
+match de football de la [collection de Xiph](https://media.xiph.org/video/derf/),
+`soccer_4cif.y4m` : dix secondes, 704 pixels sur 576, soixante images par seconde. ffmpeg en fait une
+vidéo entrelacée, comme l'aurait fait une caméra, en ne gardant de chaque image qu'une ligne sur
+deux :
+
+    ffmpeg -i soccer_4cif.y4m -vf "interlace=scan=tff:lowpass=off,setsar=12/11" \
+        -f yuv4mpegpipe soccer_i.y4m
+    ffmpeg -i soccer_i.y4m -vf format=yuv422p -f yuv4mpegpipe soccer_422.y4m
+
+    python -I tools/bench_speed.py soccer_i.y4m HAVSFUNC_DIR VSPIPE \
+        target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR
+
+Les deux programmes reçoivent les mêmes images et jettent leur sortie. Ils passent chacun à leur
+tour, trois fois sur 20 images et trois fois sur 200 ; on garde les médianes, et l'écart entre les
+deux longueurs donne la cadence, sans le temps du démarrage. Avant chaque mesure, l'outil s'assure
+que leurs sorties sont les mêmes. Voici ce qu'on obtient sur un portable à processeur Intel
+i3-8130U, de 2018 (deux cœurs, quatre fils), que rien d'autre n'occupait. Les deux dernières
+colonnes disent ce qu'il en coûte de temps de processeur pour 100 images, et de mémoire ; le
+premier nombre est celui du port, le second celui de havsfunc.
+
+| Réglages | Port (images/s) | havsfunc r33 | Rapport | Processeur (s) | Mémoire (Mo) |
+|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 42,7 | 25,2 | 1,69 | 6,9 / 14,4 | 508 / 429 |
+| `Preset=Slow` | 58,1 | 38,8 | 1,50 | 4,7 / 9,5 | 398 / 414 |
+| `Preset=Medium` | 82,1 | 50,6 | 1,62 | 3,4 / 7,5 | 272 / 277 |
+| `Preset=Fast` | 123,0 | 65,8 | 1,87 | 2,9 / 6,0 | 242 / 243 |
+| `Preset=Faster` | 144,4 | 85,4 | 1,69 | 2,3 / 4,4 | 232 / 267 |
+| `Preset="Very Fast"` | 164,1 | 95,5 | 1,72 | 2,1 / 3,9 | 231 / 265 |
+| `Preset="Super Fast"` | 170,4 | 137,6 | 1,24 | 2,1 / 2,8 | 180 / 255 |
+| `Preset="Ultra Fast"` | 164,9 | 137,3 | 1,20 | 2,2 / 2,8 | 179 / 256 |
+| `Preset=Draft` | 900 | 376 | 2,39 | 0,4 / 1,0 | 107 / 234 |
+
+La même vidéo en 4:2:2, le format de beaucoup de cassettes numérisées :
+
+| Réglages | Port (images/s) | havsfunc r33 | Rapport | Processeur (s) | Mémoire (Mo) |
+|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 38,2 | 12,9 | 2,96 | 8,3 / 28,3 | 670 / 552 |
+| `ThSCD1=300 ChromaMotion=False` | 46,2 | 27,9 | 1,66 | 6,9 / 13,5 | 567 / 533 |
+| `Preset=Faster` | 136,0 | 73,0 | 1,86 | 2,5 / 5,3 | 287 / 326 |
+
+L'écart se creuse en 4:2:2 quand la chroma prend part à la recherche du mouvement. Ses blocs y ont
+8 pixels sur 16, une taille que MVTools v24, sur un PC, ne sait comparer qu'un pixel après l'autre.
+
+Ces nombres ne valent que pour cette vidéo et cette machine. Une image floue ou bruitée ménage NNEDI3
+et change les proportions ; un processeur qui a plus de cœurs aussi. Ils ne comptent ni la lecture de
+la vidéo d'origine, ni son enregistrement, qui peut demander à lui seul autant de travail. Et ils ne
+disent rien d'AviSynth, que nous n'avons pas mesuré.
+
+## Les images en vol, et le tube
+
+Sur l'entrée standard, qtgmc ne peut ni revenir en arrière ni connaître la longueur du flux.
+Une seule chaîne de filtres le traite pourtant, comme un fichier : elle croit son entrée sans
+fin, la lit dans une fenêtre qui avance avec le calcul, et une image n'est calculée qu'une fois
+lues les 16 qui la suivent. Quand le flux s'arrête, une seconde chaîne rend les dernières
+images, avec les 16 précédentes devant elles. Or QTGMC ne regarde jamais à plus de 8 images de
+distance, et à 3 en Slower : le résultat est donc identique à celui du fichier entier. Les
+tests le vérifient. Un fil lit l'entrée pendant le calcul ; lui et la fenêtre ne gardent que 65
+à 100 images selon le nombre de fils, 77 Mo au plus en 688x560. Pour une source progressive
+(`InputType` 1 à 3), ces distances doublent : le calcul va à la cadence de l'entrée, et le même
+voisinage y couvre deux fois plus d'images.
+
+Le calcul se répartit entre images, comme dans VapourSynth : `--requests` fixe le nombre
+d'images en vol, par défaut deux par fil d'exécution (24 au plus), et chaque fil prend des
+tranches d'images consécutives. Un fil qui a besoin d'une image intermédiaire qu'un autre est
+en train de calculer l'attend, sans rien faire d'autre. Plus le graphe est profond, plus deux
+tranches voisines partagent d'images intermédiaires, et plus ces attentes coûtent.
+`SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils,
+`--requests 16` fait passer SourceMatch=3 de 8,3 s à 6,3 s sur 100 images d'une capture VHS,
+sans mémoire de plus ni image recalculée. Sur les autres réglages, il coûte 1 à 3 %, davantage
+sur un clip court ; la valeur par défaut reste donc deux par fil.
+
+## Selon le processeur
+
+Chaque noyau coûteux existe en plusieurs versions, comme dans les greffons d'origine. La
+version scalaire, en Rust portable, sert de référence aux tests et de chemin sur les autres
+architectures. La version x86-64 est écrite en intrinsèques : SSE2, socle de tout processeur
+x86-64, pour MVTools et fmtconv, avec une variante AVX2 pour leurs noyaux les plus lourds (la
+recherche de MAnalyse, la SAD, MDegrain et MCompensate, le demi-pixel de MSuper, le flou
+gaussien) ; AVX2 pour KOBSF et pour les petits étages (mélanges, flou 3x3, clip de recherche,
+bornage) ; AVX2 et FMA pour NNEDI3 et pour le réaffûtage. Les variantes AVX2 sont choisies à
+l'exécution si le processeur les a. La version d'ARM, pour les Mac récents, est écrite en NEON,
+présent dans tout processeur aarch64 : elle couvre les mêmes étages, plus le chemin d'EEDI3.
+Les tests comparent chaque version vectorielle à sa version scalaire. Sans FMA matériel, un
+chemin logiciel arrondit exactement comme l'instruction FMA, mais il coûte cher : en forçant
+les chemins de base, la commande conseillée pour une cassette va quinze fois moins vite sur une
+capture VHS, presque tout dans NNEDI3. On obtient les octets de znedi3 sur tout processeur
+Intel x86-64 ; sur AMD aussi, à la table de `rcpps` près, propre au fabricant. Sur ARM, qui n'a
+pas ces instructions, le port refait par le calcul la réponse d'un processeur Intel, et rend
+les mêmes octets : un Mac à puce M5 Pro l'a confirmé sur 388 rendus, qui couvrent tous les
+préréglages et 81 réglages. Avec la commande conseillée pour une cassette, il en sort près de
+1 400 images par seconde, contre 86 sur le PC du projet. [`arm.md`](arm.md) raconte ce travail ;
+l'arithmétique est dans [`znedi3-port.md`](znedi3-port.md).
+
+Le reste du calcul est écrit en Rust ordinaire, que le compilateur vectorise. Ses boucles
+chaudes (différences et sommes d'images, bob, filtres 3x3, redimensionnements de zimg,
+entrelacement de la chroma) existent en deux exemplaires compilés du même code : la version de
+base, en SSE2, et une version AVX2, choisie à l'exécution si le processeur l'a (module `simd`,
+sur le modèle de l'attribut `target_clones` de GCC). Rust ne contracte jamais a·b + c en FMA et
+ne réassocie pas les sommes flottantes : les deux exemplaires rendent les mêmes octets, ce que
+confirme une vidéo traitée par les chemins de base, et un processeur sans AVX2 n'y perd que de
+la vitesse.
+
+Une machine qui a AVX2 et FMA ne peut pas prouver seule que ses chemins de base s'en passent.
+Intel SDE, un émulateur qui imite le processeur qu'on lui nomme et arrête le programme à la
+première instruction que ce processeur n'aurait pas, l'a vérifié : sous un Pentium 4 (SSE3, ni
+AVX ni FMA), 68 cas, dont tous les préréglages, EEDI3, sept modes de DCT et toutes les tailles
+de bloc, rendent les octets de la référence, comme 10 cas sous un Sandy Bridge (AVX sans AVX2).
+La méthode est décrite dans [`pipeline-qtgmc.md`](pipeline-qtgmc.md).
+
+EEDI3 va plus loin que son greffon. EEDI3m choisit à l'exécution entre ses versions C, SSE4 et
+AVX2, qui ne rendent pas toutes les mêmes images. Le port reproduit la version AVX2, celle de
+la machine de référence, sur tout matériel : l'instruction FMA si le processeur l'a, le même
+arrondi par logiciel sinon. Son calcul est mené autrement que dans le greffon ; un test le
+confronte, sur des lignes tirées au hasard, au calcul direct de celui-ci. Le détail est dans
+[`eedi3-port.md`](eedi3-port.md).

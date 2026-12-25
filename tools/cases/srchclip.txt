@@ -1,0 +1,9 @@
+Preset="Super Fast"
+Preset="Ultra Fast"
+Preset="Super Fast" TFF=False
+SrchClipPP=1
+SrchClipPP=1 ChromaMotion=True
+SrchClipPP=1 Border=True
+SrchClipPP=0
+SrchClipPP=2
+Preset="Super Fast" ChromaMotion=True

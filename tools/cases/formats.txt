@@ -1,0 +1,7 @@
+Preset=Slower
+Preset="Very Fast"
+ShowSettings=True Preset="Super Fast"
+SubPel=4
+Preset="Very Fast" SubPel=4
+NoiseProcess=1 Denoiser=dfttest DenoiseMC=True
+NoiseProcess=2 Denoiser=dfttest ChromaNoise=True StabilizeNoise=True

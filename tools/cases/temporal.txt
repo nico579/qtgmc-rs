@@ -1,0 +1,46 @@
+# Les rayons des lissages, les seuils et l'interpolation au demi-pixel : ce
+# que les préréglages ne font pas varier l'un sans l'autre.
+TR0=0
+TR0=1
+TR0=0 Rep0=4 SrchClipPP=1
+TR1=0
+TR1=1
+TR1=0 TR2=0 SLMode=0
+TR2=0
+TR2=2
+TR2=3
+TR0=1 TR1=2 TR2=2 Preset=Fast
+ForceTR=1 TR1=0 TR2=0
+ForceTR=2 Preset="Very Fast"
+ForceTR=3
+ThSAD1=0
+ThSAD1=2000
+ThSAD2=0
+ThSAD2=100
+ThSAD2=1000
+ThSCD1=1000
+ThSCD2=0
+ThSCD2=255
+SubPelInterp=0
+SubPelInterp=1
+SubPelInterp=0 SubPel=4
+SubPelInterp=1 SubPel=4
+SubPelInterp=1 Preset=Fast
+GlobalMotion=False
+GlobalMotion=False Preset=Fast
+GlobalMotion=False TrueMotion=True
+LSAD=1200
+LSAD=0
+PNew=0
+PNew=200
+Lambda=0
+Lambda=8000
+Tuning=DV-HD
+Tuning=DV-HD Preset=Faster
+EdiQual=2
+NNSize=6 NNeurons=4
+pscrn=0
+pscrn=1
+int16_prescreener=False int16_predictor=False exp=2
+FPSDivisor=3
+FPSDivisor=5 ShutterBlur=1

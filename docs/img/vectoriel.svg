@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 236" width="680" height="236" role="img" aria-labelledby="titre description">
+<title id="titre">Un calcul à la fois, ou trente-deux</title>
+<desc id="description">En haut, une instruction ordinaire traite un pixel, puis le suivant. En bas, une instruction vectorielle en traite trente-deux d&#x27;un coup.</desc>
+<style>
+text{font:14px system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;fill:#191919}
+.petit{font-size:12px;fill:#666666} .fort{font-weight:600} .nombre{font-variant-numeric:tabular-nums}
+.u0{animation:un 6.4s steps(1) infinite;animation-delay:0.0s}
+.u1{animation:un 6.4s steps(1) infinite;animation-delay:0.2s}
+.u2{animation:un 6.4s steps(1) infinite;animation-delay:0.4s}
+.u3{animation:un 6.4s steps(1) infinite;animation-delay:0.6s}
+.u4{animation:un 6.4s steps(1) infinite;animation-delay:0.8s}
+.u5{animation:un 6.4s steps(1) infinite;animation-delay:1.0s}
+.u6{animation:un 6.4s steps(1) infinite;animation-delay:1.2s}
+.u7{animation:un 6.4s steps(1) infinite;animation-delay:1.4s}
+.u8{animation:un 6.4s steps(1) infinite;animation-delay:1.6s}
+.u9{animation:un 6.4s steps(1) infinite;animation-delay:1.8s}
+.u10{animation:un 6.4s steps(1) infinite;animation-delay:2.0s}
+.u11{animation:un 6.4s steps(1) infinite;animation-delay:2.2s}
+.u12{animation:un 6.4s steps(1) infinite;animation-delay:2.4s}
+.u13{animation:un 6.4s steps(1) infinite;animation-delay:2.6s}
+.u14{animation:un 6.4s steps(1) infinite;animation-delay:2.8s}
+.u15{animation:un 6.4s steps(1) infinite;animation-delay:3.0s}
+.u16{animation:un 6.4s steps(1) infinite;animation-delay:3.2s}
+.u17{animation:un 6.4s steps(1) infinite;animation-delay:3.4s}
+.u18{animation:un 6.4s steps(1) infinite;animation-delay:3.6s}
+.u19{animation:un 6.4s steps(1) infinite;animation-delay:3.8s}
+.u20{animation:un 6.4s steps(1) infinite;animation-delay:4.0s}
+.u21{animation:un 6.4s steps(1) infinite;animation-delay:4.2s}
+.u22{animation:un 6.4s steps(1) infinite;animation-delay:4.4s}
+.u23{animation:un 6.4s steps(1) infinite;animation-delay:4.6s}
+.u24{animation:un 6.4s steps(1) infinite;animation-delay:4.8s}
+.u25{animation:un 6.4s steps(1) infinite;animation-delay:5.0s}
+.u26{animation:un 6.4s steps(1) infinite;animation-delay:5.2s}
+.u27{animation:un 6.4s steps(1) infinite;animation-delay:5.4s}
+.u28{animation:un 6.4s steps(1) infinite;animation-delay:5.6s}
+.u29{animation:un 6.4s steps(1) infinite;animation-delay:5.8s}
+.u30{animation:un 6.4s steps(1) infinite;animation-delay:6.0s}
+.u31{animation:un 6.4s steps(1) infinite;animation-delay:6.2s}
+.tous{animation:tous 6.4s steps(1) infinite}
+@keyframes un{0%{opacity:1}3.2%,100%{opacity:.16}}
+@keyframes tous{0%{opacity:1}3.2%,100%{opacity:.16}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<defs><marker id="pointe" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="context-stroke"/></marker></defs>
+<rect x=".5" y=".5" width="679" height="235" rx="10" fill="#ffffff" stroke="#d9d6cf"/>
+<text x="24" y="34" text-anchor="start" class="fort">Un pixel par instruction</text><text x="204" y="34" text-anchor="start" class="petit">trente-deux instructions</text><rect x="26" y="48" width="17.6" height="34" fill="#f47230" class="u0"/><rect x="45.6" y="48" width="17.6" height="34" fill="#f47230" class="u1"/><rect x="65.2" y="48" width="17.6" height="34" fill="#f47230" class="u2"/><rect x="84.8" y="48" width="17.6" height="34" fill="#f47230" class="u3"/><rect x="104.4" y="48" width="17.6" height="34" fill="#f47230" class="u4"/><rect x="124" y="48" width="17.6" height="34" fill="#f47230" class="u5"/><rect x="143.6" y="48" width="17.6" height="34" fill="#f47230" class="u6"/><rect x="163.2" y="48" width="17.6" height="34" fill="#f47230" class="u7"/><rect x="182.8" y="48" width="17.6" height="34" fill="#f47230" class="u8"/><rect x="202.4" y="48" width="17.6" height="34" fill="#f47230" class="u9"/><rect x="222" y="48" width="17.6" height="34" fill="#f47230" class="u10"/><rect x="241.6" y="48" width="17.6" height="34" fill="#f47230" class="u11"/><rect x="261.2" y="48" width="17.6" height="34" fill="#f47230" class="u12"/><rect x="280.8" y="48" width="17.6" height="34" fill="#f47230" class="u13"/><rect x="300.4" y="48" width="17.6" height="34" fill="#f47230" class="u14"/><rect x="320" y="48" width="17.6" height="34" fill="#f47230" class="u15"/><rect x="339.6" y="48" width="17.6" height="34" fill="#f47230" class="u16"/><rect x="359.2" y="48" width="17.6" height="34" fill="#f47230" class="u17"/><rect x="378.8" y="48" width="17.6" height="34" fill="#f47230" class="u18"/><rect x="398.4" y="48" width="17.6" height="34" fill="#f47230" class="u19"/><rect x="418" y="48" width="17.6" height="34" fill="#f47230" class="u20"/><rect x="437.6" y="48" width="17.6" height="34" fill="#f47230" class="u21"/><rect x="457.2" y="48" width="17.6" height="34" fill="#f47230" class="u22"/><rect x="476.8" y="48" width="17.6" height="34" fill="#f47230" class="u23"/><rect x="496.4" y="48" width="17.6" height="34" fill="#f47230" class="u24"/><rect x="516" y="48" width="17.6" height="34" fill="#f47230" class="u25"/><rect x="535.6" y="48" width="17.6" height="34" fill="#f47230" class="u26"/><rect x="555.2" y="48" width="17.6" height="34" fill="#f47230" class="u27"/><rect x="574.8" y="48" width="17.6" height="34" fill="#f47230" class="u28"/><rect x="594.4" y="48" width="17.6" height="34" fill="#f47230" class="u29"/><rect x="614" y="48" width="17.6" height="34" fill="#f47230" class="u30"/><rect x="633.6" y="48" width="17.6" height="34" fill="#f47230" class="u31"/><text x="24" y="128" text-anchor="start" class="fort">Trente-deux pixels par instruction</text><text x="278" y="128" text-anchor="start" class="petit">une seule</text><g class="tous"><rect x="26" y="142" width="17.6" height="34" fill="#257de0"/><rect x="45.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="65.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="84.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="104.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="124" y="142" width="17.6" height="34" fill="#257de0"/><rect x="143.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="163.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="182.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="202.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="222" y="142" width="17.6" height="34" fill="#257de0"/><rect x="241.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="261.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="280.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="300.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="320" y="142" width="17.6" height="34" fill="#257de0"/><rect x="339.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="359.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="378.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="398.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="418" y="142" width="17.6" height="34" fill="#257de0"/><rect x="437.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="457.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="476.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="496.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="516" y="142" width="17.6" height="34" fill="#257de0"/><rect x="535.6" y="142" width="17.6" height="34" fill="#257de0"/><rect x="555.2" y="142" width="17.6" height="34" fill="#257de0"/><rect x="574.8" y="142" width="17.6" height="34" fill="#257de0"/><rect x="594.4" y="142" width="17.6" height="34" fill="#257de0"/><rect x="614" y="142" width="17.6" height="34" fill="#257de0"/><rect x="633.6" y="142" width="17.6" height="34" fill="#257de0"/></g><text x="24" y="212" text-anchor="start" class="petit">Le même travail, dans un registre de 32 octets ; mais tous les pixels doivent subir la même opération.</text>
+</svg>

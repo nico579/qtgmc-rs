@@ -1,0 +1,25 @@
+SourceMatch=1
+SourceMatch=2
+SourceMatch=3
+SourceMatch=3 TFF=False
+SourceMatch=3 Lossless=2
+SourceMatch=3 Lossless=1 TFF=False
+SourceMatch=2 MatchEnhance=0
+SourceMatch=3 MatchEnhance=0.75
+SourceMatch=3 MatchEnhance=0.3
+SourceMatch=3 MatchTR2=0
+SourceMatch=3 MatchTR2=2
+SourceMatch=3 TR1=0
+SourceMatch=3 TR1=2
+SourceMatch=3 MatchPreset=Fast
+SourceMatch=3 MatchPreset="Very Fast" MatchPreset2="Ultra Fast"
+SourceMatch=3 MatchEdi="bob"
+SourceMatch=3 MatchEdi2="bob"
+SourceMatch=3 Preset=Fast
+SourceMatch=3 Preset="Super Fast"
+SourceMatch=3 Sharpness=0.5 SLMode=2
+SourceMatch=3 ChromaMotion=True
+SourceMatch=3 Border=True
+SourceMatch=3 InputType=1
+SourceMatch=3 InputType=2
+SourceMatch=3 InputType=3 TFF=False

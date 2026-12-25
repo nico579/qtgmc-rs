@@ -1,0 +1,20 @@
+# Taille des blocs et recouvrement : MAnalyse, MDegrain et MCompensate, avec et sans recouvrement.
+# Sans recouvrement, la limitation temporelle du réaffûtage (SLMode 2 et 4) passe par une copie
+# de blocs fautive de MVTools v24, qui laisse de la mémoire non initialisée dans l'image de havsfunc :
+# ces réglages-là ne se comparent pas (voir docs/verification.md), les cas sans recouvrement prennent SLMode 0, 1 ou 3.
+BlockSize=4 Overlap=2
+BlockSize=4 Overlap=0 SLMode=1
+BlockSize=8 Overlap=4
+BlockSize=8 Overlap=2 SLMode=4
+BlockSize=8 Overlap=0 SLMode=3
+BlockSize=8 Overlap=4 SLRad=3
+BlockSize=16 Overlap=4
+BlockSize=16 Overlap=0 SLMode=0
+BlockSize=32 Overlap=8
+BlockSize=32 Overlap=0 SLMode=1
+BlockSize=32 Overlap=16 SLMode=4 SLRad=3
+BlockSize=64 Overlap=32
+BlockSize=64 Overlap=16 SLMode=1
+BlockSize=8 Overlap=0 SLMode=0 Preset=Fast
+BlockSize=16 Overlap=0 SLMode=1 InputType=1
+BlockSize=16 Overlap=0 SLMode=3 TFF=False

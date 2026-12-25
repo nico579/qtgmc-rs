@@ -1,0 +1,13 @@
+# ShowSettings : les réglages finaux écrits sur l'image par text.Text, tels
+# que la f-string de havsfunc les écrit. Chaque cas éprouve une règle de
+# Python : un entier donné reste entier (Sharpness=1), un flottant garde sa
+# plus courte écriture, MatchPreset et Tuning gardent leur casse, ShowNoise
+# passe un booléen en flottant, Sigma reprend EZDenoise et son type.
+ShowSettings=True
+ShowSettings=True Preset=Fast
+ShowSettings=True Preset=Draft
+ShowSettings=True SourceMatch=3 MatchPreset=Slow MatchPreset2=Fast Tuning=DV-SD
+ShowSettings=True Sharpness=1 SVThin=1 MatchEnhance=1 SOvs=2.5 Sigma=3 ShowNoise=False ShutterAngleSrc=90.5
+ShowSettings=True InputType=2 ProgSADMask=5
+ShowSettings=True EdiMode=EEDI3 ChromaEdi=NNEDI3 TrueMotion=True Lambda=500 NoiseProcess=0 EZDenoise=2.5 DenoiseMC=1 FftThreads=2 Border=True Precise=True
+ShowSettings=True ShutterBlur=2 ShutterAngleOut=90 FPSDivisor=2 Lossless=2 TFF=False
