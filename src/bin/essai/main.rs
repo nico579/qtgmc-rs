@@ -4,6 +4,7 @@
 //! À côté doivent se trouver match.y4m, et deux programmes : qtgmc-0.3.0, celui de la release, que l'on juge ;
 //! et qtgmc, bavard et réglable, qui aide à comprendre (l'un et l'autre en .exe sous Windows).
 
+mod second;
 mod variantes;
 
 use std::fs::File;
@@ -108,6 +109,11 @@ impl Bench {
             for i in order {
                 print!("  tour {}, {}...        \r", round + 1, cases[i].name);
                 let _ = std::io::stdout().flush();
+                // Une carte qui ne servait pas s'est endormie. Son réveil prend des secondes, qu'il ne faut pas
+                // compter au passage court : on l'éveille d'abord.
+                if cases[i].args.iter().any(|a| a == "opencl=True") {
+                    let _ = self.run(&cases[i], 10, more, false);
+                }
                 match (self.run(&cases[i], short, more, false), self.run(&cases[i], long, more, false)) {
                     (Ok(a), Ok(b)) => {
                         all[i].push(1000.0 * (b.seconds - a.seconds) / (2 * (long - short)) as f64);
@@ -342,12 +348,15 @@ fn main() {
     }
     let exe = std::env::current_exe().expect("où suis-je ?");
     let folder = exe.parent().expect("un dossier");
-    println!("Une dizaine de minutes de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");
-    match essay(folder) {
-        Ok(()) => println!("\nLe compte rendu est dans compte-rendu.txt, à côté du programme."),
+    // Le même programme, sous un autre nom, fait le second passage.
+    let second = exe.file_stem().is_some_and(|name| name == "essai-2");
+    let (how_long, name) = if second { ("Un quart d'heure", "compte-rendu-2.txt") } else { ("Une dizaine de minutes", "compte-rendu.txt") };
+    println!("{how_long} de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");
+    match if second { second::essay(folder) } else { essay(folder) } {
+        Ok(()) => println!("\nLe compte rendu est dans {name}, à côté du programme."),
         Err(e) => {
             println!("\nL'essai s'est arrêté : {e}");
-            let _ = File::options().append(true).open(folder.join("compte-rendu.txt")).map(|mut f| writeln!(f, "ARRÊT : {e}"));
+            let _ = File::options().append(true).open(folder.join(name)).map(|mut f| writeln!(f, "ARRÊT : {e}"));
         }
     }
     println!("Appuie sur Entrée pour fermer.");

@@ -106,7 +106,12 @@ impl Gpu {
         all.push((*params, device, gpu.clone()));
         let (params, prepared) = (*params, gpu.clone());
         let prepare = move || {
-            Engine::new(&params, Device::open(device)?)
+            let clock = Instant::now();
+            let device = Device::open(device)?;
+            if tracing() {
+                eprintln!("etape : carte ouverte en {:.2} s", clock.elapsed().as_secs_f64());
+            }
+            Engine::new(&params, device)
         };
         let preparation = thread::spawn(move || match prepare() {
             Ok(engine) => {
