@@ -3,10 +3,14 @@
 //!
 //! À côté doivent se trouver qtgmc (qtgmc.exe sous Windows) et match.y4m.
 
+mod variantes;
+
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// L'empreinte de match.y4m désentrelacé avec les réglages de base, relevée sur le PC de développement.
 const EXPECTED: u64 = 0x838eb0d97f90db01;
@@ -14,6 +18,8 @@ const EXPECTED: u64 = 0x838eb0d97f90db01;
 struct Bench {
     folder: PathBuf,
     report: File,
+    /// Les secondes accordées à un calcul. Un pilote qui se bloque ne doit pas bloquer l'essai.
+    patience: f64,
 }
 
 #[derive(Clone)]
@@ -46,32 +52,23 @@ impl Bench {
         command.args(more).args(&case.args).envs(case.env.iter().copied());
         command.stdout(if print { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("qtgmc ne se lance pas : {e}"))?;
-        let mut hash = 0xcbf29ce484222325u64;
-        if let Some(mut images) = child.stdout.take() {
-            let mut buffer = vec![0u8; 1 << 20];
-            let mut held = 0;
-            loop {
-                let n = images.read(&mut buffer[held..]).map_err(|e| e.to_string())?;
-                held += n;
-                let whole = if n == 0 { held } else { held / 8 * 8 };
-                for word in buffer[..whole].chunks(8) {
-                    let mut eight = [0u8; 8];
-                    eight[..word.len()].copy_from_slice(word);
-                    hash = (hash ^ u64::from_le_bytes(eight)).wrapping_mul(0x100000001b3);
-                    hash ^= hash >> 29;
-                }
-                buffer.copy_within(whole..held, 0);
-                held -= whole;
-                if n == 0 {
-                    break;
-                }
-            }
-        }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        let notes = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // Chacune de ses deux sorties est lue par un fil, pour que celui-ci puisse surveiller l'heure.
+        let images = child.stdout.take().map(|images| thread::spawn(move || fingerprint(images)));
+        let mut errors = child.stderr.take().unwrap();
+        let notes = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = errors.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).trim().to_string()
+        });
+        let status = wait(&mut child, self.patience);
+        let notes = notes.join().unwrap_or_default();
+        let hash = images.map_or(0, |t| t.join().unwrap_or(0));
+        let Some(status) = status else {
+            return Err(format!("plus de réponse après {:.0} s, je l'ai arrêté. {notes}", self.patience));
+        };
         let seconds = notes.split(" frames in ").nth(1).and_then(|t| t.split(' ').next()?.parse().ok());
         match seconds {
-            Some(seconds) if out.status.success() => Ok(Run { seconds, print: hash, notes }),
+            Some(seconds) if status.success() => Ok(Run { seconds, print: hash, notes }),
             _ => Err(format!("qtgmc s'est arrêté : {notes}")),
         }
     }
@@ -111,6 +108,64 @@ impl Bench {
     }
 }
 
+/// L'empreinte de ce qui sort d'un tube.
+fn fingerprint(mut images: impl Read) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut buffer = vec![0u8; 1 << 20];
+    let mut held = 0;
+    loop {
+        let n = images.read(&mut buffer[held..]).unwrap_or(0);
+        held += n;
+        let whole = if n == 0 { held } else { held / 8 * 8 };
+        for word in buffer[..whole].chunks(8) {
+            let mut eight = [0u8; 8];
+            eight[..word.len()].copy_from_slice(word);
+            hash = (hash ^ u64::from_le_bytes(eight)).wrapping_mul(0x100000001b3);
+            hash ^= hash >> 29;
+        }
+        buffer.copy_within(whole..held, 0);
+        held -= whole;
+        if n == 0 {
+            return hash;
+        }
+    }
+}
+
+/// Attend la fin d'un programme, ou l'arrête au bout de `patience` secondes.
+fn wait(child: &mut Child, patience: f64) -> Option<ExitStatus> {
+    let start = Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        if start.elapsed().as_secs_f64() > patience {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Se relance soi-même pour une question à un pilote, et rend ce qu'il a eu le temps d'en dire.
+fn ask_self(args: &[&str], patience: f64) -> String {
+    let command = Command::new(std::env::current_exe().unwrap()).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn();
+    let Ok(mut child) = command else { return "ne se lance pas".into() };
+    let mut errors = child.stderr.take().unwrap();
+    let said = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = errors.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).trim_end().to_string()
+    });
+    let over = wait(&mut child, patience);
+    let said = said.join().unwrap_or_default();
+    match over {
+        None => format!("{said}\n    plus de réponse après {patience:.0} s, je l'ai arrêté"),
+        Some(status) if !status.success() => format!("{said}\n    fin anormale : {status}"),
+        Some(_) => said,
+    }
+}
+
 /// Ce que répond une commande du système, ou rien.
 fn ask(program: &str, args: &[&str]) -> String {
     let out = Command::new(program).args(args).stderr(Stdio::null()).output();
@@ -138,10 +193,11 @@ fn case(name: &str, env: &[(&'static str, &'static str)], args: &[&str]) -> Case
 
 fn essay(folder: &Path) -> Result<(), String> {
     let report = File::create(folder.join("compte-rendu.txt")).map_err(|e| format!("compte-rendu.txt : {e}"))?;
-    let mut bench = Bench { folder: folder.into(), report };
+    let mut bench = Bench { folder: folder.into(), report, patience: 900.0 };
     bench.say(&format!("Essai de qtgmc {} avec la carte graphique", env!("CARGO_PKG_VERSION")));
     bench.say(&machine());
-    let devices = qtgmc::opencl::describe();
+    let devices = ask_self(&["--cartes"], 60.0);
+    let devices: Vec<&str> = devices.lines().collect();
     for (i, device) in devices.iter().enumerate() {
         bench.say(&format!("carte {i} : {device}"));
     }
@@ -150,26 +206,49 @@ fn essay(folder: &Path) -> Result<(), String> {
     let alone = case("processeur seul", &[], &[]);
     let first = bench.run(&alone, 300, &[], true)?;
     let verdict = if first.print == EXPECTED { "ceux attendus" } else { "PAS CEUX ATTENDUS" };
-    bench.say(&format!("processeur seul : {:016x}, {verdict}", first.print));
+    bench.say(&format!("processeur seul : {:016x}, {verdict}, en {:.1} s", first.print, first.seconds));
+    bench.patience = 60.0 + 10.0 * first.seconds;
     let mut cards = Vec::new();
+    let mut failed = Vec::new();
     for i in 0..devices.len() {
         let card = case(&format!("carte {i}"), &[("QTGMC_GPU_WAIT", "1"), ("QTGMC_GPU_TRACE", "1")], &["opencl=True", &format!("device={i}")]);
-        let run = bench.run(&card, 300, &[], true)?;
+        let run = match bench.run(&card, 300, &[], true) {
+            Ok(run) => run,
+            Err(e) => {
+                bench.say(&format!("carte {i} : {e}"));
+                failed.push(i);
+                continue;
+            }
+        };
         let refused = run.notes.contains("the processor");
-        let verdict = if run.print == first.print { "mêmes octets" } else { "OCTETS DIFFÉRENTS" };
+        let same = run.print == first.print;
+        let verdict = if same { "mêmes octets" } else { "OCTETS DIFFÉRENTS" };
         bench.say(&format!("carte {i} : {verdict}{}", if refused { ", mais le processeur a tout fait" } else { "" }));
         bench.say(&format!("    {}", run.notes.replace('\n', "\n    ")));
-        if !refused {
+        if refused || !same {
+            failed.push(i);
+        } else {
             cards.push(card);
+        }
+    }
+    for i in failed {
+        bench.say(&format!("\nCe que la carte {i} sait faire"));
+        for name in variantes::ALL {
+            let said = ask_self(&["--variante", name, &i.to_string()], 60.0);
+            bench.say(&format!("  {name}\n{said}"));
         }
     }
     for preset in ["Placebo", "Very Slow", "Medium", "Fast", "Faster"] {
         let preset = format!("Preset={preset}");
         let want = bench.run(&alone, 20, &[&preset], true)?.print;
         for card in &cards {
-            let run = bench.run(card, 20, &[&preset], true)?;
-            let same = if run.print == want { "mêmes octets" } else { "OCTETS DIFFÉRENTS" };
-            bench.say(&format!("{preset}, {} : {same}", card.name));
+            let verdict = match bench.run(card, 20, &[&preset], true) {
+                Ok(run) if run.print != want => "OCTETS DIFFÉRENTS".into(),
+                Ok(run) if run.notes.contains("the processor") => format!("mêmes octets, mais le processeur a tout fait : {}", run.notes),
+                Ok(_) => "mêmes octets".into(),
+                Err(e) => e,
+            };
+            bench.say(&format!("{preset}, {} : {verdict}", card.name));
         }
     }
 
@@ -210,6 +289,12 @@ fn essay(folder: &Path) -> Result<(), String> {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--cartes"] => return qtgmc::opencl::describe().iter().for_each(|card| eprintln!("{card}")),
+        ["--variante", name, card] => return variantes::tell(name, card.parse().ok()),
+        _ => (),
+    }
     let exe = std::env::current_exe().expect("où suis-je ?");
     let folder = exe.parent().expect("un dossier");
     println!("Quelques minutes de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");

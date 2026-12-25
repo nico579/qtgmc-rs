@@ -2,11 +2,10 @@
 //! s'essaie dans un processus à part, qu'on arrête s'il ne répond plus.
 
 use qtgmc::opencl::{Arg, Device};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const KERNELS: &str = include_str!("../nnedi3/kernels.cl");
+const KERNELS: &str = include_str!("../../nnedi3/kernels.cl");
 const LOOP: &str = "            for (int i = 0; i < COLUMNS * ROWS; i++) {\n                float16 v";
 
 /// Le source d'une variante, ses options, et la taille de ses groupes.
@@ -43,13 +42,13 @@ fn variant(name: &str) -> (String, String, usize) {
     (source, format!("-cl-fp32-correctly-rounded-divide-sqrt -DCOLUMNS=16 -DROWS=6 -DNETWORKS=1 -DBLOCKS=2 -DMARGIN=32 {more}"), group)
 }
 
-const ALL: [&str; 6] = ["tel quel", "groupes de 1", "sans optimisation", "sans deroulage", "fma remplace", "huit par huit"];
+pub const ALL: [&str; 6] = ["tel quel", "groupes de 1", "sans optimisation", "sans deroulage", "fma remplace", "huit par huit"];
 
-fn one(name: &str) -> Result<(), String> {
+fn one(name: &str, card: Option<usize>) -> Result<(), String> {
     let (source, options, group) = variant(name);
     let clock = Instant::now();
     let say = |what: &str| eprintln!("    {:7.2} s {what}", clock.elapsed().as_secs_f64());
-    let device = Arc::new(Device::open(None)?);
+    let device = Arc::new(Device::open(card)?);
     say(&device.name());
     let program = device.build(&source, &options)?;
     say("programme compile");
@@ -103,36 +102,15 @@ fn one(name: &str) -> Result<(), String> {
     while !end.is_over()? {
         std::thread::sleep(Duration::from_millis(1));
     }
-    let sum: u64 = guessed.iter().map(|&v| u64::from(v)).sum();
+    // Les marges ne sont jamais écrites : on ne compte que l'image.
+    let sum: u64 = (0..missing).flat_map(|y| &guessed[y * pitch..][..w]).map(|&v| u64::from(v)).sum();
     say(&format!("relu, somme {sum}"));
     Ok(())
 }
 
-fn main() {
-    if let Some(name) = std::env::args().nth(1) {
-        if let Err(e) = one(&name) {
-            eprintln!("    ERREUR : {e}");
-        }
-        return;
-    }
-    for line in qtgmc::opencl::describe() {
-        eprintln!("{line}");
-    }
-    for name in ALL {
-        eprintln!("== {name}");
-        let mut child = Command::new(std::env::current_exe().unwrap()).arg(name).spawn().unwrap();
-        let start = Instant::now();
-        loop {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            if start.elapsed().as_secs() > 60 {
-                eprintln!("    plus rien au bout d'une minute : arrete");
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+/// Essaie une variante sur la carte de rang `card`, et dit où elle en est.
+pub fn tell(name: &str, card: Option<usize>) {
+    if let Err(e) = one(name, card) {
+        eprintln!("    ERREUR : {e}");
     }
 }
