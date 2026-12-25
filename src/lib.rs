@@ -30,7 +30,7 @@ pub mod fused;
 pub mod havs;
 pub mod mvtools;
 pub mod nnedi3;
-mod opencl;
+pub mod opencl;
 pub mod plane;
 pub mod qtgmc;
 pub mod simd;

@@ -44,6 +44,8 @@ functions! {
     clEnqueueWriteBuffer(Handle, Handle, c_uint, usize, usize, *const c_void, c_uint, *const Handle, *mut Handle) -> c_int;
     clEnqueueReadBuffer(Handle, Handle, c_uint, usize, usize, *mut c_void, c_uint, *const Handle, *mut Handle) -> c_int;
     clEnqueueNDRangeKernel(Handle, Handle, c_uint, *const usize, *const usize, *const usize, c_uint, *const Handle, *mut Handle) -> c_int;
+    clEnqueueMapBuffer(Handle, Handle, c_uint, u64, usize, usize, c_uint, *const Handle, *mut Handle, *mut c_int) -> *mut c_void;
+    clGetEventProfilingInfo(Handle, c_uint, usize, *mut c_void, *mut usize) -> c_int;
     clFlush(Handle) -> c_int;
     clFinish(Handle) -> c_int;
     clGetEventInfo(Handle, c_uint, usize, *mut c_void, *mut usize) -> c_int;
@@ -117,8 +119,11 @@ mod info {
 
 impl Functions {
     /// Toutes les puces graphiques, de tous les pilotes.
+    ///
+    /// Les essais prennent tout ce qui parle OpenCL, processeurs compris : l'intégration continue n'a pas de
+    /// carte, et éprouve les noyaux par PoCL.
     fn graphics_devices(&self) -> Vec<Handle> {
-        const GPU: u64 = 4;
+        const KIND: u64 = if cfg!(test) { 0xFFFF_FFFF } else { 4 };
         let mut all = Vec::new();
         // SAFETY : chaque appel reçoit un tampon de la taille qu'il annonce.
         unsafe {
@@ -126,7 +131,7 @@ impl Functions {
             (self.clGetPlatformIDs)(16, platforms.as_mut_ptr(), &mut count);
             for &platform in &platforms[..count.min(16) as usize] {
                 let (mut devices, mut count) = ([null_mut(); 16], 0);
-                if (self.clGetDeviceIDs)(platform, GPU, 16, devices.as_mut_ptr(), &mut count) == 0 {
+                if (self.clGetDeviceIDs)(platform, KIND, 16, devices.as_mut_ptr(), &mut count) == 0 {
                     all.extend(&devices[..count.min(16) as usize]);
                 }
             }
@@ -147,6 +152,53 @@ impl Functions {
         // SAFETY : un tampon de la taille annoncée.
         unsafe { (self.clGetDeviceInfo)(id, what, text.len(), text.as_mut_ptr().cast(), null_mut()) };
         CStr::from_bytes_until_nul(&text).map_or(String::new(), |t| t.to_string_lossy().trim().into())
+    }
+}
+
+/// Essai : faut-il relever les temps ?
+pub fn tracing() -> bool {
+    std::env::var_os("QTGMC_GPU_TRACE").is_some()
+}
+
+/// Essai : toutes les puces, et ce qu'elles disent d'elles-mêmes.
+pub fn describe() -> Vec<String> {
+    let Some(cl) = Functions::load() else { return vec!["pas de pilote OpenCL".into()] };
+    let all = cl.graphics_devices();
+    let one = |&id: &Handle| {
+        let (text, number) = (|w| cl.text(id, w), |w| cl.number::<u64>(id, w));
+        let mhz = cl.number::<c_uint>(id, 0x100C);
+        format!(
+            "{} | {} | pilote {} | {} | {} unites a {mhz} MHz | memoire {} Mo, propre : {} | groupe au plus {} | calcul simple {:#x}, double {:#x} | noyaux {}",
+            cl.text(id, info::NAME), text(0x102C), text(0x102D), text(0x102F), cl.number::<c_uint>(id, 0x1002),
+            number(0x101F) >> 20, cl.number::<c_uint>(id, info::HOST_UNIFIED_MEMORY) == 0,
+            cl.number::<usize>(id, 0x1004), number(info::SINGLE_FP_CONFIG), number(0x1032), text(0x103D),
+        )
+    };
+    all.iter().map(one).collect()
+}
+
+/// Essai : un tampon de notre mémoire que la carte peut lire et écrire d'elle-même (« épinglé »).
+pub struct Pinned {
+    _buffer: Buffer,
+    data: *mut u8,
+    size: usize,
+}
+
+// SAFETY : c'est de la mémoire ordinaire, qui vit autant que le tampon.
+unsafe impl Send for Pinned {}
+
+impl std::ops::Deref for Pinned {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY : clEnqueueMapBuffer a donné `size` octets, jamais rendus.
+        unsafe { std::slice::from_raw_parts(self.data, self.size) }
+    }
+}
+
+impl std::ops::DerefMut for Pinned {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY : voir `deref`.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.size) }
     }
 }
 
@@ -193,7 +245,8 @@ impl Device {
         let context = unsafe { (cl.clCreateContext)(null(), 1, &id, null(), null_mut(), &mut error) };
         check(error, "context")?;
         // SAFETY : la puce de ce contexte.
-        let queue = unsafe { (cl.clCreateCommandQueue)(context, id, 0, &mut error) };
+        let profiling = if tracing() { 2 } else { 0 };
+        let queue = unsafe { (cl.clCreateCommandQueue)(context, id, profiling, &mut error) };
         check(error, "queue").inspect_err(|_| {
             // SAFETY : plus rien ne s'en sert.
             unsafe { (cl.clReleaseContext)(context) };
@@ -234,6 +287,20 @@ impl Device {
         let id = unsafe { (self.cl.clCreateBuffer)(self.context, READ_WRITE, size, null_mut(), &mut error) };
         check(error, "buffer")?;
         Ok(Buffer { device: self.clone(), id })
+    }
+
+    /// Essai : un tampon épinglé.
+    pub fn pinned(self: &Arc<Self>, size: usize) -> Result<Pinned, String> {
+        const READ_WRITE_HOST: u64 = 1 | 16;
+        let mut error = 0;
+        // SAFETY : aucun pointeur vers nos données.
+        let id = unsafe { (self.cl.clCreateBuffer)(self.context, READ_WRITE_HOST, size, null_mut(), &mut error) };
+        check(error, "pinned buffer")?;
+        let buffer = Buffer { device: self.clone(), id };
+        // SAFETY : tout le tampon, en lecture et en écriture, tout de suite.
+        let data = unsafe { (self.cl.clEnqueueMapBuffer)(self.queue, id, 1, 3, 0, size, 0, null(), null_mut(), &mut error) };
+        check(error, "map")?;
+        Ok(Pinned { _buffer: buffer, data: data.cast(), size })
     }
 
     /// Un tampon qui commence par une copie de `data`, et que la puce ne fait que lire.
@@ -314,13 +381,15 @@ impl Buffer {
     ///
     /// # Safety
     /// `data` doit rester en place, sans changer, jusqu'à la fin de l'ordre.
-    pub unsafe fn write(&self, data: &[u8]) -> Result<(), String> {
+    pub unsafe fn write(&self, data: &[u8]) -> Result<Event, String> {
         let cl = &self.device.cl;
+        let mut id = null_mut();
         // SAFETY : garanti par l'appelant.
         let code = unsafe {
-            (cl.clEnqueueWriteBuffer)(self.device.queue, self.id, 0, 0, data.len(), data.as_ptr().cast(), 0, null(), null_mut())
+            (cl.clEnqueueWriteBuffer)(self.device.queue, self.id, 0, 0, data.len(), data.as_ptr().cast(), 0, null(), &mut id)
         };
-        check(code, "write")
+        check(code, "write")?;
+        Ok(Event { device: self.device.clone(), id })
     }
 
     /// Le recopie dans `data`, sans attendre.
@@ -362,7 +431,7 @@ unsafe impl Send for Kernel {}
 
 impl Kernel {
     /// Le met dans la file : `size` calculs à partir de `start`, par groupes de `group`.
-    pub fn enqueue(&mut self, args: &[Arg], start: &[usize], size: &[usize], group: &[usize]) -> Result<(), String> {
+    pub fn enqueue(&mut self, args: &[Arg], start: &[usize], size: &[usize], group: &[usize]) -> Result<Event, String> {
         assert!(start.len() == size.len() && group.len() == size.len());
         let cl = &self.device.cl;
         for (i, arg) in args.iter().enumerate() {
@@ -375,12 +444,14 @@ impl Kernel {
             };
             check(code, "argument")?;
         }
+        let mut id = null_mut();
         // SAFETY : trois tableaux de même longueur.
         let code = unsafe {
             let (start, size_, group) = (start.as_ptr(), size.as_ptr(), group.as_ptr());
-            (cl.clEnqueueNDRangeKernel)(self.device.queue, self.id, size.len() as c_uint, start, size_, group, 0, null(), null_mut())
+            (cl.clEnqueueNDRangeKernel)(self.device.queue, self.id, size.len() as c_uint, start, size_, group, 0, null(), &mut id)
         };
-        check(code, "launch")
+        check(code, "launch")?;
+        Ok(Event { device: self.device.clone(), id })
     }
 }
 
@@ -411,6 +482,19 @@ impl Event {
         // Zéro à la fin, et moins de zéro si l'ordre a échoué.
         check(status.min(0), "calculation")?;
         Ok(status == 0)
+    }
+}
+
+impl Event {
+    /// Essai : combien de microsecondes l'ordre a duré.
+    pub fn micros(&self) -> u64 {
+        let (mut start, mut end) = (0u64, 0u64);
+        // SAFETY : deux entiers, de la taille annoncée.
+        unsafe {
+            (self.device.cl.clGetEventProfilingInfo)(self.id, 0x1282, 8, (&raw mut start).cast(), null_mut());
+            (self.device.cl.clGetEventProfilingInfo)(self.id, 0x1283, 8, (&raw mut end).cast(), null_mut());
+        }
+        end.saturating_sub(start) / 1000
     }
 }
 

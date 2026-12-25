@@ -17,7 +17,7 @@ mod aligned;
 mod arith;
 #[cfg(target_arch = "x86_64")]
 mod avx2;
-mod gpu;
+pub mod gpu;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 mod predict;

@@ -14,19 +14,64 @@ use super::predict::Network;
 use super::rows::MARGIN;
 use super::screen::{New, Screener};
 use super::{Nnedi3, Params};
-use crate::opencl::{Arg, Buffer, Device, Event, Kernel};
+use crate::opencl::{Arg, Buffer, Device, Event, Kernel, Pinned, tracing};
 use crate::plane::{Frame, Plane, nearest};
 use crate::simd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Combien de fils travaillent en groupe : les puces mènent les leurs par rangs de huit à soixante-quatre.
-const GROUP: usize = 64;
+/// Essai : un nombre donné par l'environnement.
+fn setting(name: &str, default: usize) -> usize {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
 
-/// Le temps d'un somme, entre deux regards sur la puce.
-const NAP: Duration = Duration::from_micros(300);
+/// Essai : où passe le temps, en microsecondes.
+pub mod trace {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    pub const NAMES: [&str; 9] = ["remplir", "lancer", "attendre", "relire", "| carte : envoi", "tri", "reseau", "retour", "regards"];
+    pub static TIMES: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+    pub static IMAGES: AtomicU64 = AtomicU64::new(0);
+
+    pub fn add(i: usize, micros: u64) {
+        TIMES[i].fetch_add(micros, Relaxed);
+    }
+
+    pub fn report() -> Option<String> {
+        let images = IMAGES.load(Relaxed);
+        if images == 0 || !crate::opencl::tracing() {
+            return None;
+        }
+        let one = |(n, t): (&&str, &AtomicU64)| format!("{n} {:.2}", t.load(Relaxed) as f64 / images as f64 / 1000.0);
+        Some(format!("trace ({images} images, ms par image) : {}", NAMES.iter().zip(&TIMES).map(one).collect::<Vec<_>>().join(", ")))
+    }
+}
+
+/// Essai : notre côté d'un tampon, en mémoire ordinaire ou épinglée.
+enum Host {
+    Plain(Vec<u8>),
+    Pinned(Pinned),
+}
+
+impl std::ops::Deref for Host {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Host::Plain(v) => v,
+            Host::Pinned(p) => p,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Host {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Host::Plain(v) => v,
+            Host::Pinned(p) => p,
+        }
+    }
+}
 
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
@@ -99,6 +144,8 @@ struct Chip {
     last: Buffer,
     weights: Buffer,
     biases: Buffer,
+    group: usize,
+    pinned: bool,
     /// Les places libres. Il s'en crée autant qu'il y a d'images en cours.
     free: Vec<Slot>,
 }
@@ -131,6 +178,8 @@ impl Engine {
             last: device.constants(&last)?,
             weights: device.constants(&weights)?,
             biases: device.constants(&biases)?,
+            group: setting("QTGMC_GPU_GROUP", 64),
+            pinned: setting("QTGMC_GPU_PINNED", 0) == 1,
             free: Vec::new(),
             device,
         };
@@ -160,18 +209,35 @@ impl Engine {
     /// Porte une image à la puce, attend et la rapporte.
     fn bob(&self, image: &Frame, parity: usize, planes: &[usize]) -> Result<Frame, String> {
         let wanted: Vec<&Plane> = planes.iter().filter_map(|&i| image.planes.get(i)).collect();
+        let nap = Duration::from_micros(setting("QTGMC_GPU_NAP", 300) as u64);
+        let mut clock = Instant::now();
+        let mut lap = || std::mem::replace(&mut clock, Instant::now()).elapsed().as_micros() as u64;
         let mut slot = lock(&self.chip).slot(&wanted)?;
         slot.fill(&wanted, parity);
-        let end = lock(&self.chip).launch(&mut slot)?;
+        trace::add(0, lap());
+        let mut orders = lock(&self.chip).launch(&mut slot)?;
+        let end = orders.pop().unwrap();
+        trace::add(1, lap());
         // Les attentes d'OpenCL ne dorment pas : le pilote d'Intel y tourne en rond, et prendrait aux autres
         // calculs un fil entier du processeur.
         while !lock(&self.chip).is_over(&end)? {
-            thread::sleep(NAP);
+            trace::add(8, 1000);
+            thread::sleep(nap);
+        }
+        trace::add(2, lap());
+        if tracing() {
+            let count = orders.len();
+            trace::add(4, orders[..2].iter().map(Event::micros).sum());
+            trace::add(5, orders[2..count - 1].iter().map(Event::micros).sum());
+            trace::add(6, orders[count - 1].micros());
+            trace::add(7, end.micros());
+            trace::IMAGES.fetch_add(1, Ordering::Relaxed);
         }
         let bobbed = image.map_planes(|i, p| match planes.iter().position(|&k| k == i) {
             Some(rank) => slot.read(rank, p, parity),
             None => p.clone(),
         });
+        trace::add(3, lap());
         lock(&self.chip).free.push(slot);
         Ok(bobbed)
     }
@@ -230,8 +296,8 @@ struct Slot {
     output: Buffer,
     hard: Buffer,
     counts: Buffer,
-    given: Vec<u8>,
-    guessed: Vec<u8>,
+    given: Host,
+    guessed: Host,
 }
 
 impl Chip {
@@ -253,13 +319,17 @@ impl Chip {
             return Err("the image is too large for the GPU".into());
         }
         let pixels: usize = places.iter().map(|p| p.w * p.missing).sum();
+        let host = || match self.pinned {
+            true => self.device.pinned(pitch * top).map(Host::Pinned),
+            false => Ok(Host::Plain(vec![0; pitch * top])),
+        };
         Ok(Slot {
             input: self.device.buffer(pitch * top)?,
             output: self.device.buffer(pitch * top)?,
             hard: self.device.buffer(4 * pixels)?,
             counts: self.device.buffer(8)?,
-            given: vec![0; pitch * top],
-            guessed: vec![0; pitch * top],
+            given: host()?,
+            guessed: host()?,
             places,
             pitch,
             pixels,
@@ -268,7 +338,7 @@ impl Chip {
 
     /// Met une image en route. Jusqu'à la fin, la puce lit et écrit chez nous, dans `slot` : `bob` le garde
     /// jusque-là, et en cas d'erreur on attend ici qu'elle n'y touche plus.
-    fn launch(&mut self, slot: &mut Slot) -> Result<Event, String> {
+    fn launch(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
         self.enqueue(slot).inspect_err(|_| self.device.finish())
     }
 
@@ -276,13 +346,15 @@ impl Chip {
         end.is_over().inspect_err(|_| self.device.finish())
     }
 
-    fn enqueue(&mut self, slot: &mut Slot) -> Result<Event, String> {
+    fn enqueue(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
+        let mut orders = Vec::new();
+        let group = self.group;
         static ZEROS: [u8; 8] = [0; 8];
         let pitch = slot.pitch as i32;
         // SAFETY : `given` ne change plus jusqu'à la fin (voir `launch`).
         unsafe {
-            slot.input.write(&slot.given)?;
-            slot.counts.write(&ZEROS)?;
+            orders.push(slot.input.write(&slot.given)?);
+            orders.push(slot.counts.write(&ZEROS)?);
         }
         for place in &slot.places {
             let args = [
@@ -296,8 +368,8 @@ impl Chip {
                 Arg::Buffer(&slot.counts),
             ];
             // Un fil juge quatre pixels.
-            let size = [place.w.div_ceil(4).next_multiple_of(GROUP), place.missing];
-            self.screen.enqueue(&args, &[0, place.top], &size, &[GROUP, 1])?;
+            let size = [place.w.div_ceil(4).next_multiple_of(group), place.missing];
+            orders.push(self.screen.enqueue(&args, &[0, place.top], &size, &[group, 1])?);
         }
         let args = [
             Arg::Buffer(&slot.input),
@@ -309,11 +381,11 @@ impl Chip {
             Arg::Int(pitch),
         ];
         // On ne sait pas encore combien de pixels sont à deviner : un fil pour chacun, ceux de trop rentrent.
-        self.predict.enqueue(&args, &[0], &[slot.pixels.next_multiple_of(GROUP)], &[GROUP])?;
+        orders.push(self.predict.enqueue(&args, &[0], &[slot.pixels.next_multiple_of(group)], &[group])?);
         // SAFETY : on ne lit `guessed` qu'à la fin.
-        let end = unsafe { slot.output.read(&mut slot.guessed)? };
+        orders.push(unsafe { slot.output.read(&mut slot.guessed)? });
         self.device.flush()?;
-        Ok(end)
+        Ok(orders)
     }
 }
 
@@ -357,6 +429,7 @@ mod tests {
         for (nsize, nns, qual, pscrn) in [(1, 1, 1, 2), (1, 2, 1, 2), (5, 1, 1, 2), (5, 0, 1, 3), (4, 0, 1, 2), (0, 3, 2, 4)] {
             let params = Params { nsize, nns, qual, pscrn };
             let Ok(device) = Device::open(None) else { return };
+            eprintln!("{params:?} : {}", device.name());
             let gpu = Engine::new(&params, device).unwrap();
             let nnedi3 = Nnedi3::new(&params).unwrap();
             for (w, h) in [(720usize, 64usize), (64, 32), (61, 18), (6, 8), (3, 4), (353, 288)] {
