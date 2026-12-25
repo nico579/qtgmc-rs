@@ -165,7 +165,15 @@ déplaçait aucun pixel, et rien, dans les films, ne mettait à l'épreuve la re
 MVTools réserve aux blocs qui ne ressemblent à rien. On a ouvert l'obturateur en grand, on a fait
 filer un carré blanc dans la nuit, et les trente fautes ont été prises.
 
-Le même essai juge aussi un programme déjà compilé, par exemple celui d'une archive téléchargée,
+`tests/images.rs` donne au programme des images toutes nues. Un autre essai, `tests/ffmpeg.rs`,
+s'occupe de la commande de tous les jours, où ffmpeg lit la vidéo et enregistre le résultat : il
+vérifie que les images sont les mêmes, que le son les accompagne au bon moment, qu'un extrait
+commence où on l'a demandé, et qu'un échec est annoncé sans rien effacer. Comme il lui faut ffmpeg,
+il ne part que si on le demande :
+
+    cargo test --release --test ffmpeg -- --ignored
+
+Le premier de ces essais juge aussi un programme déjà compilé, par exemple celui d'une archive téléchargée,
 pourvu qu'on le lui nomme. Sous Linux et macOS :
 
     QTGMC=dossier/qtgmc cargo test --release --test images

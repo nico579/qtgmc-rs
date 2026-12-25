@@ -1,11 +1,21 @@
 //! Un fichier y4m, dont on lit les images dans l'ordre qu'on veut.
 
-use super::{Header, read_header, read_marker, read_planes};
+use super::{Header, MAGIC, read_header, read_marker, read_planes};
 use crate::clip::{Clip, Format};
 use std::fs::File;
-use std::io::{self, BufReader, ErrorKind, Seek, SeekFrom};
+use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
+
+/// Est-ce un fichier y4m ? Son premier mot le dit, quel que soit son nom.
+pub fn is_y4m(path: &Path) -> bool {
+    let mut start = [0; MAGIC.len()];
+    // On ne touche pas à ce qui n'est pas un vrai fichier, un tube nommé par exemple : ce qu'on y lirait
+    // serait perdu pour le programme qui le lira.
+    path.is_file()
+        && File::open(path).and_then(|mut file| file.read_exact(&mut start)).is_ok()
+        && start == *MAGIC.as_bytes()
+}
 
 /// Ouvre un fichier : son en-tête, et ses images, qui ne sont lues qu'à la demande.
 pub fn open(path: &Path) -> io::Result<(Header, Clip)> {

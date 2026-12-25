@@ -1,19 +1,22 @@
 //! qtgmc : le désentrelaceur QTGMC, en ligne de commande.
 //!
-//!     qtgmc ENTRÉE.y4m SORTIE.y4m [Clé=Valeur ...] [options]
+//!     qtgmc VIDÉO RÉSULTAT [Clé=Valeur ...] [options]
 //!
 //! Les clés sont les arguments de havsfunc.QTGMC (Preset, TR2, EdiMode, TFF...) ; les options sont dans
-//! `cli`. « - » désigne l'entrée ou la sortie standard, ce qui permet d'enchaîner les programmes sans
-//! fichier intermédiaire :
+//! `cli`. Le programme ne connaît que les images brutes, en y4m ; tout le reste, il le fait lire et écrire
+//! par ffmpeg (voir `ffmpeg`). « - » désigne l'entrée ou la sortie standard : on peut ainsi l'enchaîner
+//! soi-même à d'autres programmes, sans fichier intermédiaire.
 //!
 //!     ffmpeg -i video.mpg -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -c:v ffv1 video-50p.mkv
 //!
-//! Les README en donnent d'autres exemples, avec le son.
+//! Les README en donnent d'autres exemples.
 
 mod cli;
+mod ffmpeg;
 
 use clap::Parser;
-use cli::Cli;
+use cli::{Cli, is_std};
+use ffmpeg::Ffmpeg;
 use qtgmc::clip::{Clip, profile};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
@@ -23,7 +26,7 @@ use rayon::prelude::*;
 use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, IsTerminal, Write};
+use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -44,9 +47,9 @@ fn run(cli: &Cli) -> Outcome<()> {
     if std::env::var_os("QTGMC_PROFILE").is_some() {
         profile::enable();
     }
-    cli.check_output()?;
+    cli.check()?;
     let started = Instant::now();
-    let count = if is_std(&cli.input) { from_stream(cli)? } else { from_file(cli)? };
+    let count = process(cli)?;
     let secs = started.elapsed().as_secs_f64();
     eprintln!("{count} frames in {secs:.2} s ({:.2} fps)", count as f64 / secs);
     if let Some(times) = profile::report() {
@@ -55,7 +58,29 @@ fn run(cli: &Cli) -> Outcome<()> {
     Ok(())
 }
 
-/// Traite un fichier, et rend le nombre d'images écrites.
+/// Traite la vidéo, d'où qu'elle vienne, et rend le nombre d'images écrites.
+fn process(cli: &Cli) -> Outcome<usize> {
+    if is_std(&cli.input) {
+        if io::stdin().is_terminal() {
+            let how = "pipe a y4m stream into it (ffmpeg ... -f yuv4mpegpipe - | qtgmc - ...)";
+            return Err(format!("standard input is a terminal: {how}").into());
+        }
+        return from_stream(cli, io::stdin(), "standard input");
+    }
+    if y4m::is_y4m(&cli.input) && !cli.filters_input() {
+        return from_file(cli);
+    }
+    let mut ffmpeg = Ffmpeg::read(cli)?;
+    let count = from_stream(cli, ffmpeg.images(), &cli.input.to_string_lossy());
+    // S'il est au bout de ses images, lui seul sait pourquoi. Sinon, c'est nous qui nous sommes arrêtés, et
+    // il n'a plus rien à faire.
+    if ffmpeg.is_over() {
+        ffmpeg.finish()?;
+    }
+    count
+}
+
+/// Traite un fichier y4m, dont on lit les images dans l'ordre qu'on veut.
 fn from_file(cli: &Cli) -> Outcome<usize> {
     let (header, mut clip) = open(&cli.input)?;
     if let Some(n) = cli.frames {
@@ -74,24 +99,19 @@ fn from_file(cli: &Cli) -> Outcome<usize> {
         return write_vectors(cli, &clip, &p, &inject);
     }
     let out = target(cli, &clip, &p, &inject, true)?;
-    let mut writer = Writer::new(create(&cli.output)?, &out_header(&header, &out))?;
-    out.render(cli.requests(), |frame| writer.write_frame(frame))?;
-    writer.flush()?;
-    Ok(out.len())
+    let mut output = Output::open(cli, &header, &out)?;
+    let done = out.render(cli.requests(), |frame| output.write(frame));
+    output.close(done)
 }
 
-/// Traite l'entrée standard, sur laquelle on ne peut ni revenir en arrière ni savoir combien d'images
-/// elle donnera. `stream` s'en charge, et rend les images du fichier entier.
-fn from_stream(cli: &Cli) -> Outcome<usize> {
-    if io::stdin().is_terminal() {
-        let how = "pipe a y4m stream into it (ffmpeg ... -f yuv4mpegpipe - | qtgmc - ...)";
-        return Err(format!("standard input is a terminal: {how}").into());
-    }
-    let reader = Reader::new(BufReader::new(io::stdin())).map_err(|e| format!("standard input: {e}"))?;
+/// Traite un flux y4m, sur lequel on ne peut ni revenir en arrière ni savoir combien d'images il donnera.
+/// `stream` s'en charge, et rend les images du fichier entier. `name` dit d'où vient le flux.
+fn from_stream(cli: &Cli, input: impl Read + Send, name: &str) -> Outcome<usize> {
+    let reader = Reader::new(BufReader::new(input)).map_err(|e| format!("{name}: {e}"))?;
     let header = reader.header.clone();
     let p = cli.settings(&header)?;
     if p.edi_ext.is_some() || cli.stage.as_deref() == Some("vectors") {
-        return Err("EdiExt and --stage vectors need an input file, not a pipe".into());
+        return Err("EdiExt and --stage vectors need a y4m file as input".into());
     }
     let inject = Inject { faithful_stages: cli.stage.is_some(), ..Inject::default() };
     // `stream` construit la chaîne deux fois, pour le corps du flux puis pour sa fin : un seul
@@ -100,19 +120,70 @@ fn from_stream(cli: &Cli) -> Outcome<usize> {
     let build = |clip: &Clip| target(cli, clip, &p, &inject, first.replace(false));
     let options =
         stream::Options { margin: stream::margin(p.input_type), limit: cli.frames, requests: cli.requests() };
-    let mut writer = None;
-    let mut write = |clip: &Clip, frame: &Frame| -> io::Result<()> {
-        let writer = match &mut writer {
-            Some(writer) => writer,
-            None => writer.insert(Writer::new(create(&cli.output)?, &out_header(&header, clip))?),
+    // La sortie n'est ouverte qu'à la première image : un réglage refusé ne laisse pas de fichier derrière lui.
+    let mut output = None;
+    let done = stream::process(reader, &options, build, |clip, frame| {
+        let output = match &mut output {
+            Some(output) => output,
+            None => output.insert(Output::open(cli, &header, clip)?),
         };
-        writer.write_frame(frame)
-    };
-    let count = stream::process(reader, &options, build, |clip, frame| {
-        write(clip, frame).map_err(|e| e.to_string())
-    })?;
-    writer.ok_or("no frames on standard input")?.flush()?;
-    Ok(count)
+        output.write(frame)
+    });
+    let done = done.map(drop);
+    match output {
+        Some(output) => output.close(done),
+        None => Err(done.err().unwrap_or_else(|| format!("{name}: no frames")).into()),
+    }
+}
+
+/// Où vont les images : un fichier y4m, la sortie standard, ou ffmpeg, qui les enregistre.
+struct Output {
+    writer: Writer<BufWriter<Box<dyn Write>>>,
+    ffmpeg: Option<Ffmpeg>,
+    /// Combien d'images sont écrites.
+    count: usize,
+    /// La dernière a-t-elle été refusée ?
+    refused: bool,
+}
+
+impl Output {
+    /// `input` est l'en-tête de la vidéo, et `clip` ce qu'on va écrire.
+    fn open(cli: &Cli, input: &Header, clip: &Clip) -> Result<Output, String> {
+        let header = out_header(input, clip);
+        let (output, ffmpeg) = if cli.output_is_raw() {
+            (create(&cli.output)?, None)
+        } else {
+            let (ffmpeg, images) = Ffmpeg::write(cli, input, &header)?;
+            (BufWriter::new(Box::new(images) as Box<dyn Write>), Some(ffmpeg))
+        };
+        let writer = Writer::new(output, &header).map_err(|e| e.to_string())?;
+        Ok(Output { writer, ffmpeg, count: 0, refused: false })
+    }
+
+    fn write(&mut self, frame: &Frame) -> Result<(), String> {
+        let written = self.writer.write_frame(frame);
+        self.refused = written.is_err();
+        written.map_err(|e| format!("writing frame {}: {e}", self.count + 1))?;
+        self.count += 1;
+        Ok(())
+    }
+
+    /// Achève le fichier, même si le calcul s'est arrêté en route (`done`) : une vidéo interrompue doit
+    /// rester lisible. Rend le nombre d'images écrites.
+    fn close(mut self, done: Result<(), String>) -> Outcome<usize> {
+        let flushed = self.writer.flush();
+        drop(self.writer); // Pour ffmpeg, c'est la fin du film.
+        if let Some(ffmpeg) = self.ffmpeg {
+            ffmpeg.finish()?;
+            // Il a refusé une image et s'en dit content : on ne lui en demandait qu'un extrait.
+            if self.refused || flushed.is_err() {
+                return Ok(self.count);
+            }
+        }
+        done?;
+        flushed?;
+        Ok(self.count)
+    }
 }
 
 /// Le clip à écrire : la sortie de QTGMC, ou l'étape demandée. Dans ce dernier cas, un réglage refusé
@@ -165,22 +236,15 @@ fn out_header(input: &Header, clip: &Clip) -> Header {
     Header { format: clip.fmt, fps: clip.fps, interlace: 'p', colorspace: input.colorspace.clone(), extra }
 }
 
-/// « - » : l'entrée ou la sortie standard.
-fn is_std(path: &Path) -> bool {
-    path.as_os_str() == "-"
-}
-
 fn open(path: &Path) -> Result<(Header, Clip), String> {
     y4m::open(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn create(path: &Path) -> io::Result<BufWriter<Box<dyn Write>>> {
+fn create(path: &Path) -> Result<BufWriter<Box<dyn Write>>, String> {
     let output: Box<dyn Write> = if !is_std(path) {
-        let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
-        Box::new(File::create(path).map_err(named)?)
+        Box::new(File::create(path).map_err(|e| format!("{}: {e}", path.display()))?)
     } else if io::stdout().is_terminal() {
-        let what = "standard output is a terminal: redirect it to a file or a program";
-        return Err(io::Error::other(what));
+        return Err("standard output is a terminal: redirect it to a file or a program".into());
     } else {
         Box::new(io::stdout().lock())
     };

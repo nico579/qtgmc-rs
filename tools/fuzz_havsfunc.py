@@ -275,7 +275,7 @@ def run_port(exe, path, kw):
     """(taille et cadence, images), ou (None, raison du refus). `exe` : le programme et ses options."""
     out = os.path.join(os.path.dirname(path), "fuzz_out.y4m")
     try:
-        p = subprocess.run([*exe, path, out, *(f"{k}={v}" for k, v in kw.items())], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+        p = subprocess.run([*exe, path, out, "-y", *(f"{k}={v}" for k, v in kw.items())], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
     except subprocess.TimeoutExpired:
         return None, "STUCK"
     if p.returncode:

@@ -102,7 +102,7 @@ def main():
         lines = DEFAULT
 
     def port(args, n, out):
-        return [exe, a.source, out, "TFF=True", *args, "--frames", str(n)]
+        return [exe, a.source, out, "-y", "TFF=True", *args, "--frames", str(n)]
 
     def havs(args, n, out):
         return [a.vspipe, "-c", "y4m", "-a", f"src={a.source}", "-a", f"n={n}", "-a", f"havs={a.havs}",

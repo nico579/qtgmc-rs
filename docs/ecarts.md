@@ -72,8 +72,9 @@ Le port s'arrête alors avec un message qui nomme ce qui manque.
 - **`Denoiser='knlmeanscl'`** et **`opencl=True`**, qui calculent sur la carte
   graphique, et que -Vit- n'avait pas.
 - **Le 4:1:1**, celui du DV NTSC. MVTools le refuse aussi : havsfunc ne le traite pas
-  davantage. On le convertit d'abord en 4:2:2 (`ffmpeg ... -pix_fmt yuv422p`), ce qui ne
-  touche que les colonnes et ne mêle donc pas les trames.
+  davantage. Quand le programme ouvre la vidéo lui-même, il la fait convertir en 4:2:2 par
+  ffmpeg, ce qui ne touche que les colonnes et ne mêle donc pas les trames. Dans un tube,
+  c'est à celui qui le pose d'y penser (`ffmpeg ... -pix_fmt yuv422p`).
 
 ## Ce que le port fait autrement, exprès
 

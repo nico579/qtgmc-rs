@@ -8,7 +8,7 @@
 
 mod file;
 
-pub use file::open;
+pub use file::{is_y4m, open};
 
 use crate::clip::Format;
 use crate::plane::Frame;
@@ -91,8 +91,8 @@ fn with_chroma(format: Format, name: &str) -> io::Result<Format> {
         return Err(bad("frame size missing or too small"));
     }
     if name == "411" {
-        let advice = "ffmpeg turns it into 4:2:2 with -pix_fmt yuv422p";
-        return Err(bad(format!("the 4:1:1 chroma of NTSC DV is not supported; {advice}")));
+        let advice = "add -pix_fmt yuv422p to the ffmpeg that feeds the pipe";
+        return Err(bad(format!("the 4:1:1 chroma of NTSC DV is not supported: {advice}")));
     }
     // Le début du nom, celui que ffmpeg donne au même format, et ce qu'il veut dire.
     let known = [
@@ -110,8 +110,8 @@ fn with_chroma(format: Format, name: &str) -> io::Result<Format> {
     // celui des bits (420p10, mono16).
     if !matches!(rest, "" | "jpeg" | "mpeg2" | "paldv") {
         let deep = rest.contains(|c: char| c.is_ascii_digit());
-        let advice = format!("ffmpeg converts it with -pix_fmt {in_ffmpeg}");
-        return Err(if deep { bad(format!("only 8-bit video is supported (C{name}); {advice}")) } else { unknown() });
+        let advice = format!("add --vf format={in_ffmpeg}, or -pix_fmt {in_ffmpeg} to the ffmpeg that feeds the pipe");
+        return Err(if deep { bad(format!("only 8-bit video is supported (C{name}): {advice}")) } else { unknown() });
     }
     let (xr, yr) = (1 << ssx, 1 << ssy);
     if !w.is_multiple_of(xr) || !h.is_multiple_of(yr) {
@@ -131,7 +131,7 @@ fn read_header(input: &mut impl BufRead) -> io::Result<Header> {
         return Err(bad("empty: no y4m header"));
     }
     let line = str::from_utf8(&line).ok().filter(|line| line.starts_with(MAGIC));
-    let foreign = || bad("not a y4m video; ffmpeg can read it: ffmpeg -i VIDEO -f yuv4mpegpipe - | qtgmc - OUTPUT");
+    let foreign = || bad("not a y4m video; if ffmpeg can read it, name the file instead: qtgmc VIDEO OUTPUT");
     let line = line.ok_or_else(foreign)?;
     if line.ends_with("\r\n") {
         return Err(bad("the pipe altered the video, as in Windows PowerShell 5: \
@@ -258,10 +258,10 @@ mod tests {
             let error = Reader::new(stream).map(drop).unwrap_err().to_string();
             assert!(error.contains(word), "{error}");
         };
-        advice(b"RIFF\xf0\xffAVI \nLIST", "ffmpeg -i"); // un AVI : ce n'est même pas du texte
+        advice(b"RIFF\xf0\xffAVI \nLIST", "qtgmc VIDEO"); // un AVI : ce n'est même pas du texte
         advice(b"YUV4MPEG2 W8 H6 C420\r\nFRAME\r\n", "PowerShell");
         advice(b"YUV4MPEG2 W8 H6 C411\n", "-pix_fmt yuv422p");
-        advice(b"YUV4MPEG2 W8 H6 C420p10\n", "-pix_fmt yuv420p");
-        advice(b"YUV4MPEG2 W8 H6 Cmono16\n", "-pix_fmt gray");
+        advice(b"YUV4MPEG2 W8 H6 C420p10\n", "format=yuv420p,");
+        advice(b"YUV4MPEG2 W8 H6 Cmono16\n", "format=gray,");
     }
 }
