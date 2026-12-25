@@ -62,3 +62,5 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 clinfo
           clinfo | grep -iE 'device name|device version|driver version|fused|correctly|denormals|max work group size|compute units' || true
       - run: cargo test --release --locked --lib -- nnedi3 inverses --nocapture --test-threads 1
+        env:
+          QTGMC_GPU_TRACE: 1

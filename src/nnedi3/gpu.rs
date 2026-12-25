@@ -167,7 +167,11 @@ impl Engine {
             predictor.networks.len(),
             predictor.networks[0].bias.len() / 32,
         );
+        let clock = Instant::now();
         let program = device.build(include_str!("kernels.cl"), &options)?;
+        if tracing() {
+            eprintln!("etape : compile en {:.2} s", clock.elapsed().as_secs_f64());
+        }
         let (first, last) = screener_tables(screener);
         let (weights, biases) = predictor_tables(&predictor.networks);
         let chip = Chip {
@@ -184,7 +188,13 @@ impl Engine {
             device,
         };
         let engine = Engine { name: chip.device.name(), chip: Mutex::new(chip) };
+        if tracing() {
+            eprintln!("etape : noyaux et tables a {:.2} s", clock.elapsed().as_secs_f64());
+        }
         engine.examine(&nnedi3)?;
+        if tracing() {
+            eprintln!("etape : examen reussi a {:.2} s", clock.elapsed().as_secs_f64());
+        }
         Ok(engine)
     }
 
@@ -218,11 +228,16 @@ impl Engine {
         let mut orders = lock(&self.chip).launch(&mut slot)?;
         let end = orders.pop().unwrap();
         trace::add(1, lap());
+        let patience = Instant::now();
         // Les attentes d'OpenCL ne dorment pas : le pilote d'Intel y tourne en rond, et prendrait aux autres
         // calculs un fil entier du processeur.
         while !lock(&self.chip).is_over(&end)? {
             trace::add(8, 1000);
             thread::sleep(nap);
+            if patience.elapsed().as_secs() > 60 {
+                let states: Vec<i32> = orders.iter().map(Event::status).collect();
+                return Err(format!("rien au bout d'une minute ; ordres : {states:?}, fin : {}", end.status()));
+            }
         }
         trace::add(2, lap());
         if tracing() {

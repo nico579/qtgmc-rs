@@ -491,6 +491,14 @@ impl Event {
 }
 
 impl Event {
+    /// Essai : où en est l'ordre (3 en file, 2 remis à la puce, 1 en cours, 0 fini).
+    pub fn status(&self) -> i32 {
+        let mut status: c_int = 99;
+        // SAFETY : un entier, de la taille annoncée.
+        unsafe { (self.device.cl.clGetEventInfo)(self.id, 0x11D3, 4, (&raw mut status).cast(), null_mut()) };
+        status
+    }
+
     /// Essai : combien de microsecondes l'ordre a duré.
     pub fn micros(&self) -> u64 {
         let (mut start, mut end) = (0u64, 0u64);
