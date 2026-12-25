@@ -1,0 +1,101 @@
+name: Essai des paquets
+
+# Temporaire : cette branche ne sera pas fusionnée.
+
+on:
+  push:
+    branches: ['essai/**']
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+
+jobs:
+  # Les ffmpeg que donnent les systèmes encore en service, du plus vieux au plus neuf.
+  ffmpeg:
+    name: ffmpeg de ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['debian:11', 'ubuntu:22.04', 'debian:12', 'ubuntu:24.04', 'debian:13', 'ubuntu:26.04']
+    steps:
+      - name: Équiper le conteneur
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends ffmpeg gcc libc6-dev curl ca-certificates git
+          ffmpeg -version | head -1
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test --release --locked --test ffmpeg -- --ignored
+
+  winget:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Ce que « winget install ffmpeg » installerait
+        run: |
+          winget --version
+          winget show ffmpeg --accept-source-agreements --disable-interactivity | Select-Object -First 8
+      - name: Valider la fiche
+        run: |
+          $fiche = (Get-ChildItem paquets/winget/manifests/n/nico579/qtgmc)[0].FullName
+          "FICHE=$fiche" >> $env:GITHUB_ENV
+          winget validate --manifest $fiche
+      - name: Installer d'après la fiche
+        run: |
+          winget settings --enable LocalManifestFiles
+          winget install --manifest $env:FICHE --accept-package-agreements --accept-source-agreements --disable-interactivity
+      - name: S'en servir dans un terminal neuf
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          (Get-Command qtgmc).Source
+          (Get-Command ffmpeg).Source
+          qtgmc --version
+          ffmpeg -v error -f lavfi -i testsrc2=s=192x160:r=50:d=1 -vf interlace=scan=tff in.y4m
+          qtgmc in.y4m out.y4m Preset=Draft
+          winget list --id nico579.qtgmc --accept-source-agreements --disable-interactivity
+          winget uninstall --id nico579.qtgmc --disable-interactivity
+
+  homebrew:
+    name: Homebrew sur ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, ubuntu-26.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Trouver Homebrew, ou l'installer
+        run: |
+          B=/home/linuxbrew/.linuxbrew/bin
+          if [ "$RUNNER_OS" = Linux ]; then
+            [ -x $B/brew ] || NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+            echo $B >> "$GITHUB_PATH"
+          fi
+      - name: Poser la formule dans un dépôt local
+        run: |
+          brew --version
+          brew tap-new --no-git nico579/tap
+          cp paquets/homebrew-tap/Formula/qtgmc.rb "$(brew --repository nico579/tap)/Formula/"
+      - name: Contrôler la formule
+        run: |
+          brew style nico579/tap/qtgmc
+          brew audit --strict --online nico579/tap/qtgmc
+      - name: L'installer et l'essayer
+        run: |
+          brew install nico579/tap/qtgmc
+          brew test nico579/tap/qtgmc
+          qtgmc --version
+          brew uninstall qtgmc
