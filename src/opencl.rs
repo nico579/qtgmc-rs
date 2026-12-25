@@ -130,9 +130,10 @@ impl Functions {
     /// Toutes les puces graphiques, de tous les pilotes.
     ///
     /// Les essais prennent tout ce qui parle OpenCL, processeurs compris : l'intégration continue n'a pas de
-    /// carte, et éprouve les noyaux par PoCL.
+    /// carte, et éprouve les noyaux par PoCL. Sauf sur Mac, où le compilateur d'Apple pour les processeurs
+    /// Intel fait du prédicteur une boucle sans fin.
     fn graphics_devices(&self) -> Vec<Handle> {
-        const KIND: u64 = if cfg!(test) { 0xFFFF_FFFF } else { 4 };
+        const KIND: u64 = if cfg!(all(test, not(target_os = "macos"))) { 0xFFFF_FFFF } else { 4 };
         let mut all = Vec::new();
         // SAFETY : chaque appel reçoit un tampon de la taille qu'il annonce.
         unsafe {
@@ -190,22 +191,29 @@ unsafe impl Sync for Device {}
 impl Device {
     /// Une puce graphique de cette machine : celle de rang `index`, dans l'ordre où OpenCL les donne. Sans
     /// rang, c'est de préférence une carte qui a sa propre mémoire, et donc ses propres watts.
+    ///
+    /// Deux pilotes peuvent présenter la même carte, dont un seul calcule assez juste : on regarde cela d'abord.
     pub fn open(index: Option<usize>) -> Result<Device, String> {
         let cl = Functions::load().ok_or("no OpenCL driver")?;
         let all = cl.graphics_devices();
-        let own_memory = |&&id: &&Handle| cl.number::<c_uint>(id, info::HOST_UNIFIED_MEMORY) == 0;
+        // L'arithmétique doit être exacte : multiplication-addition en un seul arrondi, division et racine au
+        // plus proche.
+        const EXACT: u64 = 1 << 5 | 1 << 7;
+        let exact = |id| cl.number::<u64>(id, info::SINGLE_FP_CONFIG) & EXACT == EXACT;
+        let own_memory = |id| cl.number::<c_uint>(id, info::HOST_UNIFIED_MEMORY) == 0;
         let id = match index {
             Some(i) => *all.get(i).ok_or_else(|| {
                 let name = |(i, &id): (usize, &Handle)| format!("{i} is the {}", cl.text(id, info::NAME));
                 let names: Vec<String> = all.iter().enumerate().map(name).collect();
                 format!("no device {i} ({})", if names.is_empty() { "no GPU".into() } else { names.join(", ") })
             })?,
-            None => *all.iter().find(own_memory).or(all.first()).ok_or("no GPU with an OpenCL driver")?,
+            None => {
+                // De la fin au début : à mérite égal, `max_by_key` garde la dernière venue.
+                let best = all.iter().rev().max_by_key(|&&id| (exact(id), own_memory(id)));
+                *best.ok_or("no GPU with an OpenCL driver")?
+            }
         };
-        // L'arithmétique doit être exacte : multiplication-addition en un seul arrondi, division et racine au
-        // plus proche.
-        const EXACT: u64 = 1 << 5 | 1 << 7;
-        if cl.number::<u64>(id, info::SINGLE_FP_CONFIG) & EXACT != EXACT {
+        if !exact(id) {
             return Err(format!("the arithmetic of the {} is not exact enough", cl.text(id, info::NAME)));
         }
         let mut error = 0;
@@ -236,11 +244,12 @@ impl Device {
             let id = (self.cl.clCreateProgramWithSource)(self.context, 1, &text, &length, &mut error);
             check(error, "program")?;
             let program = Program { device: self.clone(), id };
-            if (self.cl.clBuildProgram)(id, 1, &self.id, options.as_ptr(), null(), null_mut()) != 0 {
+            let code = (self.cl.clBuildProgram)(id, 1, &self.id, options.as_ptr(), null(), null_mut());
+            if code != 0 {
                 let mut log = vec![0u8; 65536];
                 (self.cl.clGetProgramBuildInfo)(id, self.id, LOG, log.len(), log.as_mut_ptr().cast(), null_mut());
                 let log = String::from_utf8_lossy(&log);
-                return Err(format!("OpenCL: {}", log.trim_end_matches('\0').trim()));
+                check(code, &format!("build: {}", log.trim_end_matches('\0').trim()))?;
             }
             Ok(program)
         }
@@ -287,6 +296,17 @@ impl Device {
         };
         check(error, "constants")?;
         Ok(Buffer { device: self.clone(), id })
+    }
+
+    /// Donne un ordre, et garde de quoi le suivre.
+    fn order(
+        self: &Arc<Self>,
+        what: &str,
+        give: impl FnOnce(&Functions, Handle, Follow) -> c_int,
+    ) -> Result<Event, String> {
+        let mut id = null_mut();
+        check(give(&self.cl, self.queue, &mut id), what)?;
+        Ok(Event { device: self.clone(), id })
     }
 
     /// Envoie les ordres en attente. Sans cela, la puce peut ne pas commencer.
@@ -347,12 +367,12 @@ impl Buffer {
     ///
     /// # Safety
     /// `data` doit rester en place, sans changer, jusqu'à la fin de l'ordre.
-    pub unsafe fn write(&self, data: &[u8]) -> Result<(), String> {
-        let (cl, queue) = (&self.device.cl, self.device.queue);
+    pub unsafe fn write(&self, data: &[u8]) -> Result<Event, String> {
         let from = data.as_ptr().cast();
         // SAFETY : garanti par l'appelant.
-        let code = unsafe { (cl.clEnqueueWriteBuffer)(queue, self.id, 0, 0, data.len(), from, 0, null(), null_mut()) };
-        check(code, "write")
+        self.device.order("write", |cl, queue, follow| unsafe {
+            (cl.clEnqueueWriteBuffer)(queue, self.id, 0, 0, data.len(), from, 0, null(), follow)
+        })
     }
 
     /// Le recopie dans `data`, sans attendre.
@@ -360,13 +380,11 @@ impl Buffer {
     /// # Safety
     /// On ne touche pas à `data` avant la fin de cet ordre.
     pub unsafe fn read(&self, data: &mut [u8]) -> Result<Event, String> {
-        let (cl, queue) = (&self.device.cl, self.device.queue);
         let to = data.as_mut_ptr().cast();
-        let mut id = null_mut();
         // SAFETY : garanti par l'appelant.
-        let code = unsafe { (cl.clEnqueueReadBuffer)(queue, self.id, 0, 0, data.len(), to, 0, null(), &mut id) };
-        check(code, "read")?;
-        Ok(Event { device: self.device.clone(), id })
+        self.device.order("read", |cl, queue, follow| unsafe {
+            (cl.clEnqueueReadBuffer)(queue, self.id, 0, 0, data.len(), to, 0, null(), follow)
+        })
     }
 }
 
@@ -427,7 +445,7 @@ unsafe impl Send for Kernel {}
 
 impl Kernel {
     /// Le met dans la file : `size` calculs à partir de `start`, par groupes de `group`.
-    pub fn enqueue(&mut self, args: &[Arg], start: &[usize], size: &[usize], group: &[usize]) -> Result<(), String> {
+    pub fn enqueue(&mut self, args: &[Arg], start: &[usize], size: &[usize], group: &[usize]) -> Result<Event, String> {
         assert!(start.len() == size.len() && group.len() == size.len());
         let cl = &self.device.cl;
         for (i, arg) in args.iter().enumerate() {
@@ -438,13 +456,12 @@ impl Kernel {
             // SAFETY : l'argument est lu pendant l'appel, avec la taille de son type.
             check(unsafe { (cl.clSetKernelArg)(self.id, i as c_uint, size, value) }, "argument")?;
         }
-        let (queue, dimensions) = (self.device.queue, size.len() as c_uint);
+        let dimensions = size.len() as c_uint;
         let (start, size, group) = (start.as_ptr(), size.as_ptr(), group.as_ptr());
         // SAFETY : trois tableaux de même longueur, un nombre par dimension.
-        let code = unsafe {
-            (cl.clEnqueueNDRangeKernel)(queue, self.id, dimensions, start, size, group, 0, null(), null_mut())
-        };
-        check(code, "launch")
+        self.device.order("launch", |cl, queue, follow| unsafe {
+            (cl.clEnqueueNDRangeKernel)(queue, self.id, dimensions, start, size, group, 0, null(), follow)
+        })
     }
 }
 
@@ -455,7 +472,7 @@ impl Drop for Kernel {
     }
 }
 
-/// La fin d'un ordre.
+/// Un ordre donné à la puce.
 pub struct Event {
     device: Arc<Device>,
     id: Handle,
@@ -465,6 +482,7 @@ pub struct Event {
 unsafe impl Send for Event {}
 
 impl Event {
+    /// L'ordre est-il exécuté ? Une erreur, s'il a échoué.
     pub fn is_over(&self) -> Result<bool, String> {
         const STATUS: c_uint = 0x11D3;
         let mut status: c_int = 0;

@@ -85,7 +85,7 @@ kernel void screen(global const uchar *lines, int w, global const float *first, 
 
 // La variance d'une fenêtre, dont n est le produit par le carré du nombre de pixels : c'est donc un entier. Le
 // code de base la calcule en `double`, avec ses arrondis, puis la serre dans un `float` ; un seul arrondi donne
-// le même nombre, pour toutes les fenêtres possibles : on les a toutes essayées (docs/verification.md). Le
+// le même nombre, pour toutes les fenêtres possibles : on les a toutes essayées (docs/carte-graphique.md). Le
 // nombre de pixels est une puissance de deux, ou son triple. Il reste alors à diviser par neuf, en entiers : le
 // reste ne sert qu'à dire de quel côté arrondir.
 float variance_of(uint n) {

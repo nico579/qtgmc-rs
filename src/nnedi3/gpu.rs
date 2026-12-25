@@ -147,16 +147,25 @@ impl Engine {
 
     /// L'examen d'entrée : une image de bords obliques, sous du grain, que la puce et le processeur doublent
     /// chacun de son côté.
+    ///
+    /// Elle est aussi grande qu'une vraie, et a comme elle trois plans : une faute d'arrondi ne se voit que de
+    /// loin en loin, et un pilote qui place mal le deuxième plan calcule fort bien le premier.
     fn examine(&self, nnedi3: &Nnedi3) -> Result<(), String> {
-        let plane = Plane::from_rows(256, 64, |y, row| {
-            for (x, v) in row.iter_mut().enumerate() {
-                let edge = if (x + 2 * y) % 23 < 11 { 180 } else { 40 };
-                *v = edge + ((x * x + 31 * x * y + 17 * y * y) / 8 % 32) as u8;
-            }
-        });
-        let image = Frame { planes: vec![plane] };
+        let mut draw = 1u32;
+        let mut plane = |w, h| {
+            Plane::from_rows(w, h, |y, row| {
+                for (x, v) in row.iter_mut().enumerate() {
+                    draw = draw.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // Chaque carré a son contraste.
+                    let grain = 1 + (x / 32 * 37 + y / 32 * 91) as u32 % 200;
+                    let edge = if (x + 2 * y) % 23 < 11 { 50 } else { 0 };
+                    *v = (edge + (draw >> 16) % grain) as u8;
+                }
+            })
+        };
+        let image = Frame { planes: vec![plane(720, 576), plane(357, 288), plane(357, 288)] };
         for parity in 0..2 {
-            if self.bob(&image, parity, &[0])? != image.map_planes(|_, p| nnedi3.bob_plane(p, parity)) {
+            if self.bob(&image, parity, &[0, 1, 2])? != image.map_planes(|_, p| nnedi3.bob_plane(p, parity)) {
                 return Err(format!("the {} does not get the same pixels as the processor", self.name));
             }
         }
@@ -168,11 +177,11 @@ impl Engine {
         let wanted: Vec<&Plane> = planes.iter().filter_map(|&i| image.planes.get(i)).collect();
         let mut slot = lock(&self.chip).slot(&wanted)?;
         slot.fill(&wanted, parity);
-        let end = lock(&self.chip).launch(&mut slot)?;
+        let orders = lock(&self.chip).launch(&mut slot)?;
         // Les attentes d'OpenCL ne dorment pas : le pilote d'Intel y tourne en rond, et prendrait aux autres
         // calculs un fil entier du processeur.
         let mut naps = 0;
-        while !lock(&self.chip).is_over(&end)? {
+        while !lock(&self.chip).is_over(&orders)? {
             if naps == PATIENCE {
                 return Err(format!("the {} does not answer", self.name));
             }
@@ -277,19 +286,28 @@ impl Chip {
         })
     }
 
-    fn is_over(&self, end: &Event) -> Result<bool, String> {
-        end.is_over()
+    /// L'image est-elle finie ? Un seul ordre qui échoue la gâte, et le pilote est libre de poursuivre comme si de
+    /// rien n'était : on les regarde tous, le dernier d'abord.
+    fn is_over(&self, orders: &[Event]) -> Result<bool, String> {
+        for order in orders.iter().rev() {
+            if !order.is_over()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
-    /// Met une image en route. Jusqu'à la fin, la puce lit et écrit d'elle-même dans `slot`.
-    fn launch(&mut self, slot: &mut Slot) -> Result<Event, String> {
+    /// Met une image en route, et rend les ordres à suivre. Jusqu'à la fin, la puce lit et écrit d'elle-même dans
+    /// `slot`.
+    fn launch(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
         static ZEROS: [u8; 8] = [0; 8];
         let pitch = slot.pitch as i32;
+        let mut orders = Vec::new();
         // SAFETY : `bob` garde `slot` jusqu'à la fin ; s'il y renonce, le pilote ne rend cette mémoire
         // qu'après son dernier ordre.
         unsafe {
-            slot.input.write(&slot.given)?;
-            slot.counts.write(&ZEROS)?;
+            orders.push(slot.input.write(&slot.given)?);
+            orders.push(slot.counts.write(&ZEROS)?);
         }
         for place in &slot.places {
             let args = [
@@ -305,7 +323,7 @@ impl Chip {
             ];
             // Un fil juge quatre pixels.
             let size = [place.w.div_ceil(4).next_multiple_of(GROUP), place.missing];
-            self.screen.enqueue(&args, &[0, place.top], &size, &[GROUP, 1])?;
+            orders.push(self.screen.enqueue(&args, &[0, place.top], &size, &[GROUP, 1])?);
         }
         let args = [
             Arg::Buffer(&slot.input),
@@ -318,11 +336,11 @@ impl Chip {
             Arg::Int(pitch),
         ];
         // On ne sait pas encore combien de pixels sont à deviner : un fil pour chacun, ceux de trop rentrent.
-        self.predict.enqueue(&args, &[0], &[slot.pixels.next_multiple_of(GROUP)], &[GROUP])?;
+        orders.push(self.predict.enqueue(&args, &[0], &[slot.pixels.next_multiple_of(GROUP)], &[GROUP])?);
         // SAFETY : on ne lit `guessed` qu'à la fin.
-        let end = unsafe { slot.output.read(&mut slot.guessed)? };
+        orders.push(unsafe { slot.output.read(&mut slot.guessed)? });
         self.device.flush()?;
-        Ok(end)
+        Ok(orders)
     }
 }
 
@@ -366,7 +384,12 @@ mod tests {
         let settings = [(1, 1, 1, 2), (1, 2, 1, 2), (5, 1, 1, 2), (5, 0, 1, 3), (4, 0, 1, 2), (0, 3, 2, 4)];
         for (nsize, nns, qual, pscrn) in settings {
             let params = Params { nsize, nns, qual, pscrn };
-            let Ok(device) = Device::open(None) else { return };
+            let device = match Device::open(None) {
+                Ok(device) => device,
+                // Là où l'on sait qu'il y en a une, ne rien essayer serait un échec.
+                Err(e) if std::env::var_os("QTGMC_GPU_WAIT").is_some() => panic!("{e}"),
+                Err(_) => return,
+            };
             eprintln!("{params:?} : {}", device.name());
             let gpu = Engine::new(&params, device).unwrap();
             let nnedi3 = Nnedi3::new(&params).unwrap();
