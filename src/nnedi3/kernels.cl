@@ -15,28 +15,25 @@
 
 #pragma OPENCL FP_CONTRACT OFF
 
-// L'inverse de x, comme `rcpps` l'estime (`rcp_intel`). Partie d'une approximation quelconque, la méthode de
-// Newton en donne tous les chiffres. Un seul des 2 048 cas s'arrondirait du mauvais côté : partir d'un peu
-// moins que un l'en empêche.
-float inverse_estimate(float x) {
-    float middle = as_float((as_uint(x) & 0xFFFFF000u) | 0x800u), r = native_recip(middle);
-    r = fma(r, fma(-middle, r, 0x1.fffffep-1f), r);
-    return as_float((as_uint(r) + 0x400u) & 0xFFFFF800u);
+// Les inverses, comme le processeur les estime (`rcpps`, `rsqrtps`). Intel et AMD n'y répondent pas de même :
+// le processeur nous donne donc la table de ses réponses (`simd::estimate_tables`).
+float inverse_estimate(float x, global const uint *estimates) {
+    uint bits = as_uint(x) - 0x3f800000u;
+    return as_float(estimates[bits >> 11 & 0xfff] - (bits & 0xff800000u));
 }
 
-// Celui de sa racine, comme `rsqrtps` (`rsqrt_intel`).
-float inverse_root_estimate(float x) {
-    float middle = as_float((as_uint(x) & 0xFFFFE000u) | 0x1000u);
-    return as_float((as_uint(sqrt(1.0f / middle)) + 0x400u) & 0xFFFFF800u);
+float inverse_root_estimate(float x, global const uint *estimates) {
+    uint bits = as_uint(x) - 0x3f800000u;
+    return as_float(estimates[4096 + (bits >> 11 & 0x1fff)] - (uint)((int)bits >> 24 << 23));
 }
 
-float elliott(float x) {
-    float d = fabs(x) + 1.0f, r = inverse_estimate(d);
+float elliott(float x, global const uint *estimates) {
+    float d = fabs(x) + 1.0f, r = inverse_estimate(d, estimates);
     return x * fma(r, fma(-d, r, 1.0f), r);
 }
 
-float inverse_root(float x) {
-    float r = inverse_root_estimate(x);
+float inverse_root(float x, global const uint *estimates) {
+    float r = inverse_root_estimate(x, estimates);
     return (0.5f * r) * fma(-(x * r), r, 3.0f);
 }
 
@@ -57,7 +54,7 @@ float sum8(float8 v) {
 // les compte. Dans `lines`, la ligne absente y a pour voisines les lignes y à y + 5, et son pixel x est à la
 // colonne MARGIN + x.
 kernel void screen(global const uchar *lines, int w, global const float *first, global const float *last,
-                   global uchar *out, int pitch, global uint *hard, volatile global uint *counts) {
+                   global const uint *estimates, global uchar *out, int pitch, global uint *hard, volatile global uint *counts) {
     int left = get_global_id(0) * 4, y = get_global_id(1);
     if (left >= w) return;
     global const uchar *at = lines + (y + 1) * pitch + MARGIN + left;
@@ -69,7 +66,7 @@ kernel void screen(global const uchar *lines, int w, global const float *first, 
         for (int n = 0; n < 4; n++) sums[n] = fma(vload8(4 * (4 * side + row) + n, first), v, sums[n]);
     }
     float f[4];
-    for (int n = 0; n < 4; n++) f[n] = elliott(sum8(sums[n]) + last[20 + n]);
+    for (int n = 0; n < 4; n++) f[n] = elliott(sum8(sums[n]) + last[20 + n], estimates);
     // Un verdict par pixel.
     float4 v = (vload4(0, last) * f[0] + vload4(1, last) * f[1]) + (vload4(2, last) * f[2] + vload4(3, last) * f[3]) + vload4(4, last);
 
@@ -101,7 +98,8 @@ float variance_of(uint n) {
 // Le prédicteur : un fil par pixel de la liste. On en lance autant qu'il y a de pixels dans l'image, faute de
 // savoir d'avance combien elle en compte ; ceux qui sont de trop rentrent aussitôt.
 kernel void predict(global const uchar *lines, global const uint *hard, global const uint *counts,
-                    global const float *weights, global const float *biases, global uchar *out, int pitch) {
+                    global const float *weights, global const float *biases, global const uint *estimates,
+                    global uchar *out, int pitch) {
     uint rank = get_global_id(0);
     if (rank >= counts[0]) return;
     int x = hard[rank] & 0xffff, y = hard[rank] >> 16;
@@ -116,7 +114,7 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
     }
     uint n = W * H * s2 - s * s;
     float mean = convert_float(s) / (float)(W * H), variance = variance_of(n);
-    float inverse = inverse_root(variance), contrast = inverse * variance;
+    float inverse = inverse_root(variance, estimates), contrast = inverse * variance;
     if (n == 0) inverse = contrast = 0.0f;
 
     float value = 0.0f;
@@ -137,7 +135,7 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
             vstore16(proposals, 0, p);
             for (int k = 0; k < 16; k++) {
                 c[k] = exponential(c[k]);
-                p[k] = elliott(p[k]);
+                p[k] = elliott(p[k], estimates);
             }
             credits = vload16(0, c);
             proposals = vload16(0, p);

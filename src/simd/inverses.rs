@@ -52,6 +52,7 @@ pub(crate) fn rcp_newton(a: f32) -> f32 {
 /// désignent, et en rend l'inverse, arrondi à douze bits de mantisse. Intel ne publie pas cette règle :
 /// elle a été cherchée sur toutes les mantisses d'un Core i3-8130U, et n'en manque aucune. La division se
 /// fait en `f64` : en `f32`, son propre arrondi mettrait une réponse sur 2 048 du mauvais côté.
+#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 pub(super) fn rcp_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0xFFF) | 0x800);
@@ -59,6 +60,7 @@ pub(super) fn rcp_intel(x: f32) -> f32 {
 }
 
 /// Ce qu'il répond à `rsqrtps`, sur dix bits au lieu de onze. x doit être positif.
+#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 fn rsqrt_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0x1FFF) | 0x1000);
@@ -66,27 +68,49 @@ fn rsqrt_intel(x: f32) -> f32 {
 }
 
 /// x arrondi à douze bits de mantisse, au plus proche.
+#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 fn round_to_12_bits(x: f64) -> f32 {
     let unit = 1u64 << (52 - 12);
     f64::from_bits((x.to_bits() + unit / 2) & !(unit - 1)) as f32
 }
 
-/// Ce processeur estime-t-il les inverses comme un Intel ? La puce graphique, elle, suit la règle d'Intel
-/// (`nnedi3::gpu`). La règle va par paliers : on compare les deux bouts de chacun.
-pub(crate) fn estimates_like_intel() -> bool {
-    let one = 1f32.to_bits();
-    let same = |x: u32, y: u32| {
-        let (x, y) = (f32::from_bits(one + x), f32::from_bits(one + y));
-        rcp_estimate(x) == rcp_intel(x) && rsqrt_estimate(y) == rsqrt_intel(y)
+/// Tout ce que ce processeur peut répondre, pour qui doit l'imiter (`nnedi3::gpu`).
+///
+/// Chez Intel comme chez AMD, la réponse ne dépend que des douze premiers bits de la mantisse, puis suit
+/// l'exposant. Il suffit donc de l'interroger une fois par tranche : 4 096 fois entre 1 et 2 pour l'inverse,
+/// puis 8 192 fois entre 1 et 4 pour celui de la racine, qui ne se retrouve que d'une puissance de quatre à
+/// l'autre. D'un processeur qui ferait autrement, on ne rend rien.
+pub(crate) fn estimate_tables() -> Option<Vec<u32>> {
+    const SLICE: u32 = 1 << 11;
+    let table = |slices: u32, estimate: fn(f32) -> f32| {
+        let answer = move |i: u32| estimate(f32::from_bits(1f32.to_bits() + i)).to_bits();
+        (0..slices).map(move |s| Some(answer(s * SLICE)).filter(|&a| a == answer((s + 1) * SLICE - 1)))
     };
-    (0..2048u32).all(|i| same(i << 12, i << 13) && same((i << 12) + 0xFFF, (i << 13) + 0x1FFF))
+    table(1 << 12, rcp_estimate).chain(table(1 << 13, rsqrt_estimate)).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_util::Fnv;
+
+    /// Les tables disent tout : on y retrouve la réponse du processeur, quel que soit le nombre. La lecture est
+    /// celle de `nnedi3/kernels.cl`.
+    #[test]
+    fn tables_hold_every_estimate() {
+        let tables = estimate_tables().unwrap();
+        let mut draws = crate::test_util::Lcg(2027);
+        for _ in 0..1_000_000 {
+            let x = f32::from_bits((draws.below(200) as u32 + 20) << 23 | draws.below(1 << 23) as u32);
+            let bits = x.to_bits().wrapping_sub(1f32.to_bits());
+            let inverse = tables[(bits >> 11 & 0xFFF) as usize].wrapping_sub(bits & 0xFF80_0000);
+            let halved = (bits as i32 >> 24 << 23) as u32;
+            let inverse_root = tables[4096 + (bits >> 11 & 0x1FFF) as usize].wrapping_sub(halved);
+            assert_eq!(inverse, rcp_estimate(x).to_bits(), "1/{x}");
+            assert_eq!(inverse_root, rsqrt_estimate(x).to_bits(), "1/√{x}");
+        }
+    }
 
     /// Les formules rendent, bit pour bit, les réponses d'un processeur Intel, sur toutes les mantisses.
     /// Un autre processeur x86 a ses propres tables, et il n'y a alors rien à comparer.

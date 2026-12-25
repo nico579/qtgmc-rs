@@ -146,6 +146,7 @@ struct Chip {
     biases: Buffer,
     group: usize,
     pinned: bool,
+    estimates: Buffer,
     /// Les places libres. Il s'en crée autant qu'il y a d'images en cours.
     free: Vec<Slot>,
 }
@@ -157,9 +158,7 @@ impl Engine {
         let (Screener::New(screener), 8 | 16) = (&nnedi3.screener, predictor.w) else {
             return Err("no GPU version for these NNEDI3 settings".into());
         };
-        if !simd::estimates_like_intel() {
-            return Err("the GPU cannot follow the approximate inverses of this processor".into());
-        }
+        let estimates = simd::estimate_tables().ok_or("the approximate inverses of this processor are unknown")?;
         let device = Arc::new(device);
         let options = format!(
             "-cl-fp32-correctly-rounded-divide-sqrt -DW={} -DH={} -DNETWORKS={} -DBLOCKS={} -DMARGIN={MARGIN}",
@@ -180,6 +179,7 @@ impl Engine {
             biases: device.constants(&biases)?,
             group: setting("QTGMC_GPU_GROUP", 64),
             pinned: setting("QTGMC_GPU_PINNED", 0) == 1,
+            estimates: device.constants(&estimates)?,
             free: Vec::new(),
             device,
         };
@@ -362,6 +362,7 @@ impl Chip {
                 Arg::Int(place.w as i32),
                 Arg::Buffer(&self.first),
                 Arg::Buffer(&self.last),
+                Arg::Buffer(&self.estimates),
                 Arg::Buffer(&slot.output),
                 Arg::Int(pitch),
                 Arg::Buffer(&slot.hard),
@@ -377,6 +378,7 @@ impl Chip {
             Arg::Buffer(&slot.counts),
             Arg::Buffer(&self.weights),
             Arg::Buffer(&self.biases),
+            Arg::Buffer(&self.estimates),
             Arg::Buffer(&slot.output),
             Arg::Int(pitch),
         ];

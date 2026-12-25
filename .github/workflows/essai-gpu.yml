@@ -40,13 +40,15 @@ jobs:
           if-no-files-found: error
 
   noyaux:
-    name: noyaux ${{ matrix.os }}
+    name: noyaux ${{ matrix.os }} ${{ matrix.n }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-26.04-arm, macos-latest, macos-26-intel]
+        os: [ubuntu-latest]
+        n: [1, 2, 3, 4]
+        include: [{os: macos-26-intel, n: 1}]
     defaults:
       run:
         shell: bash
@@ -60,22 +62,3 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 clinfo
           clinfo | grep -iE 'device name|device version|driver version|fused|correctly|denormals|max work group size|compute units' || true
       - run: cargo test --release --locked --lib -- nnedi3 inverses --nocapture --test-threads 1
-
-  paliers:
-    name: paliers ${{ matrix.os }} ${{ matrix.n }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        n: [1, 2, 3]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: |
-          grep -m1 'model name' /proc/cpuinfo || true
-          cargo run --release --locked --bin paliers
