@@ -250,9 +250,9 @@ mouvement : ses blocs y ont 8 pixels sur 16, une taille que MVTools v24, celui d
 comparer, sur un PC, qu'un pixel après l'autre. Le MVTools d'AviSynth n'a pas cette faiblesse.
 
 Le port et havsfunc rendent les mêmes octets, et l'outil s'en assure avant chaque mesure. AviSynth+,
-non : ses greffons n'arrondissent pas comme ceux de VapourSynth, et ses images s'écartent des nôtres
-d'environ un niveau sur 255 ([`ecarts.md`](ecarts.md) dit d'où cela vient). Mais c'est bien le même
-travail, à deux réglages près. Son préréglage Ultra Fast part de Yadif : on lui a demandé
+non : ses greffons n'arrondissent pas comme ceux de VapourSynth, et ses images s'écartent des nôtres,
+en moyenne, d'un peu moins d'un niveau sur 255 ([`ecarts.md`](ecarts.md#loriginal-exécuté) dit d'où
+cela vient). Mais c'est bien le même travail, à deux réglages près. Son préréglage Ultra Fast part de Yadif : on lui a demandé
 `EdiMode=NNEDI3`, comme aux deux autres. Et il nous laisse le soin de partager le calcul entre les
 cœurs : on a essayé une vingtaine de réglages, et gardé celui qui lui allait le mieux sur cette
 machine, `Prefetch(6)` à la fin du script et `EdiThreads=1` dans QTGMC. C'était l'atelier de décembre

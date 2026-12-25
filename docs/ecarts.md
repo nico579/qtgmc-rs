@@ -288,6 +288,9 @@ sur 255, en moyenne quadratique ; quand l'écart double, on perd 6 dB.
 | `Preset=Faster` | 49,4 | 50,2 |
 | `Preset=Slower` | 45,5 | 45,9 |
 
+Dit plus simplement, un point de l'original et le même point du port s'écartent en moyenne de 0,05
+niveau en Draft, de 0,4 en Faster et de 0,8 en Slower, où un point sur deux est exactement le même.
+
 Les trois premières lignes disent que la lecture était bonne : là où une pièce pèse, la remettre
 ramène havsfunc à l'original, et il ne reste que de l'arrondi. La troisième a pourtant résisté.
 Avec les pièces que l'on connaissait, elle s'arrêtait à 53,6, sans raison visible. C'est en montrant
