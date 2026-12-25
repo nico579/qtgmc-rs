@@ -21,18 +21,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # GitHub manque de Mac à puce Apple : celui à puce Intel compile pour eux.
+          - { os: macos-26-intel, target: aarch64-apple-darwin }
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo build --release --locked --bin qtgmc --bin essai
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }} --bin qtgmc --bin essai
       - run: |
           mkdir essai
-          case "$RUNNER_OS" in Windows) cp target/release/{qtgmc,essai}.exe essai ;; *) cp target/release/{qtgmc,essai} essai ;; esac
-          ls -l essai
+          cd target/${{ matrix.target }}/release
+          case "$RUNNER_OS" in
+            Windows) cp {qtgmc,essai}.exe ../../../essai ;;
+            *) cp qtgmc essai ../../../essai; file qtgmc essai; codesign -dv --verbose=2 essai; codesign --verify --strict essai qtgmc && echo "signatures bonnes" ;;
+          esac
+          ls -l ../../../essai
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: essai-${{ matrix.os }}

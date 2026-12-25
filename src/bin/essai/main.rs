@@ -1,7 +1,8 @@
 //! Essai de `opencl=True` sur une autre machine : compare les octets de chaque puce graphique à ceux du
 //! processeur, mesure ce qu'elle fait gagner, et écrit le tout dans compte-rendu.txt, à côté du programme.
 //!
-//! À côté doivent se trouver qtgmc (qtgmc.exe sous Windows) et match.y4m.
+//! À côté doivent se trouver match.y4m, et deux programmes : qtgmc-0.3.0, celui de la release, que l'on juge ;
+//! et qtgmc, bavard et réglable, qui aide à comprendre (l'un et l'autre en .exe sous Windows).
 
 mod variantes;
 
@@ -15,6 +16,11 @@ use std::time::{Duration, Instant};
 /// L'empreinte de match.y4m désentrelacé avec les réglages de base, relevée sur le PC de développement.
 const EXPECTED: u64 = 0x838eb0d97f90db01;
 
+/// Le programme que tout le monde télécharge.
+const PUBLISHED: &str = "qtgmc-0.3.0";
+/// Celui de la branche d'essai.
+const TALKATIVE: &str = "qtgmc";
+
 struct Bench {
     folder: PathBuf,
     /// Le film à désentrelacer.
@@ -27,6 +33,7 @@ struct Bench {
 #[derive(Clone)]
 struct Case {
     name: String,
+    program: &'static str,
     env: Vec<(&'static str, String)>,
     args: Vec<String>,
 }
@@ -46,14 +53,14 @@ impl Bench {
 
     /// Lance qtgmc sur les `frames` premières images. L'empreinte des octets n'est prise que si `print`.
     fn run(&self, case: &Case, frames: usize, more: &[&str], print: bool) -> Result<Run, String> {
-        let mut command = Command::new(self.folder.join(format!("qtgmc{}", std::env::consts::EXE_SUFFIX)));
+        let mut command = Command::new(self.folder.join(format!("{}{}", case.program, std::env::consts::EXE_SUFFIX)));
         for (name, _) in std::env::vars().filter(|(n, _)| n.starts_with("QTGMC") || n.starts_with("RAYON")) {
             command.env_remove(name);
         }
         command.arg(&self.film).args(["-", "--frames", &frames.to_string()]);
         command.args(more).args(&case.args).envs(case.env.iter().map(|(key, value)| (key, value)));
         command.stdout(if print { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|e| format!("qtgmc ne se lance pas : {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("{} ne se lance pas : {e}", case.program))?;
         // Chacune de ses deux sorties est lue par un fil, pour que celui-ci puisse surveiller l'heure.
         let images = child.stdout.take().map(|images| thread::spawn(move || fingerprint(images)));
         let mut errors = child.stderr.take().unwrap();
@@ -71,8 +78,25 @@ impl Bench {
         let seconds = notes.split(" frames in ").nth(1).and_then(|t| t.split(' ').next()?.parse().ok());
         match seconds {
             Some(seconds) if status.success() => Ok(Run { seconds, print: hash, notes }),
-            _ => Err(format!("qtgmc s'est arrêté : {notes}")),
+            _ => Err(format!("{} s'est arrêté : {notes}", case.program)),
         }
+    }
+
+    /// Désentrelace le match avec une carte, et dit si les octets sont ceux du processeur. Faux si la carte n'a
+    /// pas servi, ou s'est trompée.
+    fn judge(&mut self, case: &Case, want: &Run) -> bool {
+        let run = match self.run(case, 300, &[], true) {
+            Ok(run) => run,
+            Err(e) => {
+                self.say(&format!("{} : {e}", case.name));
+                return false;
+            }
+        };
+        let (refused, same) = (run.notes.contains("the processor"), run.print == want.print);
+        let verdict = if same { "mêmes octets" } else { "OCTETS DIFFÉRENTS" };
+        self.say(&format!("{} : {verdict}{}", case.name, if refused { ", mais le processeur a tout fait" } else { "" }));
+        self.say(&format!("    {}", run.notes.replace('\n', "\n    ")));
+        same && !refused
     }
 
     /// Millisecondes par image en vitesse de croisière : un passage long moins un court, chaque cas à son tour.
@@ -198,14 +222,14 @@ fn machine() -> String {
     format!("{} {}, {cpu}, {threads} fils ; {power}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn case(name: &str, env: &[(&'static str, &str)], args: &[&str]) -> Case {
-    Case { name: name.into(), env: env.iter().map(|(key, value)| (*key, value.to_string())).collect(), args: args.iter().map(|a| a.to_string()).collect() }
+fn case(program: &'static str, name: &str, env: &[(&'static str, &str)], args: &[&str]) -> Case {
+    Case { name: name.into(), program, env: env.iter().map(|(key, value)| (*key, value.to_string())).collect(), args: args.iter().map(|a| a.to_string()).collect() }
 }
 
 fn essay(folder: &Path) -> Result<(), String> {
     let report = File::create(folder.join("compte-rendu.txt")).map_err(|e| format!("compte-rendu.txt : {e}"))?;
     let mut bench = Bench { folder: folder.into(), film: folder.join("match.y4m"), report, patience: 900.0 };
-    bench.say(&format!("Essai de qtgmc {} avec la carte graphique", env!("CARGO_PKG_VERSION")));
+    bench.say(&format!("Essai de {PUBLISHED} avec la carte graphique"));
     bench.say(&machine());
     let devices = ask_self(&["--cartes"], 60.0);
     let devices: Vec<&str> = devices.lines().collect();
@@ -214,7 +238,7 @@ fn essay(folder: &Path) -> Result<(), String> {
     }
 
     bench.say("\n1. Les octets");
-    let alone = case("processeur seul", &[], &[]);
+    let alone = case(PUBLISHED, "processeur seul", &[], &[]);
     let first = bench.run(&alone, 300, &[], true)?;
     let verdict = if first.print == EXPECTED { "ceux attendus" } else { "PAS CEUX ATTENDUS" };
     bench.say(&format!("processeur seul : {:016x}, {verdict}, en {:.1} s", first.print, first.seconds));
@@ -222,27 +246,21 @@ fn essay(folder: &Path) -> Result<(), String> {
     if let Some(short) = std::env::var("ESSAI_PATIENCE").ok().and_then(|v| v.parse().ok()) {
         bench.patience = short;
     }
-    let mut cards = Vec::new();
-    let mut failed = Vec::new();
+    let wait = ("QTGMC_GPU_WAIT", "1");
+    let chosen = case(PUBLISHED, "carte choisie par le programme", &[wait], &["opencl=True"]);
+    bench.judge(&chosen, &first);
+    let (mut cards, mut failed) = (Vec::new(), Vec::new());
     for i in 0..devices.len() {
-        let card = case(&format!("carte {i}"), &[("QTGMC_GPU_WAIT", "1"), ("QTGMC_GPU_TRACE", "1")], &["opencl=True", &format!("device={i}")]);
-        let run = match bench.run(&card, 300, &[], true) {
-            Ok(run) => run,
-            Err(e) => {
-                bench.say(&format!("carte {i} : {e}"));
-                failed.push(i);
-                continue;
-            }
-        };
-        let refused = run.notes.contains("the processor");
-        let same = run.print == first.print;
-        let verdict = if same { "mêmes octets" } else { "OCTETS DIFFÉRENTS" };
-        bench.say(&format!("carte {i} : {verdict}{}", if refused { ", mais le processeur a tout fait" } else { "" }));
-        bench.say(&format!("    {}", run.notes.replace('\n', "\n    ")));
-        if refused || !same {
-            failed.push(i);
+        let device = format!("device={i}");
+        let card = case(PUBLISHED, &format!("carte {i}"), &[wait], &["opencl=True", &device]);
+        let talkative = [wait, ("QTGMC_GPU_TRACE", "1")];
+        let talkative = case(TALKATIVE, &format!("carte {i}, programme bavard"), &talkative, &["opencl=True", &device]);
+        // Le programme bavard passe un examen plus facile : s'il réussit seul, le compte rendu dira sur quoi.
+        let (good, understood) = (bench.judge(&card, &first), bench.judge(&talkative, &first));
+        if good && understood {
+            cards.push((card, talkative));
         } else {
-            cards.push(card);
+            failed.push(i);
         }
     }
     for i in failed {
@@ -255,7 +273,7 @@ fn essay(folder: &Path) -> Result<(), String> {
     for preset in ["Placebo", "Very Slow", "Medium", "Fast", "Faster"] {
         let preset = format!("Preset={preset}");
         let want = bench.run(&alone, 20, &[&preset], true)?.print;
-        for card in &cards {
+        for (card, _) in &cards {
             let verdict = match bench.run(card, 20, &[&preset], true) {
                 Ok(run) if run.print != want => "OCTETS DIFFÉRENTS".into(),
                 Ok(run) if run.notes.contains("the processor") => format!("mêmes octets, mais le processeur a tout fait : {}", run.notes),
@@ -276,8 +294,9 @@ fn essay(folder: &Path) -> Result<(), String> {
     }
 
     let mut cases = vec![alone.clone()];
-    for card in &cards {
+    for (card, talkative) in &cards {
         cases.push(card.clone());
+        cases.push(talkative.clone());
         let more = (std::thread::available_parallelism().map_or(4, usize::from) + 2).to_string();
         let variants = [
             ("mémoire ordinaire", "QTGMC_GPU_PINNED", "0"),
@@ -287,7 +306,7 @@ fn essay(folder: &Path) -> Result<(), String> {
             ("deux fils de plus", "RAYON_NUM_THREADS", &more),
         ];
         for (name, key, value) in variants {
-            let mut variant = card.clone();
+            let mut variant = talkative.clone();
             variant.name = format!("{}, {name}", card.name);
             variant.env.push((key, value.to_string()));
             cases.push(variant);
@@ -300,12 +319,12 @@ fn essay(folder: &Path) -> Result<(), String> {
 
     bench.say("\n4. La borne : la chaîne quand NNEDI3 est donné, déjà calculé");
     let given = std::env::temp_dir().join("essai-qtgmc-edi.y4m");
-    let made = Command::new(folder.join(format!("qtgmc{}", std::env::consts::EXE_SUFFIX)))
+    let made = Command::new(folder.join(format!("{PUBLISHED}{}", std::env::consts::EXE_SUFFIX)))
         .arg(&bench.film).arg(&given).args(["--stage", "edi", "-y"]).stderr(Stdio::null()).status();
     if made.is_ok_and(|s| s.success()) {
-        let bound = case("NNEDI3 donné", &[], &[&format!("EdiExt={}", given.display())]);
+        let bound = case(PUBLISHED, "NNEDI3 donné", &[], &[&format!("EdiExt={}", given.display())]);
         let mut cases = vec![alone, bound];
-        cases.extend(cards);
+        cases.extend(cards.into_iter().map(|(card, _)| card));
         bench.speeds(&cases, 3, lengths, &[]);
     }
     let _ = std::fs::remove_file(&given);
