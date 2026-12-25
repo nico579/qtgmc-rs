@@ -17,6 +17,8 @@ const EXPECTED: u64 = 0x838eb0d97f90db01;
 
 struct Bench {
     folder: PathBuf,
+    /// Le film à désentrelacer.
+    film: PathBuf,
     report: File,
     /// Les secondes accordées à un calcul. Un pilote qui se bloque ne doit pas bloquer l'essai.
     patience: f64,
@@ -48,7 +50,7 @@ impl Bench {
         for (name, _) in std::env::vars().filter(|(n, _)| n.starts_with("QTGMC") || n.starts_with("RAYON")) {
             command.env_remove(name);
         }
-        command.arg(self.folder.join("match.y4m")).args(["-", "--frames", &frames.to_string()]);
+        command.arg(&self.film).args(["-", "--frames", &frames.to_string()]);
         command.args(more).args(&case.args).envs(case.env.iter().map(|(key, value)| (key, value)));
         command.stdout(if print { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("qtgmc ne se lance pas : {e}"))?;
@@ -166,6 +168,15 @@ fn ask_self(args: &[&str], patience: f64) -> String {
     }
 }
 
+/// Le même film, `times` fois de suite.
+fn lengthen(film: &Path, to: &Path, times: usize) -> std::io::Result<()> {
+    let bytes = std::fs::read(film)?;
+    let header = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut file = File::create(to)?;
+    file.write_all(&bytes[..header])?;
+    (0..times).try_for_each(|_| file.write_all(&bytes[header..]))
+}
+
 /// Ce que répond une commande du système, ou rien.
 fn ask(program: &str, args: &[&str]) -> String {
     let out = Command::new(program).args(args).stderr(Stdio::null()).output();
@@ -193,7 +204,7 @@ fn case(name: &str, env: &[(&'static str, &str)], args: &[&str]) -> Case {
 
 fn essay(folder: &Path) -> Result<(), String> {
     let report = File::create(folder.join("compte-rendu.txt")).map_err(|e| format!("compte-rendu.txt : {e}"))?;
-    let mut bench = Bench { folder: folder.into(), report, patience: 900.0 };
+    let mut bench = Bench { folder: folder.into(), film: folder.join("match.y4m"), report, patience: 900.0 };
     bench.say(&format!("Essai de qtgmc {} avec la carte graphique", env!("CARGO_PKG_VERSION")));
     bench.say(&machine());
     let devices = ask_self(&["--cartes"], 60.0);
@@ -255,6 +266,15 @@ fn essay(folder: &Path) -> Result<(), String> {
         }
     }
 
+    // Sur une machine rapide, le match passe trop vite pour qu'on le chronomètre bien : on le met bout à bout.
+    let mut lengths = (300, 60);
+    let long_film = std::env::temp_dir().join("essai-qtgmc-match.y4m");
+    let quick = first.seconds < 4.0 || std::env::var_os("ESSAI_LONG").is_some();
+    if quick && lengthen(&bench.film, &long_film, 4).is_ok() {
+        bench.film = long_film.clone();
+        lengths = (1200, 120);
+    }
+
     let mut cases = vec![alone.clone()];
     for card in &cards {
         cases.push(card.clone());
@@ -274,21 +294,22 @@ fn essay(folder: &Path) -> Result<(), String> {
         }
     }
     bench.say("\n2. La vitesse de toute la chaîne");
-    bench.speeds(&cases, 3, (300, 60), &[]);
+    bench.speeds(&cases, 3, lengths, &[]);
     bench.say("\n3. Celle du seul réseau (NNEDI3)");
-    bench.speeds(&cases, 3, (300, 60), &["--stage", "edi"]);
+    bench.speeds(&cases, 3, lengths, &["--stage", "edi"]);
 
     bench.say("\n4. La borne : la chaîne quand NNEDI3 est donné, déjà calculé");
     let given = std::env::temp_dir().join("essai-qtgmc-edi.y4m");
     let made = Command::new(folder.join(format!("qtgmc{}", std::env::consts::EXE_SUFFIX)))
-        .arg(folder.join("match.y4m")).arg(&given).args(["--stage", "edi"]).stderr(Stdio::null()).status();
+        .arg(&bench.film).arg(&given).args(["--stage", "edi", "-y"]).stderr(Stdio::null()).status();
     if made.is_ok_and(|s| s.success()) {
         let bound = case("NNEDI3 donné", &[], &[&format!("EdiExt={}", given.display())]);
         let mut cases = vec![alone, bound];
         cases.extend(cards);
-        bench.speeds(&cases, 3, (300, 60), &[]);
+        bench.speeds(&cases, 3, lengths, &[]);
     }
     let _ = std::fs::remove_file(&given);
+    let _ = std::fs::remove_file(&long_film);
     bench.say("\nFini.");
     Ok(())
 }

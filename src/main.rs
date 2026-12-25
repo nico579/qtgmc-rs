@@ -51,7 +51,7 @@ fn run(cli: &Cli) -> Outcome<()> {
     let started = Instant::now();
     let count = process(cli)?;
     let secs = started.elapsed().as_secs_f64();
-    eprintln!("{count} frames in {secs:.2} s ({:.2} fps)", count as f64 / secs);
+    eprintln!("{count} frames in {secs:.4} s ({:.2} fps)", count as f64 / secs);
     if let Some(times) = qtgmc::nnedi3::gpu::trace::report() {
         eprintln!("{times}");
     }

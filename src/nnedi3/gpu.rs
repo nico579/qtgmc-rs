@@ -36,6 +36,8 @@ pub mod trace {
     pub const NAMES: [&str; 9] = ["remplir", "lancer", "attendre", "relire", "| carte : envoi", "tri", "reseau", "retour", "regards"];
     pub static TIMES: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
     pub static IMAGES: AtomicU64 = AtomicU64::new(0);
+    pub static HARD: AtomicU64 = AtomicU64::new(0);
+    pub static ALL: AtomicU64 = AtomicU64::new(0);
 
     pub fn add(i: usize, micros: u64) {
         TIMES[i].fetch_add(micros, Relaxed);
@@ -47,7 +49,9 @@ pub mod trace {
             return None;
         }
         let one = |(n, t): (&&str, &AtomicU64)| format!("{n} {:.2}", t.load(Relaxed) as f64 / images as f64 / 1000.0);
-        Some(format!("trace ({images} images, ms par image) : {}", NAMES.iter().zip(&TIMES).map(one).collect::<Vec<_>>().join(", ")))
+        let (hard, all) = (HARD.load(Relaxed), ALL.load(Relaxed));
+        let hard = format!("{} pixels a deviner par image, {:.1} %", hard / images, 100.0 * hard as f64 / all as f64);
+        Some(format!("trace ({images} images, ms par image) : {} ; {hard}", NAMES.iter().zip(&TIMES).map(one).collect::<Vec<_>>().join(", ")))
     }
 }
 
@@ -254,6 +258,15 @@ impl Engine {
             trace::add(6, orders[count - 1].micros());
             trace::add(7, end.micros());
             trace::IMAGES.fetch_add(1, Ordering::Relaxed);
+            let mut hard = [0u8; 8];
+            // SAFETY : on attend la fin de l'ordre aussitôt.
+            let read = unsafe { slot.counts.read(&mut hard)? };
+            lock(&self.chip).device.flush()?;
+            while !read.is_over()? {
+                thread::sleep(nap);
+            }
+            trace::HARD.fetch_add(u32::from_le_bytes([hard[0], hard[1], hard[2], hard[3]]).into(), Ordering::Relaxed);
+            trace::ALL.fetch_add(slot.pixels as u64, Ordering::Relaxed);
         }
         let bobbed = image.map_planes(|i, p| match planes.iter().position(|&k| k == i) {
             Some(rank) => slot.read(rank, p, parity),
