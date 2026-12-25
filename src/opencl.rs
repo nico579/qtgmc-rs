@@ -158,6 +158,11 @@ fn check(code: c_int, what: &str) -> Result<(), String> {
     if code == 0 { Ok(()) } else { Err(format!("OpenCL: error {code} ({what})")) }
 }
 
+/// Les nombres dont on fait des tables, les mêmes ici et sur la puce.
+pub trait Number: Copy {}
+impl Number for f32 {}
+impl Number for u32 {}
+
 /// Une puce graphique, avec sa file d'ordres.
 pub struct Device {
     cl: Functions,
@@ -240,7 +245,7 @@ impl Device {
     }
 
     /// Un tampon qui commence par une copie de `data`, et que la puce ne fait que lire.
-    pub fn constants(self: &Arc<Self>, data: &[f32]) -> Result<Buffer, String> {
+    pub fn constants<T: Number>(self: &Arc<Self>, data: &[T]) -> Result<Buffer, String> {
         const READ_ONLY_COPY: u64 = 4 | 32;
         let mut error = 0;
         // SAFETY : la puce prend sa copie avant que l'appel ne rende la main.

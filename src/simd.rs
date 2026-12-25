@@ -19,7 +19,7 @@ mod inverses;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
 
-pub(crate) use inverses::{estimates_like_intel, rcp_estimate, rcp_newton, rsqrt_estimate};
+pub(crate) use inverses::{estimate_tables, rcp_estimate, rcp_newton, rsqrt_estimate};
 
 /// Déclare une fonction qui se compile deux fois, derrière un aiguillage :
 ///
