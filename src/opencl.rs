@@ -4,7 +4,7 @@
 //! manque, le programme se passe de la puce. Ne sont déclarées ici que les fonctions dont on se sert ;
 //! leurs noms et leurs nombres sont ceux de la norme de Khronos.
 
-use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr::{null, null_mut};
 use std::slice::{from_raw_parts, from_raw_parts_mut};
@@ -24,12 +24,20 @@ macro_rules! functions {
                 // SAFETY : la norme fixe la signature de chaque fonction.
                 Some(Functions { $($name: unsafe {
                     let name = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).ok()?;
-                    std::mem::transmute::<Handle, unsafe extern "system" fn($($arg),*) -> $ret>(library::find(library, name)?)
+                    let function = library::find(library, name)?;
+                    std::mem::transmute::<Handle, unsafe extern "system" fn($($arg),*) -> $ret>(function)
                 },)* })
             }
         }
     };
 }
+
+/// Une taille ou une position, dans une, deux ou trois dimensions.
+type Sizes = *const usize;
+/// Les ordres qu'un autre doit attendre. La file prend les siens l'un après l'autre : il n'y en a jamais.
+type Before = *const Handle;
+/// Où l'on écrit de quoi suivre un ordre.
+type Follow = *mut Handle;
 
 functions! {
     clGetPlatformIDs(c_uint, *mut Handle, *mut c_uint) -> c_int;
@@ -43,11 +51,11 @@ functions! {
     clCreateKernel(Handle, *const c_char, *mut c_int) -> Handle;
     clSetKernelArg(Handle, c_uint, usize, *const c_void) -> c_int;
     clCreateBuffer(Handle, u64, usize, *mut c_void, *mut c_int) -> Handle;
-    clEnqueueWriteBuffer(Handle, Handle, c_uint, usize, usize, *const c_void, c_uint, *const Handle, *mut Handle) -> c_int;
-    clEnqueueReadBuffer(Handle, Handle, c_uint, usize, usize, *mut c_void, c_uint, *const Handle, *mut Handle) -> c_int;
-    clEnqueueNDRangeKernel(Handle, Handle, c_uint, *const usize, *const usize, *const usize, c_uint, *const Handle, *mut Handle) -> c_int;
-    clEnqueueMapBuffer(Handle, Handle, c_uint, u64, usize, usize, c_uint, *const Handle, *mut Handle, *mut c_int) -> *mut c_void;
-    clEnqueueUnmapMemObject(Handle, Handle, *mut c_void, c_uint, *const Handle, *mut Handle) -> c_int;
+    clEnqueueWriteBuffer(Handle, Handle, c_uint, usize, usize, *const c_void, c_uint, Before, Follow) -> c_int;
+    clEnqueueReadBuffer(Handle, Handle, c_uint, usize, usize, *mut c_void, c_uint, Before, Follow) -> c_int;
+    clEnqueueNDRangeKernel(Handle, Handle, c_uint, Sizes, Sizes, Sizes, c_uint, Before, Follow) -> c_int;
+    clEnqueueMapBuffer(Handle, Handle, c_uint, u64, usize, usize, c_uint, Before, Follow, *mut c_int) -> *mut c_void;
+    clEnqueueUnmapMemObject(Handle, Handle, *mut c_void, c_uint, Before, Follow) -> c_int;
     clFlush(Handle) -> c_int;
     clGetEventInfo(Handle, c_uint, usize, *mut c_void, *mut usize) -> c_int;
     clReleaseEvent(Handle) -> c_int;
@@ -62,14 +70,14 @@ functions! {
 mod library {
     use super::*;
     unsafe extern "system" {
-        fn LoadLibraryExW(name: *const u16, file: Handle, flags: c_ulong) -> Handle;
+        fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
         fn GetProcAddress(library: Handle, name: *const c_char) -> Handle;
     }
 
     /// On ne la prend que dans le dossier système : un fichier de ce nom posé à côté du programme n'a pas
     /// à s'exécuter.
     pub fn open() -> Option<Handle> {
-        const SYSTEM32_ONLY: c_ulong = 0x800;
+        const SYSTEM32_ONLY: u32 = 0x800;
         let name: Vec<u16> = "OpenCL.dll\0".encode_utf16().collect();
         // SAFETY : un nom terminé par un zéro.
         let library = unsafe { LoadLibraryExW(name.as_ptr(), null_mut(), SYSTEM32_ONLY) };
@@ -188,8 +196,9 @@ impl Device {
         let own_memory = |&&id: &&Handle| cl.number::<c_uint>(id, info::HOST_UNIFIED_MEMORY) == 0;
         let id = match index {
             Some(i) => *all.get(i).ok_or_else(|| {
-                let names = all.iter().enumerate().map(|(i, &id)| format!("{i} is the {}", cl.text(id, info::NAME)));
-                format!("no device {i} ({})", if all.is_empty() { "no GPU".into() } else { names.collect::<Vec<_>>().join(", ") })
+                let name = |(i, &id): (usize, &Handle)| format!("{i} is the {}", cl.text(id, info::NAME));
+                let names: Vec<String> = all.iter().enumerate().map(name).collect();
+                format!("no device {i} ({})", if names.is_empty() { "no GPU".into() } else { names.join(", ") })
             })?,
             None => *all.iter().find(own_memory).or(all.first()).ok_or("no GPU with an OpenCL driver")?,
         };
@@ -339,11 +348,10 @@ impl Buffer {
     /// # Safety
     /// `data` doit rester en place, sans changer, jusqu'à la fin de l'ordre.
     pub unsafe fn write(&self, data: &[u8]) -> Result<(), String> {
-        let cl = &self.device.cl;
+        let (cl, queue) = (&self.device.cl, self.device.queue);
+        let from = data.as_ptr().cast();
         // SAFETY : garanti par l'appelant.
-        let code = unsafe {
-            (cl.clEnqueueWriteBuffer)(self.device.queue, self.id, 0, 0, data.len(), data.as_ptr().cast(), 0, null(), null_mut())
-        };
+        let code = unsafe { (cl.clEnqueueWriteBuffer)(queue, self.id, 0, 0, data.len(), from, 0, null(), null_mut()) };
         check(code, "write")
     }
 
@@ -352,12 +360,11 @@ impl Buffer {
     /// # Safety
     /// On ne touche pas à `data` avant la fin de cet ordre.
     pub unsafe fn read(&self, data: &mut [u8]) -> Result<Event, String> {
-        let cl = &self.device.cl;
+        let (cl, queue) = (&self.device.cl, self.device.queue);
+        let to = data.as_mut_ptr().cast();
         let mut id = null_mut();
         // SAFETY : garanti par l'appelant.
-        let code = unsafe {
-            (cl.clEnqueueReadBuffer)(self.device.queue, self.id, 0, 0, data.len(), data.as_mut_ptr().cast(), 0, null(), &mut id)
-        };
+        let code = unsafe { (cl.clEnqueueReadBuffer)(queue, self.id, 0, 0, data.len(), to, 0, null(), &mut id) };
         check(code, "read")?;
         Ok(Event { device: self.device.clone(), id })
     }
@@ -397,10 +404,10 @@ impl DerefMut for Pinned {
 
 impl Drop for Pinned {
     fn drop(&mut self) {
-        let device = &self.buffer.device;
+        let (cl, queue) = (&self.buffer.device.cl, self.buffer.device.queue);
         // SAFETY : plus personne ne lit ces octets chez nous, et la puce, qui prend ses ordres un par un, n'y
         // touchera plus quand elle en viendra à celui-ci.
-        unsafe { (device.cl.clEnqueueUnmapMemObject)(device.queue, self.buffer.id, self.data.cast(), 0, null(), null_mut()) };
+        unsafe { (cl.clEnqueueUnmapMemObject)(queue, self.buffer.id, self.data.cast(), 0, null(), null_mut()) };
     }
 }
 
@@ -424,19 +431,18 @@ impl Kernel {
         assert!(start.len() == size.len() && group.len() == size.len());
         let cl = &self.device.cl;
         for (i, arg) in args.iter().enumerate() {
-            // SAFETY : la puce lit l'argument pendant l'appel, avec la taille de son type.
-            let code = unsafe {
-                match arg {
-                    Arg::Buffer(b) => (cl.clSetKernelArg)(self.id, i as c_uint, size_of::<Handle>(), (&raw const b.id).cast()),
-                    Arg::Int(v) => (cl.clSetKernelArg)(self.id, i as c_uint, 4, std::ptr::from_ref(v).cast()),
-                }
+            let (size, value) = match arg {
+                Arg::Buffer(b) => (size_of::<Handle>(), (&raw const b.id).cast()),
+                Arg::Int(v) => (size_of::<i32>(), (&raw const *v).cast()),
             };
-            check(code, "argument")?;
+            // SAFETY : l'argument est lu pendant l'appel, avec la taille de son type.
+            check(unsafe { (cl.clSetKernelArg)(self.id, i as c_uint, size, value) }, "argument")?;
         }
-        // SAFETY : trois tableaux de même longueur.
+        let (queue, dimensions) = (self.device.queue, size.len() as c_uint);
+        let (start, size, group) = (start.as_ptr(), size.as_ptr(), group.as_ptr());
+        // SAFETY : trois tableaux de même longueur, un nombre par dimension.
         let code = unsafe {
-            let (start, size_, group) = (start.as_ptr(), size.as_ptr(), group.as_ptr());
-            (cl.clEnqueueNDRangeKernel)(self.device.queue, self.id, size.len() as c_uint, start, size_, group, 0, null(), null_mut())
+            (cl.clEnqueueNDRangeKernel)(queue, self.id, dimensions, start, size, group, 0, null(), null_mut())
         };
         check(code, "launch")
     }

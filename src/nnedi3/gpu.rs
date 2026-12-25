@@ -28,11 +28,13 @@ const GROUP: usize = 64;
 /// Le temps d'un somme, entre deux regards sur la puce.
 const NAP: Duration = Duration::from_micros(300);
 
-/// Au bout de tant de sommes, dix secondes au moins, on se passe d'une puce qui ne répond plus.
-const PATIENCE: usize = 30_000;
+/// Au bout de tant de sommes, une dizaine de secondes, on se passe d'une puce qui ne répond plus.
+const PATIENCE: usize = 10_000;
 
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
+    params: Params,
+    device: Option<usize>,
     /// Rien, tant qu'elle se prépare.
     engine: OnceLock<Engine>,
     failed: AtomicBool,
@@ -42,21 +44,18 @@ impl Gpu {
     /// La puce de rang `device` (`Device::open`), réglée pour `params` : la même à chaque appel, car un flux
     /// construit sa chaîne deux fois.
     ///
-    /// Elle se prépare à part. Il faut deux secondes pour compiler les noyaux, et le processeur commence
+    /// Elle se prépare à part. Il faut une seconde ou deux pour compiler les noyaux, et le processeur commence
     /// sans attendre, puisque les octets sont les mêmes.
     pub fn shared(params: &Params, device: Option<usize>) -> Arc<Gpu> {
-        static ALL: Mutex<Vec<(Params, Option<usize>, Arc<Gpu>)>> = Mutex::new(Vec::new());
+        static ALL: Mutex<Vec<Arc<Gpu>>> = Mutex::new(Vec::new());
         let mut all = lock(&ALL);
-        if let Some((.., gpu)) = all.iter().find(|(p, d, _)| (p, *d) == (params, device)) {
+        if let Some(gpu) = all.iter().find(|gpu| (&gpu.params, gpu.device) == (params, device)) {
             return gpu.clone();
         }
-        let gpu = Arc::new(Gpu { engine: OnceLock::new(), failed: AtomicBool::new(false) });
-        all.push((*params, device, gpu.clone()));
-        let (params, prepared) = (*params, gpu.clone());
-        let prepare = move || {
-            Engine::new(&params, Device::open(device)?)
-        };
-        let preparation = thread::spawn(move || match prepare() {
+        let gpu = Arc::new(Gpu { params: *params, device, engine: OnceLock::new(), failed: AtomicBool::new(false) });
+        all.push(gpu.clone());
+        let prepared = gpu.clone();
+        let preparation = thread::spawn(move || match prepared.prepare() {
             Ok(engine) => {
                 eprintln!("qtgmc: NNEDI3 runs on the {}", engine.name);
                 let _ = prepared.engine.set(engine);
@@ -68,6 +67,10 @@ impl Gpu {
             let _ = preparation.join();
         }
         gpu
+    }
+
+    fn prepare(&self) -> Result<Engine, String> {
+        Engine::new(&self.params, Device::open(self.device)?)
     }
 
     /// L'image d'une trame, ses plans `planes` doublés, ou rien si la puce ne peut pas s'en charger.
@@ -360,7 +363,8 @@ mod tests {
     #[test]
     fn gpu_and_processor_agree() {
         let mut draws = Lcg(12345);
-        for (nsize, nns, qual, pscrn) in [(1, 1, 1, 2), (1, 2, 1, 2), (5, 1, 1, 2), (5, 0, 1, 3), (4, 0, 1, 2), (0, 3, 2, 4)] {
+        let settings = [(1, 1, 1, 2), (1, 2, 1, 2), (5, 1, 1, 2), (5, 0, 1, 3), (4, 0, 1, 2), (0, 3, 2, 4)];
+        for (nsize, nns, qual, pscrn) in settings {
             let params = Params { nsize, nns, qual, pscrn };
             let Ok(device) = Device::open(None) else { return };
             eprintln!("{params:?} : {}", device.name());
@@ -380,7 +384,8 @@ mod tests {
                 let image = Frame { planes: planes.to_vec() };
                 for parity in 0..2 {
                     let got = gpu.bob(&image, parity, &[0, 1, 2]).unwrap();
-                    assert!(got == image.map_planes(|_, p| nnedi3.bob_plane(p, parity)), "{params:?}, {w}x{h}, parité {parity}");
+                    let want = image.map_planes(|_, p| nnedi3.bob_plane(p, parity));
+                    assert!(got == want, "{params:?}, {w}x{h}, parité {parity}");
                     assert!(got != image);
                 }
             }
