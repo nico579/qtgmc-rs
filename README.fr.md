@@ -77,6 +77,15 @@ manière, assoupli pour la carte.
 
 ## Installer
 
+Sur un Mac à puce Apple et sous Linux, [Homebrew](https://brew.sh) installe qtgmc et ffmpeg en une
+commande :
+
+```
+brew install nico579/tap/qtgmc
+```
+
+Partout ailleurs, prenez l'archive de votre système :
+
 | Système | Archive, dans les [releases](../../releases) | Une fois décompressée |
 |---|---|---|
 | Windows 10 ou 11 | `qtgmc-windows-x86_64.zip` | rien d'autre |
