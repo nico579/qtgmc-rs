@@ -179,6 +179,8 @@ et sous Windows, dans l'invite de commandes :
 
 Nous l'avons fait sur une puce Intel, pour ce film et pour 424 autres essais tirés de nos
 [vérifications](verification.md), chacun avec sa vidéo et ses réglages : pas un octet ne change.
+C'est la seule puce que nous ayons essayée à ce jour ; celles de NVIDIA, d'AMD et d'Apple attendent
+leur tour.
 
 ## Ceux qui en font davantage
 
