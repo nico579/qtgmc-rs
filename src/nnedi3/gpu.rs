@@ -27,6 +27,9 @@ fn setting(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+/// Essai : les images mises en route.
+static LAUNCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Essai : où passe le temps, en microsecondes.
 pub mod trace {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -72,6 +75,9 @@ impl std::ops::DerefMut for Host {
         }
     }
 }
+
+/// Au bout de tant de sommes, une dizaine de secondes, on se passe d'une puce qui ne répond plus.
+const PATIENCE: usize = 10_000;
 
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
@@ -182,7 +188,7 @@ impl Engine {
             weights: device.constants(&weights)?,
             biases: device.constants(&biases)?,
             group: setting("QTGMC_GPU_GROUP", 64),
-            pinned: setting("QTGMC_GPU_PINNED", 0) == 1,
+            pinned: setting("QTGMC_GPU_PINNED", 1) == 1,
             estimates: device.constants(&estimates)?,
             free: Vec::new(),
             device,
@@ -228,16 +234,17 @@ impl Engine {
         let mut orders = lock(&self.chip).launch(&mut slot)?;
         let end = orders.pop().unwrap();
         trace::add(1, lap());
-        let patience = Instant::now();
         // Les attentes d'OpenCL ne dorment pas : le pilote d'Intel y tourne en rond, et prendrait aux autres
         // calculs un fil entier du processeur.
+        let mut naps = 0;
         while !lock(&self.chip).is_over(&end)? {
             trace::add(8, 1000);
-            thread::sleep(nap);
-            if patience.elapsed().as_secs() > 60 {
+            if naps == PATIENCE {
                 let states: Vec<i32> = orders.iter().map(Event::status).collect();
-                return Err(format!("rien au bout d'une minute ; ordres : {states:?}, fin : {}", end.status()));
+                return Err(format!("the {} does not answer ; ordres : {states:?}, fin : {}", self.name, end.status()));
             }
+            naps += 1;
+            thread::sleep(nap);
         }
         trace::add(2, lap());
         if tracing() {
@@ -351,22 +358,27 @@ impl Chip {
         })
     }
 
-    /// Met une image en route. Jusqu'à la fin, la puce lit et écrit chez nous, dans `slot` : `bob` le garde
-    /// jusque-là, et en cas d'erreur on attend ici qu'elle n'y touche plus.
-    fn launch(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
-        self.enqueue(slot).inspect_err(|_| self.device.finish())
-    }
-
     fn is_over(&self, end: &Event) -> Result<bool, String> {
-        end.is_over().inspect_err(|_| self.device.finish())
+        // Essai : une puce qui se trompe, ou qui se tait, à partir d'une certaine image.
+        let images = LAUNCHED.load(Ordering::Relaxed);
+        if images > setting("QTGMC_GPU_FAIL", usize::MAX) {
+            return Err("OpenCL: error -5 (calculation)".into());
+        }
+        if images > setting("QTGMC_GPU_DEAF", usize::MAX) {
+            return Ok(false);
+        }
+        end.is_over()
     }
 
-    fn enqueue(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
+    /// Met une image en route. Jusqu'à la fin, la puce lit et écrit d'elle-même dans `slot`.
+    fn launch(&mut self, slot: &mut Slot) -> Result<Vec<Event>, String> {
         let mut orders = Vec::new();
         let group = self.group;
+        LAUNCHED.fetch_add(1, Ordering::Relaxed);
         static ZEROS: [u8; 8] = [0; 8];
         let pitch = slot.pitch as i32;
-        // SAFETY : `given` ne change plus jusqu'à la fin (voir `launch`).
+        // SAFETY : `bob` garde `slot` jusqu'à la fin ; s'il y renonce, le pilote ne rend cette mémoire
+        // qu'après son dernier ordre.
         unsafe {
             orders.push(slot.input.write(&slot.given)?);
             orders.push(slot.counts.write(&ZEROS)?);

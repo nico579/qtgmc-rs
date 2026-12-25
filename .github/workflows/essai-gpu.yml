@@ -39,14 +39,17 @@ jobs:
           path: essai
           if-no-files-found: error
 
-  variantes:
-    name: variantes ${{ matrix.os }}
+  noyaux:
+    name: noyaux ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel, ubuntu-latest]
+        include:
+          - { os: ubuntu-latest, group: 64 }
+          # Le compilateur d'Apple pour processeur s'égare dès que les pixels sont groupés.
+          - { os: macos-26-intel, group: 1 }
     defaults:
       run:
         shell: bash
@@ -58,6 +61,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1
-      - run: cargo run --release --locked --bin variantes
+      - run: cargo test --release --locked --lib -- nnedi3 inverses --nocapture --test-threads 1
         env:
-          QTGMC_GPU_ALL: 1
+          QTGMC_GPU_TRACE: 1
+          QTGMC_GPU_GROUP: ${{ matrix.group }}

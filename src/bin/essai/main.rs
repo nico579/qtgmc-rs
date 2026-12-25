@@ -256,7 +256,7 @@ fn essay(folder: &Path) -> Result<(), String> {
     for card in &cards {
         cases.push(card.clone());
         let variants = [
-            ("mémoire épinglée", "QTGMC_GPU_PINNED", "1"),
+            ("mémoire ordinaire", "QTGMC_GPU_PINNED", "0"),
             ("groupes de 32", "QTGMC_GPU_GROUP", "32"),
             ("groupes de 128", "QTGMC_GPU_GROUP", "128"),
             ("sommes de 100 µs", "QTGMC_GPU_NAP", "100"),
