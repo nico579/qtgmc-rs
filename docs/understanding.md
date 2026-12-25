@@ -737,15 +737,20 @@ spending the night on it, and how we make sure that we are not mistaken.
 
 ### In the middle of a pipe
 
-The program can neither read a digitised tape nor record a film. Others do it very well. It
-receives pictures on one side, it gives some back on the other, and these programs are
-connected end to end, like plumbing.
+The program can neither read a digitised tape nor record a film. ffmpeg, begun by Fabrice
+Bellard in 2000, does it very well. When we ask for `qtgmc tape.avi tape-50p.mp4`, our program
+therefore starts two of them: one reads the video and sends the pictures, the other receives
+them deinterlaced and records them. The three work at the same time, connected end to end, like
+plumbing.
 
 ![ffmpeg reads, qtgmc deinterlaces, ffmpeg records](img/en/tube.svg)
 
 These **pipes** were imagined by Doug McIlroy and written by Ken Thompson for Unix, in 1973.
 Nothing flows in them but naked pictures: a few words of heading to tell the width, the height
-and the rate, then the pixels, one after the other. This is the **y4m** format.
+and the rate, then the pixels, one after the other. This is the **y4m** format. The sound, which
+has no business with us, takes another road: the second ffmpeg goes and fetches it itself in the
+original video. And nothing prevents us from laying the pipes with our own hands, to put another
+program in the place of one of the two.
 
 As nothing is written on the way, there is no enormous file to store; but there is no going
 back. So the program keeps in memory a window of pictures around the one it is computing, and
@@ -882,7 +887,7 @@ only out of curiosity, are in the other files. The comments of the program are i
 | What the settings are worth when they are not given | the tables of `src/qtgmc/settings.rs` | `Preset` |
 | Each setting, in one sentence | `src/qtgmc/params.rs` | all |
 | Computing only what is asked for | `src/clip.rs`, then `node.rs` and `render.rs` in its folder | |
-| The pipe and its window | `src/stream.rs`, `src/y4m.rs` | |
+| The pipes and their window | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
 | Thirty-two pixels at a stroke | `src/simd.rs`, the files `avx2.rs`, `x86.rs` and `neon.rs` | |
 
 The detail of each operation, with the measurements and the failed attempts, is written in
@@ -921,7 +926,8 @@ And further back: Fritz Schröter and Randall Ballard for interlacing, Georges V
 and chroma, Abraham de Moivre, Gauss and Laplace for the bell, Georges Matheron and Jean Serra
 for morphology, Edwin Catmull and Raphael Rom for the curve, Joseph Fourier, Gauss again, James
 Cooley and John Tukey for the waves, Norbert Wiener for the way to take the noise out of them,
-David Elliott for one of the functions of NNEDI3, Doug McIlroy and Ken Thompson for the pipes.
+David Elliott for one of the functions of NNEDI3, Doug McIlroy and Ken Thompson for the pipes,
+Fabrice Bellard and those who followed him for ffmpeg.
 
 The licences of all these programs are recalled in the [credits](../CREDITS.md). The authors
 are those named by the programs themselves; the other names and the dates can be checked here:
@@ -944,6 +950,7 @@ are those named by the programs themselves; the other names and the dates can be
   function, a report of the University of Maryland, 1993;
 - pipes, in
   [the history of Unix](https://cseweb.ucsd.edu/~ricko/CSE80/Evolution_Unix_hist.html);
+- [ffmpeg](https://en.wikipedia.org/wiki/FFmpeg#Project_history), in Wikipedia;
 - what Didée said about his method, in
   [the doom9 thread where it was born](https://forum.doom9.org/archive/index.php/t-133826.html),
   in 2008: why a separate picture to search in, why soften it, the black hole, the goal of the

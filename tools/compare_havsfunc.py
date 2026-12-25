@@ -158,7 +158,7 @@ def compare(args):
     t1 = time.perf_counter()
     # Le port écrit ses messages en UTF-8, que Windows ne lit pas par défaut.
     options = ["--scene-cuts"] * scene_cuts
-    run = subprocess.run([exe, *options, inp, opath, "TFF=True", *siting, *args], capture_output=True, text=True,
+    run = subprocess.run([exe, *options, inp, opath, "-y", "TFF=True", *siting, *args], capture_output=True, text=True,
                          encoding="utf-8", errors="replace")
     t2 = time.perf_counter()
     if run.returncode != 0:

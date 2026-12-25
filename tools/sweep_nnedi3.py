@@ -29,7 +29,7 @@ rpath, opath = os.path.join(tmp, "sweep_ref.y4m"), os.path.join(tmp, "sweep_out.
 def compare(label, ref, args):
     with open(rpath, "wb") as f:
         ref.output(f, y4m=True)
-    run = subprocess.run([exe, inp, opath, "TFF=True", "--stage", "edi", *args], capture_output=True, text=True)
+    run = subprocess.run([exe, inp, opath, "-y", "TFF=True", "--stage", "edi", *args], capture_output=True, text=True)
     if run.returncode != 0:
         print(f"{label}: the port FAILED: {run.stderr.strip()}", flush=True)
         return False

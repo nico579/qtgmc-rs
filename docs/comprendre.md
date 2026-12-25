@@ -744,15 +744,20 @@ sans y passer la nuit, et comment on s'assure de ne pas s'être trompé.
 
 ### Au milieu d'un tuyau
 
-Le programme ne sait ni lire une cassette numérisée, ni enregistrer un film. D'autres le font
-très bien. Il reçoit des images d'un côté, il en rend de l'autre, et l'on branche ces
-programmes bout à bout, comme des tuyaux.
+Le programme ne sait ni lire une cassette numérisée, ni enregistrer un film. ffmpeg, que
+Fabrice Bellard a commencé en 2000, le fait très bien. Quand on demande
+`qtgmc cassette.avi cassette-50p.mp4`, notre programme en lance donc deux : l'un lit la vidéo et
+envoie les images, l'autre les reçoit désentrelacées et les enregistre. Les trois travaillent en
+même temps, branchés bout à bout, comme des tuyaux.
 
 ![ffmpeg lit, qtgmc désentrelace, ffmpeg enregistre](img/tube.svg)
 
 Ces **tubes** ont été imaginés par Doug McIlroy et écrits par Ken Thompson pour Unix, en 1973.
 Il n'y circule que des images toutes nues : quelques mots d'en-tête pour dire la largeur, la
-hauteur et la cadence, puis les pixels, à la file. C'est le format **y4m**.
+hauteur et la cadence, puis les pixels, à la file. C'est le format **y4m**. Le son, qui n'a rien
+à faire chez nous, prend un autre chemin : le second ffmpeg va le chercher lui-même dans la vidéo
+d'origine. Et rien n'empêche de poser les tuyaux de ses mains, pour mettre un autre programme à la
+place de l'un des deux.
 
 Comme rien n'est écrit en chemin, il n'y a pas de fichier énorme à ranger ; mais on ne peut
 pas revenir en arrière. Le programme garde donc en mémoire une fenêtre d'images autour de
@@ -894,7 +899,7 @@ n'ouvrira que par curiosité, sont dans les autres fichiers.
 | Ce que valent les réglages qu'on ne donne pas | les tableaux de `src/qtgmc/settings.rs` | `Preset` |
 | Chaque réglage, en une phrase | `src/qtgmc/params.rs` | tous |
 | Ne calculer que ce qu'on demande | `src/clip.rs`, puis `node.rs` et `render.rs` dans son dossier | |
-| Le tube et sa fenêtre | `src/stream.rs`, `src/y4m.rs` | |
+| Les tubes et leur fenêtre | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
 | Trente-deux pixels d'un coup | `src/simd.rs`, les fichiers `avx2.rs`, `x86.rs` et `neon.rs` | |
 
 Le détail de chaque opération, avec les mesures et les essais manqués, est dans
@@ -933,7 +938,7 @@ Valensi pour la luma et la chroma, Abraham de Moivre, Gauss et Laplace pour la c
 Matheron et Jean Serra pour la morphologie, Edwin Catmull et Raphael Rom pour la courbe, Joseph
 Fourier, Gauss encore, James Cooley et John Tukey pour les ondes, Norbert Wiener pour la manière
 d'en ôter le bruit, David Elliott pour l'une des fonctions de NNEDI3, Doug McIlroy et Ken Thompson
-pour les tubes.
+pour les tubes, Fabrice Bellard et ceux qui l'ont suivi pour ffmpeg.
 
 Les licences de chacun de ces programmes sont rappelées dans les [crédits](../CREDITS.md). Les
 auteurs sont ceux que nomment les programmes eux-mêmes ; les autres noms et les dates se
@@ -957,6 +962,7 @@ vérifient ici :
   un rapport de l'université du Maryland, 1993 ;
 - les tubes, dans
   [l'histoire d'Unix](https://cseweb.ucsd.edu/~ricko/CSE80/Evolution_Unix_hist.html) ;
+- [ffmpeg](https://en.wikipedia.org/wiki/FFmpeg#Project_history), dans Wikipédia ;
 - ce que Didée a dit de sa méthode, dans
   [le fil de doom9 où elle est née](https://forum.doom9.org/archive/index.php/t-133826.html), en
   2008 : pourquoi une image à part pour chercher, pourquoi l'adoucir, le trou noir, le but du

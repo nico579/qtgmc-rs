@@ -50,3 +50,21 @@ jobs:
 
       - name: Essais
         run: cargo test --release --locked
+
+      # La commande de tous les jours a besoin de ffmpeg, que ces machines n'ont pas ; chaque système
+      # l'installe à sa façon. Sauf le Mac à puce Intel : Homebrew n'a plus de ffmpeg tout prêt pour lui,
+      # et le compilerait.
+      - name: Installer ffmpeg
+        if: matrix.os != 'macos-26-intel'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg ;;
+            macOS) brew install ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+          ffmpeg -version | head -1
+
+      - name: Essais avec ffmpeg
+        if: matrix.os != 'macos-26-intel'
+        run: cargo test --release --locked --test ffmpeg -- --ignored

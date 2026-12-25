@@ -13,6 +13,9 @@ name: Release
 #   qtgmc-linux-arm64.tar.gz
 #   qtgmc-macos-arm64.zip
 #   qtgmc-macos-x86_64.zip
+#
+# winget et Homebrew ont besoin de ces empreintes : une fois la release publiée, tools/packages.py écrit la
+# fiche de l'un et la formule de l'autre.
 
 on:
   push:

@@ -11,8 +11,8 @@ soin.
 Didée en a trouvé la méthode, -Vit- en a fait QTGMC pour AviSynth, et HolyWu l'a transposé
 pour VapourSynth dans havsfunc. Il fallait jusqu'ici installer l'un de ces deux ateliers, une
 demi-douzaine de greffons et un script. Voici le même outil en un seul programme, récrit en
-Rust, pour Windows, Linux et macOS : un fichier, rien à installer, et les images de havsfunc
-r33 à l'octet près.
+Rust, pour Windows, Linux et macOS : un fichier à poser à côté de ffmpeg, et les images de
+havsfunc r33 à l'octet près.
 
 ![Le peigne : une ligne sur deux montre l'objet à un autre instant](docs/img/peigne.svg)
 
@@ -30,14 +30,18 @@ ouvrir la vidéo. Chaque pièce a sa version, il faut qu'elles s'entendent, et i
 écrire son propre script.
 
 **Ici, tout est dans un seul fichier, et il n'y a rien à installer.** Il pèse une vingtaine de
-mégaoctets et ne demande à côté de lui que ffmpeg. On le pose dans un dossier, sans être
-administrateur de la machine ; on l'efface quand on n'en veut plus. Une ligne de commande
-suffit, pour une vidéo comme pour cent. Il commence aussitôt, quand la plupart des greffons qui
-ouvrent les vidéos lisent d'abord le fichier entier pour en dresser l'index, et il partage
-lui-même le travail entre les cœurs du processeur.
+mégaoctets et ne demande à côté de lui que ffmpeg, qu'il appelle lui-même pour ouvrir la vidéo et
+enregistrer le résultat, son compris. On le pose dans un dossier, sans être administrateur de la
+machine ; on l'efface quand on n'en veut plus. Une courte commande suffit, pour une vidéo comme
+pour cent. Il commence aussitôt, quand la plupart des greffons qui ouvrent les vidéos lisent
+d'abord le fichier entier pour en dresser l'index, et il partage lui-même le travail entre les
+cœurs du processeur.
 
-**Ce sont pourtant les mêmes images,** au pixel près, et les mêmes 89 réglages sous les mêmes
-noms : ce qu'on a écrit sur QTGMC depuis 2010 sert toujours.
+**Ce sont pourtant les mêmes images :** celles de havsfunc au pixel près, et celles du script
+d'origine, sous AviSynth, à un niveau sur 255 près en moyenne,
+[sans que les unes soient plus fidèles que les autres](docs/ecarts.md#loriginal-exécuté). Ce sont
+aussi les mêmes 89 réglages, sous les mêmes noms : ce qu'on a écrit sur QTGMC depuis 2010 sert
+toujours.
 
 **Et elles le resteront.** Un atelier vit, et ses pièces changent. havsfunc
 [a retiré QTGMC](https://github.com/HomeOfVapourSynthEvolution/havsfunc/releases/tag/r34) en
@@ -46,12 +50,12 @@ autre image. Depuis [sa version R80](https://github.com/vapoursynth/vapoursynth/
 de septembre 2026, VapourSynth ne charge plus les greffons faits pour son ancienne interface. Ce
 fichier-ci ne dépend ni de l'un ni de l'autre, et donnera dans dix ans ce qu'il donne aujourd'hui.
 
-**Il va plus vite que havsfunc.** Sur un petit portable de 2018 (Intel i3-8130U, deux cœurs), il
-rend 43 images par seconde d'une vidéo de 704 pixels sur 576 quand havsfunc en rend 25, avec les
-réglages ordinaires, et 144 contre 85 avec `Preset=Faster`. Le processeur y travaille environ
-moitié moins. Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, l'écart se
-creuse : 38 contre 13. La [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun
-peut la refaire. Nous ne l'avons pas faite contre AviSynth, et n'en dirons donc rien.
+**Il va plus vite que l'un et l'autre.** Sur un petit portable de 2018 (Intel i3-8130U, deux
+cœurs), avec les réglages ordinaires, il rend 52 images par seconde d'une vidéo de 704 pixels sur
+576, quand QTGMC en rend 30 sous AviSynth+ et 29 sous VapourSynth, avec havsfunc. Avec
+`Preset=Faster`, c'est 166 contre 94 pour les deux. Le processeur y travaille environ moitié moins.
+Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 43, contre 25 et 15. La
+[mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la refaire.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
@@ -81,35 +85,34 @@ manière, assoupli pour la carte.
 | macOS, puce Apple | `qtgmc-macos-arm64.zip` | `xattr -d com.apple.quarantine qtgmc` |
 | macOS, puce Intel | `qtgmc-macos-x86_64.zip` | `xattr -d com.apple.quarantine qtgmc` |
 
-Rangez `qtgmc` dans un dossier du `PATH`, et ouvrez un terminal dans celui de vos vidéos. Il vous
-faut aussi [ffmpeg](https://ffmpeg.org/download.html) : c'est lui qui lit et enregistre les
-fichiers, qtgmc ne connaît que les images brutes qu'il lui passe.
+Rangez `qtgmc` dans un dossier du `PATH`, et ouvrez un terminal dans celui de vos vidéos.
 
-**Sous Windows, ce terminal doit être l'invite de commandes (`cmd`).** PowerShell 5, celui que
-Windows ouvre d'ordinaire, abîme les images qui passent d'un programme à l'autre ; PowerShell
-7.4 et les suivants les respectent. Sous macOS, le système refuse les programmes téléchargés
-qu'il ne connaît pas, et la commande du tableau lève ce refus. Sous Linux, une distribution de
-2019 ou plus récente convient.
+Il vous faut aussi [ffmpeg](https://ffmpeg.org/download.html). qtgmc ne le contient pas, mais
+l'appelle de lui-même, pour ouvrir vos vidéos et pour enregistrer le résultat. Une commande
+l'installe : `winget install ffmpeg` sous Windows, `brew install ffmpeg` sous macOS,
+`sudo apt install ffmpeg` sous Debian et Ubuntu. Ou bien posez-le simplement dans le même dossier
+que qtgmc. Toute version depuis la 4.4, de 2021, convient.
+
+Sous macOS, le système refuse les programmes téléchargés qu'il ne connaît pas, et la commande du
+tableau lève ce refus. Sous Linux, une distribution de 2019 ou plus récente convient.
 
 ## Exemples
 
 ### Une vidéo, du début à la fin
 
 ```
-ffmpeg -i video.mpg -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i video.mpg -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac video-50p.mp4
+qtgmc video.mpg video-50p.mp4
 ```
 
-Le premier ffmpeg lit la vidéo, qtgmc la désentrelace, le second l'enregistre en H.264 et
-reprend le son dans l'original. Les deux tirets de `qtgmc - -` veulent dire : lis ce qu'on
-t'envoie, envoie ce que tu rends. La sortie a deux fois plus d'images, 50 par seconde au lieu
-de 25, ou 59,94 au lieu de 29,97 : chacun des deux instants a la sienne, et le mouvement
-redevient fluide.
+ffmpeg ouvre la vidéo, qtgmc la désentrelace, et ffmpeg enregistre le résultat avec le son de
+l'original, en H.264 et en AAC, que lisent tous les appareils. La sortie a deux fois plus d'images,
+50 par seconde au lieu de 25, ou 59,94 au lieu de 29,97 : chacun des deux instants a la sienne, et
+le mouvement redevient fluide.
 
-Si qtgmc s'arrête et réclame `TFF`, c'est que la vidéo ne dit pas laquelle de ses deux trames
-est venue la première. Écrivez alors `qtgmc - - TFF=True` ; si ce qui bouge tremble d'avant en
-arrière, c'était `TFF=False`. Et si vous ne savez même pas que la vidéo est entrelacée, ffmpeg
-compte, dans ses dernières lignes, les images de chaque sorte, `TFF`, `BFF` (c'est `TFF=False`)
-ou `Progressive` :
+Si qtgmc s'arrête et réclame `TFF`, c'est que la vidéo ne dit pas laquelle de ses deux trames est
+venue la première. Ajoutez `TFF=True` ; si ce qui bouge tremble alors d'avant en arrière, c'était
+`TFF=False`. Et si vous ne savez même pas que la vidéo est entrelacée, ffmpeg compte, dans ses
+dernières lignes, les images de chaque sorte, `TFF`, `BFF` (c'est `TFF=False`) ou `Progressive` :
 
 ```
 ffmpeg -i video.mpg -vf idet -an -f null -
@@ -117,38 +120,38 @@ ffmpeg -i video.mpg -vf idet -an -f null -
 
 Tous les réglages s'ajoutent de la même façon, à la suite. Ce sont ceux de QTGMC, sous leurs
 noms : ce qu'un script appelle `QTGMC(Preset="Slow", EZDenoise=2.0)` s'écrit ici
-`qtgmc - - Preset=Slow EZDenoise=2.0`.
+`Preset=Slow EZDenoise=2.0`.
 
 ### Selon la vidéo
 
 **Une cassette VHS numérisée**, qu'on veut archiver sans rien perdre :
 
 ```
-ffmpeg -i vhs.avi -vf crop=688:560:16:8,setsar=12/11 -f yuv4mpegpipe - | qtgmc - - TFF=True ThSCD1=300 ChromaMotion=False | ffmpeg -i - -i vhs.avi -map 0:v -map 1:a -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy vhs-50p.mkv
+qtgmc vhs.avi vhs-50p.mkv TFF=True ThSCD1=300 ChromaMotion=False --vf "crop=688:560:16:8,setsar=12/11" -- -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy
 ```
 
-`crop` ôte les bords instables de la bande : la largeur, la hauteur, puis ce qu'on retire à
-gauche et en haut, toujours par multiples de 4. `setsar` donne la forme des pixels, que
-beaucoup de captures ne disent pas : 12/11 en Europe, 10/11 en Amérique. `ThSCD1=300
-ChromaMotion=False` tient compte du grain de la bande, qui sans cela fait croire à un
-changement de scène, et l'image se met à alterner entre le net et le mou. FFV1, enfin,
-enregistre sans perte ; on en tirera plus tard des copies à regarder. Si la capture est en
-MJPEG, ajoutez `-color_range pc` juste avant `vhs-50p.mkv`, sans quoi ffmpeg resserre
-l'échelle des clartés.
+`ThSCD1=300 ChromaMotion=False` tient compte du grain de la bande, qui sans cela fait croire à un
+changement de scène, et l'image se met à alterner entre le net et le mou. `--vf` fait préparer
+l'image par ffmpeg avant que qtgmc ne la voie : `crop` ôte les bords instables de la bande (la
+largeur, la hauteur, puis ce qu'on retire à gauche et en haut, toujours par multiples de 4), et
+`setsar` donne la forme des pixels, que beaucoup de captures ne disent pas : 12/11 en Europe, 10/11
+en Amérique.
 
-**Un caméscope DV** :
+Ce qui suit `--` dit à ffmpeg comment enregistrer le résultat, à la place de ce qu'il fait sans
+cela, et qui est `-c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac`. Ici, FFV1 enregistre l'image sans
+perte, et `-c:a copy` prend le son tel quel ; on en tirera plus tard des copies à regarder.
+
+**Un caméscope DV ou un DVD** ne demandent rien de plus que la première commande. Seulement, le film
+d'un DVD est coupé en fichiers d'un gigaoctet, que ffmpeg met bout à bout si on les nomme ainsi :
 
 ```
-ffmpeg -i dv.avi -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i dv.avi -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac dv-50p.mp4
+qtgmc "concat:VTS_01_1.VOB|VTS_01_2.VOB" dvd-50p.mp4
 ```
-
-Le DV américain et japonais, en 480 lignes, range ses couleurs autrement, et qtgmc le refuse
-tel quel : ajoutez `-pix_fmt yuv422p` avant le premier `-f`.
 
 **Un caméscope HD** en 1080i, AVCHD ou HDV :
 
 ```
-ffmpeg -i 00001.MTS -f yuv4mpegpipe - | qtgmc - - Preset=Faster | ffmpeg -i - -i 00001.MTS -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy 00001-50p.mkv
+qtgmc 00001.MTS 00001-50p.mp4 Preset=Faster
 ```
 
 Il y a cinq fois plus de pixels, donc cinq fois plus de calcul ; et, -Vit- le disait lui-même,
@@ -158,7 +161,7 @@ la HD gagne peu aux préréglages les plus lents.
 réduite sans soin :
 
 ```
-ffmpeg -i film.mkv -f yuv4mpegpipe - | qtgmc - - InputType=1 | ffmpeg -i - -i film.mkv -map 0:v -map 1:a -c:v libx264 -crf 18 -c:a copy film-qtgmc.mkv
+qtgmc film.mkv film-qtgmc.mkv InputType=1
 ```
 
 Le nombre d'images ne change pas. S'il reste des dents, essayez `InputType=2 TFF=True`, puis
@@ -191,37 +194,59 @@ reste la référence.
 
 ### Essayer avant de lancer
 
-Dix secondes prises à la première minute, montrées aussitôt à l'écran :
-
 ```
-ffmpeg -ss 60 -t 10 -i video.mpg -f yuv4mpegpipe - | qtgmc - - Preset=Draft | ffplay -
+qtgmc video.mpg test.mp4 Preset=Draft --ss 60 --t 10
 ```
 
-`Preset=Draft` est grossier, mais dix fois plus rapide : il suffit pour vérifier l'ordre des
-trames et le recadrage. Pour comparer deux réglages, enregistrez l'extrait avec chacun, puis
-regardez-les côte à côte :
+On prend ainsi dix secondes (`--t`), une minute après le début (`--ss`). `Preset=Draft` est grossier,
+mais dix fois plus rapide : il suffit pour vérifier l'ordre des trames et le recadrage. Sur un DVD,
+ffmpeg peut se plaindre du premier fragment de son, qu'il trouve coupé en deux : c'est sans conséquence.
+Pour comparer deux réglages, enregistrez l'extrait avec chacun, puis regardez-les côte à côte :
 
 ```
 ffmpeg -i a.mp4 -i b.mp4 -filter_complex hstack a-b.mp4
 ```
 
+Si le fichier à écrire existe déjà, qtgmc s'arrête plutôt que de l'effacer ; `-y` lui dit de passer
+outre.
+
 ### Tout un dossier
 
-Sous Windows, dans l'invite de commandes :
+Sous Windows, dans PowerShell :
 
 ```
-for %f in (*.mpg) do ffmpeg -i "%f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "%f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "%~nf-50p.mp4"
+foreach ($f in dir *.mpg) { qtgmc $f.Name "$($f.BaseName)-50p.mp4" }
 ```
 
 Sous Linux et macOS :
 
 ```
-for f in *.mpg; do ffmpeg -i "$f" -f yuv4mpegpipe - | qtgmc - - | ffmpeg -i - -i "$f" -map 0:v -map 1:a -c:v libx264 -crf 18 -pix_fmt yuv420p -c:a aac "${f%.*}-50p.mp4"; done
+for f in *.mpg; do qtgmc "$f" "${f%.*}-50p.mp4"; done
 ```
+
+### À la chaîne avec d'autres programmes
+
+Un tiret à la place d'un nom de fichier désigne des images brutes, au format y4m, reçues d'un autre
+programme ou envoyées à un autre. Ceci montre l'extrait aussitôt à l'écran, sans rien écrire :
+
+```
+qtgmc video.mpg - Preset=Draft --ss 60 --t 10 | ffplay -
+```
+
+Et ceci fait de qtgmc la dernière étape d'un script VapourSynth :
+
+```
+vspipe -c y4m film.vpy - | qtgmc - film-50p.mkv TFF=True
+```
+
+Les images reçues de cette façon arrivent sans le son, et VapourSynth ne dit pas quelle trame est
+venue la première : d'où le `TFF`. Et sous Windows, tapez ces deux commandes dans l'invite de commandes
+(`cmd`) : PowerShell 5, celui que Windows ouvre d'ordinaire, abîme les images qui passent d'un programme
+à l'autre. PowerShell 7.4 et les suivants les respectent.
 
 ## Ce qu'il ne fait pas
 
-- **Plus de 8 bits par composante.** Il s'arrête, et donne la conversion à demander à ffmpeg.
+- **Plus de 8 bits par composante.** Il s'arrête, et donne l'option qui fait convertir la vidéo par ffmpeg.
 - **Calculer sur la carte graphique** : `opencl=True` et `Denoiser=knlmeanscl` sont refusés.
   `NoiseDeint=generate` l'est aussi : il tire un bruit au hasard, et l'original lui-même n'en
   rend pas deux fois le même.

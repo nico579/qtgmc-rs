@@ -72,8 +72,9 @@ Le port s'arrête alors avec un message qui nomme ce qui manque.
 - **`Denoiser='knlmeanscl'`** et **`opencl=True`**, qui calculent sur la carte
   graphique, et que -Vit- n'avait pas.
 - **Le 4:1:1**, celui du DV NTSC. MVTools le refuse aussi : havsfunc ne le traite pas
-  davantage. On le convertit d'abord en 4:2:2 (`ffmpeg ... -pix_fmt yuv422p`), ce qui ne
-  touche que les colonnes et ne mêle donc pas les trames.
+  davantage. Quand le programme ouvre la vidéo lui-même, il la fait convertir en 4:2:2 par
+  ffmpeg, ce qui ne touche que les colonnes et ne mêle donc pas les trames. Dans un tube,
+  c'est à celui qui le pose d'y penser (`ffmpeg ... -pix_fmt yuv422p`).
 
 ## Ce que le port fait autrement, exprès
 
@@ -115,8 +116,9 @@ fallu lire : d'un côté le script de -Vit-, dans sa version 3.33 du 9 mai 2012,
 transcription se réclame, et qu'on trouve encore
 [à son adresse d'origine](http://www.spirton.com/uploads/QTGMC/QTGMC-3.33.avsi) ; de l'autre
 havsfunc r33, ligne à ligne. Les tableaux de préréglages sont les mêmes, à deux cases près, et
-presque toute la chaîne se répond mot pour mot. Restent sept différences. Le port les suit
-toutes, puisque son modèle est r33 ; une option défait la première.
+presque toute la chaîne se répond mot pour mot. Restent sept différences. Une huitième se cache
+dans un greffon, et il a fallu [exécuter l'original](#loriginal-exécuté) pour la voir. Le port les
+suit toutes, puisque son modèle est r33 ; une option défait la première.
 
 Lire ne dit pas ce qu'une différence pèse. On a donc remis dans havsfunc les pièces de
 l'original, une à une (`tools/havsfunc_original.py`), et regardé ce qui bougeait : sur huit
@@ -129,7 +131,8 @@ trois secondes chacun, où l'on peut seulement dire de combien l'image change.
 | l'image de recherche sans étirement | +0,01 dB | +0,05 dB | 0,7 % | 13 % |
 | la marge de 8 pixels | 0 | 0 | 0,01 % | 0 |
 | la moyenne de neuf points | -0,01 dB | 0 | 0,6 % | 2 % |
-| toutes ensemble | -0,15 dB | -0,14 dB | 0,9 % | 13 % |
+| le neuvième voisin du flou | 0 | +0,02 dB | 0,6 % | 3 % |
+| toutes ensemble | -0,15 dB | -0,14 dB | 1,1 % | 13 % |
 
 (Slower. Vérité : ce que la fidélité de la luma gagne ou perd, en moyenne. Cassette : la
 part des points qui changent de plus de quatre niveaux ; la commande conseillée est
@@ -249,6 +252,13 @@ changée dans la scène qui tremble.
 `Precise` ; havsfunc fait la convolution exacte. La différence est d'arrondi, sauf au bord de
 l'image, que RemoveGrain recopie.
 
+**Le neuvième voisin.** Pour flouter l'image de recherche, l'original pèse chaque point avec ses
+voisins, jusqu'à quatre pixels de chaque côté, selon une cloche de Gauss très étalée : le
+quatrième compte encore pour un neuvième du centre. havsfunc confie ce flou à fmtconv, qui ne
+prend jamais que huit points, et perd donc, d'un seul côté, le dernier. L'image de recherche en
+est décalée d'un dixième de pixel ; mais toutes le sont pareillement, et le mouvement, qui se lit
+de l'une à l'autre, n'en sait rien.
+
 ### Les interpolateurs d'avant NNEDI3
 
 Le script d'AviSynth sait partir de Yadif, de TDeint, d'EEDI2 ou des premiers NNEDI ;
@@ -259,12 +269,52 @@ la place des anciens, et donne Bob sans avertir à qui écrit un autre nom. Le p
 Le script lui-même ne se servait des anciens que pour aller vite ; partout ailleurs il prenait
 NNEDI3.
 
-### Ce que cette lecture ne dit pas
+### L'original, exécuté
 
-On a comparé deux scripts. Les greffons qu'ils appellent, MVTools, RemoveGrain, MaskTools,
-NNEDI3, ont été récrits eux aussi pour VapourSynth, et leurs versions de 2012 n'ont pas tourné
-ici. Pour aller au bout, il faudrait exécuter le script de -Vit- sous AviSynth et comparer les
-octets. Ce n'est pas fait.
+On avait comparé deux scripts. Les greffons qu'ils appellent, MVTools, RemoveGrain, MaskTools,
+NNEDI3, ont été récrits eux aussi pour VapourSynth, et de cela la lecture ne dit rien. Il fallait
+exécuter le script de -Vit-. Quatorze ans après, il tourne tel quel sous AviSynth+ 3.7.6, avec les
+greffons d'aujourd'hui ; ceux de 2012, on ne les a pas essayés. On a mis ses images en face de
+celles du port, puis de celles de havsfunc à qui l'on avait rendu les pièces de l'original, sur
+quarante images du match de football qui sert à [mesurer la vitesse](verification.md#la-vitesse).
+Voici de combien leurs luma se ressemblent, en décibels. À 48 dB, deux images diffèrent d'un niveau
+sur 255, en moyenne quadratique ; quand l'écart double, on perd 6 dB.
+
+| Réglages | l'original et le port | l'original et havsfunc, pièces remises |
+|---|---|---|
+| `Preset=Draft` | 58,9 | 66,2 |
+| `Preset=Draft TR0=2 Rep0=4` | 42,3 | 61,2 |
+| `Preset=Draft SrchClipPP=3` | 49,2 | 56,6 |
+| `Preset=Faster` | 49,4 | 50,2 |
+| `Preset=Slower` | 45,5 | 45,9 |
+
+Dit plus simplement, un point de l'original et le même point du port s'écartent en moyenne de 0,05
+niveau en Draft, de 0,4 en Faster et de 0,8 en Slower, où un point sur deux est exactement le même.
+
+Les trois premières lignes disent que la lecture était bonne : là où une pièce pèse, la remettre
+ramène havsfunc à l'original, et il ne reste que de l'arrondi. La troisième a pourtant résisté.
+Avec les pièces que l'on connaissait, elle s'arrêtait à 53,6, sans raison visible. C'est en montrant
+aux deux ateliers une simple ligne blanche sur fond noir qu'on a vu le flou de l'un s'étaler sur neuf
+points, et celui de l'autre sur huit.
+
+Dans les deux dernières, remettre les pièces ne change presque rien, et il manque encore un niveau.
+C'est que les arrondis se suivent et s'amplifient. AviSynth revient à 8 bits entre les deux passes
+d'un redimensionnement, VapourSynth garde ses décimales jusqu'au bout ; les deux NNEDI3 ne
+s'accordent qu'à 56,7 dB. L'image de recherche diffère donc ici ou là d'un niveau. Or elle est
+floue, beaucoup de blocs s'y valent, et ce niveau suffit pour que la recherche préfère l'un à
+l'autre ; la moyenne se fait ensuite avec d'autres points, tout aussi bons. On l'a vérifié dans
+havsfunc seul : qu'on change d'un niveau, au hasard, un point sur cinq de son image de recherche,
+et sa sortie s'écarte d'elle-même à 48,0 dB en Slower, à 53,4 en Faster.
+
+On a passé ainsi une soixantaine de réglages en revue, tous les préréglages et les principales
+options, le débruitage excepté, sans en trouver un que ces raisons n'expliquent. L'un d'eux a même
+départagé le port et havsfunc : en `InputType=3`, sur une vidéo marquée entrelacée, l'original est
+du côté du port, à 42,7 dB, et à 24,8 de havsfunc.
+
+Lequel des deux est le plus fidèle ? Pour une fois, on le sait. Le match est filmé à soixante images
+pleines par seconde, c'est nous qui l'avons entrelacé, et la vérité est donc connue. Dans les huit
+préréglages essayés, l'original et le port s'en approchent autant l'un que l'autre, à trois
+centièmes de décibel près. Ils ne rendent pas les mêmes octets, et aucun des deux n'a tort.
 
 ## Ce qui est venu après
 

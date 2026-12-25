@@ -45,6 +45,11 @@ This has a consequence for contributors: nothing under version 3 of the GPL can 
 case of DFTTest from its revision r7 on, and of AddGrain. The port therefore follows the code of DFTTest r6;
 the computation is the same, but for one approximate inverse that r7 refines.
 
+## The program it calls
+
+[ffmpeg](https://ffmpeg.org), begun by Fabrice Bellard in 2000, opens the videos and saves the results. It is
+not part of this program, and is not distributed with it: `qtgmc` starts the one it finds on the machine.
+
 ## Libraries linked into the program
 
 [clap](https://github.com/clap-rs/clap), [rayon](https://github.com/rayon-rs/rayon), with crossbeam and
