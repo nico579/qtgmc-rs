@@ -88,7 +88,7 @@ Il vous faut aussi [ffmpeg](https://ffmpeg.org/download.html). qtgmc ne le conti
 l'appelle de lui-même, pour ouvrir vos vidéos et pour enregistrer le résultat. Une commande
 l'installe : `winget install ffmpeg` sous Windows, `brew install ffmpeg` sous macOS,
 `sudo apt install ffmpeg` sous Debian et Ubuntu. Ou bien posez-le simplement dans le même dossier
-que qtgmc.
+que qtgmc. Toute version depuis la 4.4, de 2021, convient.
 
 Sous macOS, le système refuse les programmes téléchargés qu'il ne connaît pas, et la commande du
 tableau lève ce refus. Sous Linux, une distribution de 2019 ou plus récente convient.

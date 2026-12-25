@@ -82,7 +82,8 @@ Put `qtgmc` in a folder of your `PATH`, and open a terminal where your videos ar
 You also need [ffmpeg](https://ffmpeg.org/download.html). qtgmc does not contain it, but calls it
 by itself, to open your videos and to save the result. One command installs it:
 `winget install ffmpeg` on Windows, `brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on
-Debian and Ubuntu. Or simply put it in the same folder as qtgmc.
+Debian and Ubuntu. Or simply put it in the same folder as qtgmc. Any version from 4.4, of 2021,
+will do.
 
 On macOS, the system refuses downloaded programs it does not know, and the command in the table
 lifts that refusal. On Linux, a distribution from 2019 or later will do.
