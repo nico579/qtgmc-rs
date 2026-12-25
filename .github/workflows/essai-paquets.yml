@@ -1,6 +1,6 @@
 name: Essai des paquets
 
-# Temporaire : cette branche ne sera pas fusionnée.
+# Branche d'essai, jamais fusionnée : la commande publique, telle que les gens la taperont, sur des machines neuves.
 
 on:
   push:
@@ -9,84 +9,31 @@ on:
 permissions:
   contents: read
 
-env:
-  RUSTUP_TOOLCHAIN: 1.100.0
-
 jobs:
-  winget:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Mettre winget à jour
-        run: |
-          winget --version
-          Install-PSResource Microsoft.WinGet.Client -TrustRepository
-          Repair-WinGetPackageManager -Latest -Force
-          winget --version
-      - name: Ce que « winget install ffmpeg » installerait
-        run: |
-          winget show ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match '^(Found|Version|Publisher|Moniker|No package|Multiple)' }
-          winget search ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match 'Moniker|FFmpeg' }
-      - name: Valider la fiche
-        run: |
-          $fiche = (Get-ChildItem paquets/winget/manifests/n/nico579/qtgmc)[0].FullName
-          "FICHE=$fiche" >> $env:GITHUB_ENV
-          winget validate --manifest $fiche
-      - name: Installer d'après la fiche
-        run: |
-          winget settings --enable LocalManifestFiles
-          winget install --manifest $env:FICHE --accept-package-agreements --accept-source-agreements --disable-interactivity
-      - name: S'en servir dans un terminal neuf
-        run: |
-          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-          (Get-Command qtgmc).Source
-          (Get-Command ffmpeg).Source
-          qtgmc --version
-          ffmpeg -v error -f lavfi -i testsrc2=s=720x576:r=50:d=2 -f lavfi -i sine=d=2 -vf interlace=scan=tff,format=yuv420p -c:v mpeg2video -b:v 8M -flags +ildct+ilme -c:a mp2 video.mpg
-          qtgmc video.mpg video-50p.mp4
-          if ($LASTEXITCODE) { exit 1 }
-          qtgmc video.mpg vhs-50p.mkv TFF=True ThSCD1=300 ChromaMotion=False -- -c:v ffv1 -level 3 -g 1 -slicecrc 1 -c:a copy
-          if ($LASTEXITCODE) { exit 1 }
-          foreach ($f in 'video-50p.mp4', 'vhs-50p.mkv') { ffprobe -v error -count_frames -show_entries stream=codec_name,r_frame_rate,nb_read_frames -of csv=p=0 $f }
-          winget list qtgmc --accept-source-agreements --disable-interactivity
-
   homebrew:
-    name: Homebrew sur ${{ matrix.os }}
+    name: brew install, sur ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, ubuntu-26.04-arm]
+        os: [macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Trouver Homebrew, ou l'installer
+        if: runner.os == 'Linux'
         run: |
           B=/home/linuxbrew/.linuxbrew/bin
-          if [ "$RUNNER_OS" = Linux ]; then
-            [ -x $B/brew ] || NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            echo $B >> "$GITHUB_PATH"
-          fi
-      - name: Poser la formule dans un dépôt local
+          [ -x $B/brew ] || NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+          echo $B >> "$GITHUB_PATH"
+      - name: La commande du README
         run: |
           brew --version
-          brew tap-new --no-git nico579/tap
-          cp paquets/homebrew-tap/Formula/qtgmc.rb "$(brew --repository nico579/tap)/Formula/"
-      - name: L'installer et l'essayer
+          brew install nico579/tap/qtgmc < /dev/null
+      - name: Et l'exemple qui la suit
         run: |
-          brew install nico579/tap/qtgmc
-          brew test nico579/tap/qtgmc
           qtgmc --version
-      - name: Contrôler la formule
-        if: always()
-        env:
-          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
-        run: |
-          brew trust nico579/tap
-          brew style nico579/tap/qtgmc
-          brew audit --strict --online nico579/tap/qtgmc
-          brew livecheck nico579/tap/qtgmc
+          ffmpeg -v error -f lavfi -i testsrc2=s=704x576:r=50:d=2 -f lavfi -i sine=d=2 -vf interlace=scan=tff -c:v mpeg2video -flags +ildct+ilme -b:v 8M -c:a mp2 video.mpg
+          qtgmc video.mpg video-50p.mp4
+          ffprobe -v error -count_frames -show_entries stream=codec_type,codec_name,avg_frame_rate,nb_read_frames -of compact=p=0 video-50p.mp4
+      - name: La mise à jour ne trouve rien à redire
+        run: brew upgrade qtgmc < /dev/null
