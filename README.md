@@ -57,9 +57,15 @@ lists everything the port lacks or does differently.
 
 Keep AviSynth or VapourSynth if your video has more than 8 bits per component; if QTGMC is only
 one step of a longer restoration, made of other filters you tune while watching the picture in a
-preview window; or if your setup works and you are happy with it. And if you would rather have
-buttons than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, comes with the
-original ready to run.
+preview window; or if your setup works and you are happy with it. If you would rather have buttons
+than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, and
+[VapourBox](https://github.com/StuartCameronCode/VapourBox), on Windows, macOS and Linux, run QTGMC
+for you. And if you would like your graphics card to do the work, and can do without QTGMC's exact
+frames, look at rigaya's encoders, [NVEncC](https://github.com/rigaya/NVEnc) for Nvidia,
+[QSVEncC](https://github.com/rigaya/QSVEnc) for Intel and
+[VCEEncC](https://github.com/rigaya/VCEEnc) for AMD: they read the video, deinterlace it and encode
+it by themselves, and since the spring of 2026 their `--vpp-rtgmc` filter is a QTGMC of their own,
+relaxed to suit the card.
 
 ## Install
 

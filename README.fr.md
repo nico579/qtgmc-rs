@@ -60,9 +60,16 @@ manque au port, ou qu'il fait autrement.
 
 Gardez AviSynth ou VapourSynth si votre vidéo a plus de 8 bits par composante ; si QTGMC n'est
 qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règle en regardant
-l'image dans une fenêtre d'aperçu ; ou si votre installation marche et vous suffit. Et si vous
-préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows,
-livre l'original tout monté.
+l'image dans une fenêtre d'aperçu ; ou si votre installation marche et vous suffit. Si vous
+préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows, et
+[VapourBox](https://github.com/StuartCameronCode/VapourBox), sous Windows, macOS et Linux, font
+tourner QTGMC pour vous. Et si vous voulez confier le travail à votre carte graphique, quitte à ne
+pas avoir exactement les images de QTGMC, voyez les encodeurs de rigaya,
+[NVEncC](https://github.com/rigaya/NVEnc) pour Nvidia,
+[QSVEncC](https://github.com/rigaya/QSVEnc) pour Intel et
+[VCEEncC](https://github.com/rigaya/VCEEnc) pour AMD : ils lisent la vidéo, la désentrelacent et
+l'enregistrent eux-mêmes, et leur filtre `--vpp-rtgmc`, depuis le printemps 2026, refait QTGMC à sa
+manière, assoupli pour la carte.
 
 ## Installer
 
