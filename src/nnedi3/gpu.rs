@@ -161,7 +161,7 @@ impl Engine {
         let estimates = simd::estimate_tables().ok_or("the approximate inverses of this processor are unknown")?;
         let device = Arc::new(device);
         let options = format!(
-            "-cl-fp32-correctly-rounded-divide-sqrt -DW={} -DH={} -DNETWORKS={} -DBLOCKS={} -DMARGIN={MARGIN}",
+            "-cl-fp32-correctly-rounded-divide-sqrt -DCOLUMNS={} -DROWS={} -DNETWORKS={} -DBLOCKS={} -DMARGIN={MARGIN}",
             predictor.w,
             predictor.h,
             predictor.networks.len(),

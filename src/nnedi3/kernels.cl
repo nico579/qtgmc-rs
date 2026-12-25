@@ -9,9 +9,9 @@
 // approchées d'`arith` se refont avec leur erreur. Aucun calcul n'est en `double` : bien des puces n'en ont
 // pas.
 //
-// Celui qui compile fixe W et H, la fenêtre du prédicteur (8 ou 16 colonnes, 4 ou 6 lignes) ; NETWORKS, un
-// réseau ou deux ; BLOCKS, leurs paires de neurones, par blocs de seize ; et MARGIN, les pixels ajoutés de
-// chaque côté des lignes.
+// Celui qui compile fixe la fenêtre du prédicteur (COLUMNS, 8 ou 16, et ROWS, 4 ou 6) ; NETWORKS, un réseau
+// ou deux ; BLOCKS, leurs paires de neurones, par blocs de seize ; et MARGIN, les pixels ajoutés de chaque
+// côté des lignes.
 
 #pragma OPENCL FP_CONTRACT OFF
 
@@ -83,13 +83,13 @@ kernel void screen(global const uchar *lines, int w, global const float *first, 
     for (int i = 0; i < 4; i++) if (is_hard[i]) hard[place++] = (uint)y << 16 | (left + i);
 }
 
-// La variance d'une fenêtre, dont n est le produit par (W·H)², un entier. Le code de base la calcule en
-// `double`, avec ses arrondis, puis la serre dans un `float` ; un seul arrondi donne le même nombre, pour toutes
-// les fenêtres possibles : on les a toutes essayées (docs/verification.md). W·H est une puissance de
-// deux, ou son triple. Il reste alors à diviser par neuf, en entiers : le reste ne sert qu'à dire de quel
-// côté arrondir.
+// La variance d'une fenêtre, dont n est le produit par le carré du nombre de pixels : c'est donc un entier. Le
+// code de base la calcule en `double`, avec ses arrondis, puis la serre dans un `float` ; un seul arrondi donne
+// le même nombre, pour toutes les fenêtres possibles : on les a toutes essayées (docs/verification.md). Le
+// nombre de pixels est une puissance de deux, ou son triple. Il reste alors à diviser par neuf, en entiers : le
+// reste ne sert qu'à dire de quel côté arrondir.
 float variance_of(uint n) {
-    const uint nine = H == 6 ? 9 : 1, power = (W == 16 ? 5 : 4) + (H == 4);
+    const uint nine = ROWS == 6 ? 9 : 1, power = (COLUMNS == 16 ? 5 : 4) + (ROWS == 4);
     uint shift = clz(n), v = n << shift, q = v / nine;
     q |= q * nine != v;
     return convert_float(q) * as_float((127 - shift - 2 * power) << 23);
@@ -103,17 +103,17 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
     uint rank = get_global_id(0);
     if (rank >= counts[0]) return;
     int x = hard[rank] & 0xffff, y = hard[rank] >> 16;
-    global const uchar *window = lines + (y + 3 - H / 2) * pitch + MARGIN + x + 1 - W / 2;
+    global const uchar *window = lines + (y + 3 - ROWS / 2) * pitch + MARGIN + x + 1 - COLUMNS / 2;
 
     // La clarté et le contraste de la fenêtre (`Window::new`).
     uint s = 0, s2 = 0;
-    for (int i = 0; i < W * H; i++) {
-        uint v = window[i / W * pitch + i % W];
+    for (int i = 0; i < COLUMNS * ROWS; i++) {
+        uint v = window[i / COLUMNS * pitch + i % COLUMNS];
         s += v;
         s2 += v * v;
     }
-    uint n = W * H * s2 - s * s;
-    float mean = convert_float(s) / (float)(W * H), variance = variance_of(n);
+    uint n = COLUMNS * ROWS * s2 - s * s;
+    float mean = convert_float(s) / (float)(COLUMNS * ROWS), variance = variance_of(n);
     float inverse = inverse_root(variance, estimates), contrast = inverse * variance;
     if (n == 0) inverse = contrast = 0.0f;
 
@@ -122,9 +122,9 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
         float8 sums = 0.0f, totals = 0.0f;
         for (int block = network * BLOCKS; block < (network + 1) * BLOCKS; block++) {
             float16 credits = 0.0f, proposals = 0.0f;
-            for (int i = 0; i < W * H; i++) {
-                float16 v = convert_float(window[i / W * pitch + i % W]);
-                global const float *from = weights + (block * W * H + i) * 32;
+            for (int i = 0; i < COLUMNS * ROWS; i++) {
+                float16 v = convert_float(window[i / COLUMNS * pitch + i % COLUMNS]);
+                global const float *from = weights + (block * COLUMNS * ROWS + i) * 32;
                 credits = fma(vload16(0, from), v, credits);
                 proposals = fma(vload16(1, from), v, proposals);
             }
