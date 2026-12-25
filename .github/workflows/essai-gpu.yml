@@ -39,16 +39,14 @@ jobs:
           path: essai
           if-no-files-found: error
 
-  noyaux:
-    name: noyaux ${{ matrix.os }} ${{ matrix.n }}
+  variantes:
+    name: variantes ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
-        n: [1, 2, 3, 4]
-        include: [{os: macos-26-intel, n: 1}]
+        os: [macos-26-intel, ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -59,8 +57,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1 clinfo
-          clinfo | grep -iE 'device name|device version|driver version|fused|correctly|denormals|max work group size|compute units' || true
-      - run: cargo test --release --locked --lib -- nnedi3 inverses --nocapture --test-threads 1
+          sudo apt-get install -y -q --no-install-recommends pocl-opencl-icd ocl-icd-libopencl1
+      - run: cargo run --release --locked --bin variantes
         env:
-          QTGMC_GPU_TRACE: 1
+          QTGMC_GPU_ALL: 1
