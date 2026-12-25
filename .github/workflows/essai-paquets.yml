@@ -101,6 +101,8 @@ jobs:
           qtgmc --version
       - name: Contrôler la formule
         if: always()
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
         run: |
           brew trust nico579/tap
           brew style nico579/tap/qtgmc
