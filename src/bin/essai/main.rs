@@ -25,7 +25,7 @@ struct Bench {
 #[derive(Clone)]
 struct Case {
     name: String,
-    env: Vec<(&'static str, &'static str)>,
+    env: Vec<(&'static str, String)>,
     args: Vec<String>,
 }
 
@@ -49,7 +49,7 @@ impl Bench {
             command.env_remove(name);
         }
         command.arg(self.folder.join("match.y4m")).args(["-", "--frames", &frames.to_string()]);
-        command.args(more).args(&case.args).envs(case.env.iter().copied());
+        command.args(more).args(&case.args).envs(case.env.iter().map(|(key, value)| (key, value)));
         command.stdout(if print { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| format!("qtgmc ne se lance pas : {e}"))?;
         // Chacune de ses deux sorties est lue par un fil, pour que celui-ci puisse surveiller l'heure.
@@ -187,8 +187,8 @@ fn machine() -> String {
     format!("{} {}, {cpu}, {threads} fils ; {power}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn case(name: &str, env: &[(&'static str, &'static str)], args: &[&str]) -> Case {
-    Case { name: name.into(), env: env.to_vec(), args: args.iter().map(|a| a.to_string()).collect() }
+fn case(name: &str, env: &[(&'static str, &str)], args: &[&str]) -> Case {
+    Case { name: name.into(), env: env.iter().map(|(key, value)| (*key, value.to_string())).collect(), args: args.iter().map(|a| a.to_string()).collect() }
 }
 
 fn essay(folder: &Path) -> Result<(), String> {
@@ -208,6 +208,9 @@ fn essay(folder: &Path) -> Result<(), String> {
     let verdict = if first.print == EXPECTED { "ceux attendus" } else { "PAS CEUX ATTENDUS" };
     bench.say(&format!("processeur seul : {:016x}, {verdict}, en {:.1} s", first.print, first.seconds));
     bench.patience = 60.0 + 10.0 * first.seconds;
+    if let Some(short) = std::env::var("ESSAI_PATIENCE").ok().and_then(|v| v.parse().ok()) {
+        bench.patience = short;
+    }
     let mut cards = Vec::new();
     let mut failed = Vec::new();
     for i in 0..devices.len() {
@@ -255,16 +258,18 @@ fn essay(folder: &Path) -> Result<(), String> {
     let mut cases = vec![alone.clone()];
     for card in &cards {
         cases.push(card.clone());
+        let more = (std::thread::available_parallelism().map_or(4, usize::from) + 2).to_string();
         let variants = [
             ("mémoire ordinaire", "QTGMC_GPU_PINNED", "0"),
             ("groupes de 32", "QTGMC_GPU_GROUP", "32"),
             ("groupes de 128", "QTGMC_GPU_GROUP", "128"),
             ("sommes de 100 µs", "QTGMC_GPU_NAP", "100"),
+            ("deux fils de plus", "RAYON_NUM_THREADS", &more),
         ];
         for (name, key, value) in variants {
             let mut variant = card.clone();
             variant.name = format!("{}, {name}", card.name);
-            variant.env.push((key, value));
+            variant.env.push((key, value.to_string()));
             cases.push(variant);
         }
     }
@@ -297,7 +302,7 @@ fn main() {
     }
     let exe = std::env::current_exe().expect("où suis-je ?");
     let folder = exe.parent().expect("un dossier");
-    println!("Quelques minutes de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");
+    println!("Une dizaine de minutes de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");
     match essay(folder) {
         Ok(()) => println!("\nLe compte rendu est dans compte-rendu.txt, à côté du programme."),
         Err(e) => {
