@@ -32,13 +32,13 @@ jobs:
         run: |
           python3 essai/film.py film.y4m 300
           python3 essai/fabrique_mac.py target/release/qtgmc film.y4m "dossier du Mac"
-      - name: Ce que coûte chaque filtre
+      - name: Ce qui part est ce qu'on répète
         run: |
           mkdir releve
           tar -xzf "dossier du Mac/outils.tar.gz" -C releve
-          cp film.y4m releve/match.y4m
-          releve/outils/python/bin/python3.12 -I -X utf8 essai/temps.py releve/outils 60
+          shasum -a 256 releve/outils/essai.py releve/outils/banc.vpy releve/outils/havs/havsfunc.py "dossier du Mac/lancer.sh"
+          rm -r releve
       - name: Répéter l'essai
-        run: sh "dossier du Mac/lancer.sh" 300
+        run: sh "dossier du Mac/lancer.sh" 0 1
       - run: cat "dossier du Mac/compte-rendu.txt"
         if: always()

@@ -5,7 +5,10 @@ d'essai publique : au processeur d'abord, puis sur chaque carte. On s'assure que
 écarte ce qui est trop lent, puis on chronomètre des commandes entières, démarrage compris, en retournant l'ordre à
 chaque tour.
 
-    essai.py [IMAGES]     IMAGES : longueur du film des mesures, sans quoi l'essai la choisit d'après la machine
+    essai.py [IMAGES [TOURS]]
+
+IMAGES est la longueur du film des mesures ; sans elle, ou à zéro, l'essai la choisit d'après la machine. TOURS réduit le
+nombre des passages, pour une répétition rapide.
 """
 import ctypes
 import datetime
@@ -277,7 +280,7 @@ class Failed(Exception):
     pass
 
 
-def run(case, n, preset="Slower", sink=("rien",), limit=900, wait=False):
+def run(case, n, preset="Slower", sink=("rien",), limit=600, wait=False):
     """Lance la commande entière et rend les secondes qu'elle a prises.
 
     `wait` : notre programme attend sa carte dès la première image. Sans cela, un film de trente images serait fini
@@ -359,7 +362,7 @@ def exam(cases, reference):
     for case in cases:
         out = os.path.join(WORK, "examen.y4m")
         try:
-            run(case, 30, sink=("y4m", out), limit=600, wait=True)
+            run(case, 30, sink=("y4m", out), limit=240, wait=True)
             if digest(out) == original:
                 more = " " + everywhere(case, reference) if case.family == "qtgmc" and case is not reference else ""
                 say(f"   {case.name} : mêmes octets que qtgmc au processeur{more}")
@@ -380,15 +383,18 @@ def exam(cases, reference):
 # ------------------------------------------------------------------ les mesures
 
 
-def rounds(cases, turns, n, preset="Slower", encoder=None):
-    """Images par seconde de chaque cas, l'ordre retourné d'un tour à l'autre."""
-    result = {c: [] for c in cases}
+def rounds(cases, turns, n, preset="Slower", encoder=None, limit=600):
+    """Images par seconde de chaque cas, l'ordre retourné d'un tour à l'autre. Qui échoue deux fois n'est plus appelé."""
+    result, lost = {c: [] for c in cases}, dict.fromkeys(cases, 0)
     for turn in range(turns):
         for case in cases if turn % 2 == 0 else cases[::-1]:
+            if lost[case] == 2:
+                continue
             sink = ("mp4", os.path.join(WORK, "sortie.mp4"), encoder) if encoder else ("rien",)
             try:
-                result[case].append(2 * n / run(case, n, preset, sink))
+                result[case].append(2 * n / run(case, n, preset, sink, limit))
             except Failed as e:
+                lost[case] += 1
                 say(f"   {case.name} : échec, {e}")
         print(f"   tour {turn + 1} sur {turns}", flush=True)
     return {c: v for c, v in result.items() if v}
@@ -521,29 +527,29 @@ def main():
         stop("qtgmc lui-même ne marche pas ici.")
 
     say("\n2. Premier passage, pour écarter les plus lents (images rendues par seconde)")
-    first = rounds(cases, 1, 300)
+    first = rounds(cases, 1, 300, limit=240)
     table("Premier passage, 600 images", first)
     kept = [pick(first, f, card) for f in ("qtgmc", "AviSynth+", "emcodem", "havsfunc", "vs-jetpack") for card in (False, True)]
     kept = [c for c in kept if c]
     print("\n   Je garde : " + " ; ".join(c.name for c in kept))
 
-    if len(sys.argv) > 1:
-        n = int(sys.argv[1])
-    else:
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    turns = lambda usual: int(sys.argv[2]) if len(sys.argv) > 2 else usual
+    if not n:
         # Dix secondes au moins pour le plus rapide, une bonne minute au plus pour le plus lent.
         speeds = [statistics.median(first[c]) for c in kept]
         n = max(300, 300 * round(min(10 * max(speeds), 75 * min(speeds)) / 600))
     prepare((n + 299) // 300)
     say(f"\n3. La mesure, sur {n} images entrelacées, {2 * n} rendues, sortie jetée ; images par seconde, médiane des tours")
-    table("Réglage ordinaire (Slower)", rounds(kept, 3, n))
-    table("Réglage rapide (Faster)", rounds(kept, 2, n, "Faster"))
+    table("Réglage ordinaire (Slower)", rounds(kept, turns(3), n))
+    table("Réglage rapide (Faster)", rounds(kept, turns(2), n, "Faster"))
     if FFMPEG:
-        table("Vers un mp4, par x264 au processeur", rounds(kept, 2, n, encoder=["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"]))
+        table("Vers un mp4, par x264 au processeur", rounds(kept, turns(2), n, encoder=["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"]))
         for encoder, options in ENCODERS:
             probe = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=704x576:d=1", *options, "-f", "null", "-"]
             p = subprocess.run(probe, capture_output=True, stdin=subprocess.DEVNULL)
             if p.returncode == 0:
-                table(f"Vers un mp4, encodé par la carte ({encoder})", rounds(kept, 2, n, encoder=options))
+                table(f"Vers un mp4, encodé par la carte ({encoder})", rounds(kept, turns(2), n, encoder=options))
                 break
             said = " ".join(p.stderr.decode("utf-8", "replace").split())[:250]
             say(f"\n{encoder} : pas ici ({said})")

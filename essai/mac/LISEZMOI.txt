@@ -9,7 +9,8 @@ puce, qtgmc rend exactement les mêmes images que sans elle.
    l'ouvrir.)
 2. Branche le secteur et ferme les autres applications.
 3. Ouvre l'application Terminal. Tape sh, puis une espace ; fais glisser le fichier lancer.sh dans la
-   fenêtre, et appuie sur Entrée. Laisse ensuite le Mac tranquille jusqu'à « Fini ».
+   fenêtre, et appuie sur Entrée. Laisse ensuite le Mac tranquille jusqu'à « Fini » : un quart d'heure
+   environ.
 4. Rapporte compte-rendu.txt, qui sera apparu dans le dossier.
 
 Rien ne s'installe, et rien n'est à régler. Il faut 3 Go libres sur le disque pendant l'essai. Si un programme
