@@ -59,12 +59,13 @@ Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 
 
 **Il sait aussi partager le travail avec la carte graphique**, et les images restent les mêmes, à
 l'octet près. Ajoutez `opencl=True` : même la puce modeste de ce petit portable le fait passer de 52
-à 72 images par seconde. Une carte plus grosse n'apporte pas davantage : sur une station de travail
-qui a un Xeon et une Quadro P4000, il passe de 135 à 157, car plus de la moitié du travail reste au
-processeur. Avant de lui confier le film, le programme fait passer un examen à la carte : elle doit
-rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe, et le dit. [Une
-page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle le fait bien, et
-ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
+à 72 images par seconde. C'est sans compter l'encodage ; pour un mp4, [elle peut s'en charger
+aussi](#un-mp4-deux-fois-plus-vite). Une carte plus grosse n'apporte pas davantage : sur une station
+de travail qui a un Xeon et une Quadro P4000, il passe de 135 à 157, car plus de la moitié du
+travail reste au processeur. Avant de lui confier le film, le programme fait passer un examen à la
+carte : elle doit rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe,
+et le dit. [Une page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle
+le fait bien, et ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
