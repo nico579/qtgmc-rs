@@ -280,24 +280,38 @@ descend en partie, sert havsfunc quand on lui demande `opencl=True`.
 avec `EdiMode="NNEDI3CL"`. C'est le même calcul que le nôtre, organisé autrement, et la différence
 instruit.
 
-Chez HolyWu, un fil de la puce s'occupe de huit pixels voisins, et si un seul est difficile, le
+Dans NNEDI3CL, un fil de la puce s'occupe de huit pixels voisins, et si un seul est difficile, le
 grand réseau les devine tous les huit. Or la puce mène ses fils par rangs, et tout le rang attend
 celui qui devine. Dans notre match, un pixel absent sur six est difficile ; ainsi groupés, ils
 coûtent à la puce autant que s'il y en avait près d'un sur deux. C'est cette attente que supprime la
-liste du trieur. Ensuite, les images y passent l'une après l'autre, plan par plan, et le fil qui
-attend la puce ne dort pas : il tourne à vide, et prend au processeur ce qu'elle devait lui rendre.
-Enfin, les arrondis sont ceux de la carte : un pixel sur huit sort autrement, sans que l'image y
-gagne ni y perde.
+liste du trieur.
+
+HolyWu l'a supprimée de la même façon, et avant nous :
+[nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk), paru en juillet 2026, trie d'abord les
+pixels, puis ne devine que les difficiles. C'est lui qu'emploie
+[vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack), la réécriture qui remplace
+havsfunc. Il lui faut une carte et un pilote qui parlent Vulkan 1.4, ce que la puce du petit
+portable n'offre pas : nous ne l'avons donc pas mesuré.
+
+NNEDI3CL diffère du nôtre sur deux autres points. Les images y passent l'une après l'autre, plan par
+plan, et le fil qui attend la puce ne dort pas : il tourne à vide, et prend au processeur ce qu'elle
+devait lui rendre. [sneedif](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-SNEEDIF), qui
+a repris ses calculs pour le VapourSynth d'aujourd'hui, sait mener plusieurs images à la fois. Et
+les arrondis sont ceux de la carte : un pixel sur huit sort autrement, sans que l'image y gagne ni y
+perde.
 
 Sur le petit portable, cette étape demande à la puce, démarrage compris, 5 millièmes de seconde par
-image avec notre version, 22 avec celle d'Asd-g et 25 avec celle de HolyWu ; le processeur seul en
-met 8. QTGMC tout entier s'en ressent, au meilleur réglage que nous ayons trouvé pour chacun :
+image avec notre version, 22 avec le NNEDI3CL d'Asd-g, 24 avec sneedif, 25 avec celui de HolyWu ; le
+processeur seul en met 8. QTGMC tout entier s'en ressent, au meilleur réglage que nous ayons trouvé
+pour chacun :
 
 | Réglages ordinaires, en images/s | Processeur seul | Avec la puce |
 |---|---|---|
 | qtgmc | 51 | 65 |
-| QTGMC sous AviSynth+ | 27 | 21 |
-| QTGMC sous VapourSynth, avec havsfunc | 27 | 22 |
+| QTGMC sous AviSynth+, avec NNEDI3CL | 27 | 21 |
+| havsfunc sous VapourSynth, avec NNEDI3CL | 27 | 22 |
+| havsfunc sous VapourSynth, avec sneedif à la place | 27 | 20 |
+| vs-jetpack | 38 | non mesuré |
 
 Cette puce-là est bien modeste, et ce n'est pas pour elle qu'ils ont écrit. Une forte carte, à côté
 d'un processeur lent, leur rend sans doute de vrais services ; nous ne l'avons pas mesuré.
