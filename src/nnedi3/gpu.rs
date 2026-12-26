@@ -10,7 +10,7 @@
 //! croit pas sur parole : avant de servir, la puce passe un examen (`Engine::examine`). Si elle y échoue, si
 //! elle manque, ou si elle faillit en route, le processeur fait tout, comme sans elle.
 //!
-//! Puisque les octets sont les mêmes, chaque image va à celui des deux qui la rendra le plus tôt (`Pace`).
+//! L'examen la chronomètre aussi : trop lente pour aider, elle est écartée de même.
 
 use super::predict::Network;
 use super::rows::MARGIN;
@@ -19,8 +19,7 @@ use super::{Nnedi3, Params};
 use crate::opencl::{Arg, Buffer, Device, Event, Kernel, Pinned};
 use crate::plane::{Frame, Plane, nearest};
 use crate::simd;
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,17 +33,15 @@ const NAP: Duration = Duration::from_micros(300);
 /// Au bout de tant de sommes, une dizaine de secondes, on se passe d'une puce qui ne répond plus.
 const PATIENCE: usize = 10_000;
 
-/// Combien d'images le processeur fait de suite avant de réessayer, la première fois, une puce qu'il devance.
-const RETRY: usize = 100;
-
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
     params: Params,
     device: Option<usize>,
     /// Rien, tant qu'elle se prépare.
     engine: OnceLock<Engine>,
+    /// Les images qu'elle a en main.
+    under_way: AtomicUsize,
     failed: AtomicBool,
-    pace: Mutex<Pace>,
 }
 
 impl Gpu {
@@ -65,12 +62,12 @@ impl Gpu {
             params: *params,
             device,
             engine: OnceLock::new(),
+            under_way: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
-            pace: Mutex::new(Pace { alone, ..Pace::default() }),
         });
         all.push(gpu.clone());
         let prepared = gpu.clone();
-        let preparation = thread::spawn(move || match prepared.prepare() {
+        let preparation = thread::spawn(move || match prepared.prepare(alone) {
             Ok(engine) => {
                 eprintln!("qtgmc: NNEDI3 runs on the {}", engine.name);
                 let _ = prepared.engine.set(engine);
@@ -83,105 +80,32 @@ impl Gpu {
         gpu
     }
 
-    fn prepare(&self) -> Result<Engine, String> {
-        Engine::new(&self.params, Device::open(self.device)?)
+    fn prepare(&self, alone: bool) -> Result<Engine, String> {
+        let mut engine = Engine::new(&self.params, Device::open(self.device)?)?;
+        if alone {
+            engine.room = usize::MAX;
+        }
+        // Le fil qui attend la puce ne calcule plus : si elle ne va pas deux fois plus vite que lui, il y perd ce
+        // qu'elle lui épargne.
+        if engine.room < 2 {
+            return Err(format!("the {} is too slow to help this processor", engine.name));
+        }
+        Ok(engine)
     }
 
-    /// L'image d'une trame, ses plans `planes` doublés : par la puce, ou par `by_hand`, sur ce fil, quand c'est le
-    /// plus court, ou quand la puce ne peut pas s'en charger.
-    pub fn bob(&self, image: &Frame, parity: usize, planes: &[usize], by_hand: impl FnOnce() -> Frame) -> Frame {
-        if let Some(engine) = self.engine.get().filter(|_| !self.failed.load(Ordering::Relaxed)) {
-            // Pris dans le `if let`, le verrou serait tenu jusqu'au retour de la puce, et arrêterait tout.
-            let ahead = lock(&self.pace).choose();
-            if let Some(ahead) = ahead {
-                let started = Instant::now();
-                let bobbed = engine.bob(image, parity, planes);
-                lock(&self.pace).chip_done(ahead, started.elapsed());
-                match bobbed {
-                    Ok(bobbed) => return bobbed,
-                    Err(e) if !self.failed.swap(true, Ordering::Relaxed) => {
-                        eprintln!("qtgmc: {e}; the processor goes on alone");
-                    }
-                    Err(_) => {}
-                }
-            } else if lock(&self.pace).gives_up() {
-                eprintln!("qtgmc: the {} is slower than this processor, which does most of the work", engine.name);
+    /// L'image d'une trame, ses plans `planes` doublés, ou rien si la puce ne peut pas s'en charger, ou si ce fil a
+    /// plus tôt fait de s'en charger lui-même.
+    pub fn bob(&self, image: &Frame, parity: usize, planes: &[usize]) -> Option<Frame> {
+        let engine = self.engine.get().filter(|_| !self.failed.load(Ordering::Relaxed))?;
+        let one_more = |n| (n < engine.room).then_some(n + 1);
+        self.under_way.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more).ok()?;
+        let bobbed = engine.bob(image, parity, planes).inspect_err(|e| {
+            if !self.failed.swap(true, Ordering::Relaxed) {
+                eprintln!("qtgmc: {e}; the processor goes on alone");
             }
-        }
-        let started = Instant::now();
-        let bobbed = by_hand();
-        lock(&self.pace).processor_done(started.elapsed());
-        bobbed
-    }
-}
-
-/// Combien de temps une image retient le fil qui l'apporte, selon qu'il la fait lui-même ou qu'il attend la puce.
-///
-/// Cela dépend des deux machines, de la vidéo, et du moment, car un portable ralentit en chauffant : on le mesure
-/// donc en chemin, au lieu de le prédire. L'image va où elle sera finie le plus tôt, comme les tâches de StarPU
-/// (sa stratégie `dm`). Une puce rapide les prend ainsi presque toutes ; une puce lente, ce qu'elle peut en faire
-/// sans retarder personne, ou rien.
-#[derive(Default)]
-struct Pace {
-    /// La puce les fait toutes, si lente soit-elle.
-    alone: bool,
-    /// Les images qu'elle a en main.
-    under_way: usize,
-    /// Le temps que lui ont pris les huit dernières, en secondes.
-    chip: VecDeque<f64>,
-    /// Le temps d'une image au processeur : une moyenne, où la dernière compte pour un quart.
-    processor: Option<f64>,
-    /// Les images que le processeur a prises de suite.
-    refused: usize,
-    /// Les essais de la puce qui n'ont rien changé : chacun double l'attente avant le suivant.
-    retries: usize,
-    /// On a dit qu'elle ne servait guère.
-    said: bool,
-}
-
-impl Pace {
-    /// À qui va la prochaine image ? À la puce, derrière tant d'autres, ou au processeur s'il n'y a rien.
-    fn choose(&mut self) -> Option<usize> {
-        // Le fil qui attend la puce attend aussi son tour de revenir au processeur, parfois longtemps : ce
-        // retard-là n'est pas d'elle, et son meilleur temps le laisse de côté.
-        let chip = self.chip.iter().copied().reduce(f64::min);
-        let sooner = match (chip, self.processor) {
-            // L'image attendra derrière toutes celles qui y sont.
-            (Some(chip), Some(processor)) => chip * (self.under_way + 1) as f64 <= processor,
-            // Tant qu'on ne les a pas vus tous deux à l'œuvre, elle en a une, et lui les autres.
-            _ => self.under_way == 0,
-        };
-        let again = self.refused >= RETRY << self.retries;
-        if !(sooner || again || self.alone) {
-            self.refused += 1;
-            return None;
-        }
-        // Une puce lente retarde encore un peu les images qu'on lui donne à l'essai : on espace ces essais.
-        self.retries = if sooner { 0 } else { (self.retries + 1).min(6) };
-        self.refused = 0;
-        self.under_way += 1;
-        Some(self.under_way - 1)
-    }
-
-    /// La puce ne sert-elle décidément guère ? On ne le dit qu'une fois.
-    fn gives_up(&mut self) -> bool {
-        let now = self.refused == RETRY && !self.said;
-        self.said |= now;
-        now
-    }
-
-    /// La puce a rendu une image, qui en avait `ahead` devant elle.
-    fn chip_done(&mut self, ahead: usize, took: Duration) {
-        self.under_way -= 1;
-        self.chip.push_back(took.as_secs_f64() / (ahead + 1) as f64);
-        if self.chip.len() > 8 {
-            self.chip.pop_front();
-        }
-    }
-
-    fn processor_done(&mut self, took: Duration) {
-        let last = took.as_secs_f64();
-        self.processor = Some(self.processor.map_or(last, |mean| mean + (last - mean) / 4.0));
+        });
+        self.under_way.fetch_sub(1, Ordering::Relaxed);
+        bobbed.ok()
     }
 }
 
@@ -194,6 +118,9 @@ struct Engine {
     name: String,
     /// Un seul fil à la fois parle à la puce : à plusieurs, ils se gêneraient dans le pilote.
     chip: Mutex<Chip>,
+    /// Combien d'images elle fait pendant qu'un fil du processeur en fait une. On ne lui en donne pas davantage à la
+    /// fois : le fil qui apporterait la suivante a plus tôt fait de la faire que de l'attendre.
+    room: usize,
 }
 
 /// La puce, avec ses deux noyaux et les poids des réseaux.
@@ -240,8 +167,8 @@ impl Engine {
             free: Vec::new(),
             device,
         };
-        let engine = Engine { name: chip.device.name(), chip: Mutex::new(chip) };
-        engine.examine(&nnedi3)?;
+        let mut engine = Engine { name: chip.device.name(), chip: Mutex::new(chip), room: 0 };
+        engine.room = engine.examine(&nnedi3)?;
         Ok(engine)
     }
 
@@ -250,7 +177,9 @@ impl Engine {
     ///
     /// Elle est aussi grande qu'une vraie, et a comme elle trois plans : une faute d'arrondi ne se voit que de
     /// loin en loin, et un pilote qui place mal le deuxième plan calcule fort bien le premier.
-    fn examine(&self, nnedi3: &Nnedi3) -> Result<(), String> {
+    ///
+    /// On les chronomètre aussi, et l'on rend le nombre d'images que la puce fait pendant qu'un fil en fait une.
+    fn examine(&self, nnedi3: &Nnedi3) -> Result<usize, String> {
         let mut draw = 1u32;
         let mut plane = |w, h| {
             Plane::from_rows(w, h, |y, row| {
@@ -264,12 +193,22 @@ impl Engine {
             })
         };
         let image = Frame { planes: vec![plane(720, 576), plane(357, 288), plane(357, 288)] };
+        // De chacun on garde le meilleur temps : le reste est un retard qu'il doit aux autres fils, au travail.
+        let (mut processor, mut chip) = (Duration::MAX, Duration::MAX);
         for parity in 0..2 {
-            if self.bob(&image, parity, &[0, 1, 2])? != image.map_planes(|_, p| nnedi3.bob_plane(p, parity)) {
-                return Err(format!("the {} does not get the same pixels as the processor", self.name));
+            let begun = Instant::now();
+            let known = image.map_planes(|_, p| nnedi3.bob_plane(p, parity));
+            processor = processor.min(begun.elapsed());
+            for _ in 0..3 {
+                let begun = Instant::now();
+                let guessed = self.bob(&image, parity, &[0, 1, 2])?;
+                chip = chip.min(begun.elapsed());
+                if guessed != known {
+                    return Err(format!("the {} does not get the same pixels as the processor", self.name));
+                }
             }
         }
-        Ok(())
+        Ok((processor.as_secs_f64() / chip.as_secs_f64()) as usize)
     }
 
     /// Porte une image à la puce, attend et la rapporte.
@@ -476,85 +415,36 @@ mod tests {
     use super::*;
     use crate::test_util::Lcg;
 
-    /// Les images que prend la puce sur mille, quand il en vient une toutes les `every` ms, et qu'il en faut `chip` à
-    /// la puce, ou `processor` à un fil, pour en faire une.
-    fn share(chip: f64, processor: f64, every: f64) -> usize {
-        let ms = |t: f64| Duration::from_secs_f64(t / 1000.0);
-        let (mut pace, mut now, mut free, mut sent) = (Pace::default(), 0.0, 0.0f64, Vec::new());
-        let mut taken = 0;
-        for _ in 0..1000 {
-            now += every;
-            sent.retain(|&(ahead, start, end)| {
-                if end <= now {
-                    pace.chip_done(ahead, ms(end - start));
-                }
-                end > now
-            });
-            match pace.choose() {
-                Some(ahead) => {
-                    free = free.max(now) + chip;
-                    sent.push((ahead, now, free));
-                    taken += 1;
-                }
-                None => pace.processor_done(ms(processor)),
-            }
-        }
-        taken
-    }
-
-    /// Une puce rapide prend toutes les images ; une puce lente, quelques-unes, à l'essai ; entre les deux, elle
-    /// en prend autant qu'elle peut, et le processeur le reste.
+    /// Quatre fils apportent leurs images ensemble à une puce qui n'en prend qu'une à la fois, comme si elle était
+    /// lente. Elle en rend quelques-unes, avec les octets du processeur ; les autres, il les fera.
     #[test]
-    fn each_image_goes_where_it_ends_first() {
-        assert!(share(4.0, 30.0, 14.0) >= 995);
-        assert!((1..10).contains(&share(60.0, 30.0, 14.0)));
-        assert!((450..550).contains(&share(20.0, 30.0, 10.0)));
-    }
-
-    /// Une puce qu'un autre programme retenait revient en grâce au premier essai qui lui réussit.
-    #[test]
-    fn the_chip_gets_another_chance() {
-        let ms = Duration::from_millis;
-        let mut pace = Pace::default();
-        assert_eq!(pace.choose(), Some(0));
-        assert_eq!(pace.choose(), None);
-        pace.processor_done(ms(30));
-        pace.chip_done(0, ms(200));
-        for _ in 1..RETRY {
-            assert_eq!(pace.choose(), None);
-        }
-        assert!(pace.gives_up() && !pace.gives_up());
-        assert_eq!(pace.choose(), Some(0));
-        pace.chip_done(0, ms(5));
-        assert_eq!(pace.choose(), Some(0));
-    }
-
-    /// Quatre fils apportent leurs images en même temps, comme dans un film. Qu'elles aillent à la puce ou au
-    /// processeur, les octets sont les mêmes, et personne n'attend sans fin.
-    #[test]
-    fn threads_share_the_chip() {
-        if Device::open(None).is_err() {
-            return;
-        }
+    fn a_slow_chip_takes_one_image_at_a_time() {
         let params = Params { nsize: 1, nns: 1, qual: 1, pscrn: 2 };
-        let (gpu, nnedi3) = (Gpu::shared(&params, None), Nnedi3::new(&params).unwrap());
-        let begun = Instant::now();
-        let served = || lock(&gpu.pace).chip.len() == 8;
+        let Ok(mut engine) = Device::open(None).and_then(|device| Engine::new(&params, device)) else { return };
+        engine.room = 1;
+        let (under_way, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let gpu = Gpu { params, device: None, engine: engine.into(), under_way, failed };
+        let (nnedi3, done) = (Nnedi3::new(&params).unwrap(), AtomicUsize::new(0));
         thread::scope(|threads| {
-            for first in 0..4 {
-                let (gpu, nnedi3) = (&gpu, &nnedi3);
+            for seed in 0..4 {
+                let (gpu, nnedi3, done) = (&gpu, &nnedi3, &done);
                 threads.spawn(move || {
-                    let mut draws = Lcg(first);
-                    while !served() && begun.elapsed() < Duration::from_secs(60) {
+                    let mut draws = Lcg(seed);
+                    for _ in 0..20 {
                         let plane = Plane::from_rows(200, 64, |_, row| row.fill_with(|| draws.below(90) as u8));
                         let image = Frame { planes: vec![plane] };
-                        let by_hand = || image.map_planes(|_, p| nnedi3.bob_plane(p, 1));
-                        assert!(gpu.bob(&image, 1, &[0], by_hand) == by_hand());
+                        let bobbed = image.map_planes(|_, p| nnedi3.bob_plane(p, 1));
+                        assert!(gpu.under_way.load(Ordering::Relaxed) <= 1);
+                        if let Some(by_chip) = gpu.bob(&image, 1, &[0]) {
+                            assert!(by_chip == bobbed);
+                            done.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 });
             }
         });
-        assert!(served());
+        assert!(done.into_inner() > 0);
+        assert_eq!(gpu.under_way.into_inner(), 0);
     }
 
     /// La puce et le processeur donnent les mêmes octets, avec les réseaux des préréglages et quelques

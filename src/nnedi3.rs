@@ -68,7 +68,7 @@ pub enum Graphics {
 }
 
 /// znedi3.nnedi3(c, field = 3 si tff, 2 sinon) : une image par trame. Les plans qu'on ne demande pas
-/// passent tels quels. `gpu` : avec la puce graphique de ce rang, tant qu'elle y aide (`gpu::Gpu`).
+/// passent tels quels. `gpu` : par la puce graphique de ce rang, quand elle le peut (`gpu::Gpu`).
 #[track_caller]
 pub fn bob(c: &Clip, tff: bool, planes: &[usize], params: &Params, gpu: Graphics) -> Result<Clip, String> {
     let nnedi3 = Nnedi3::new(params)?;
@@ -78,12 +78,10 @@ pub fn bob(c: &Clip, tff: bool, planes: &[usize], params: &Params, gpu: Graphics
     };
     let planes = planes.to_vec();
     Ok(c.per_field(tff, move |_, image, parity| {
-        let by_hand =
-            || image.map_planes(|i, p| if planes.contains(&i) { nnedi3.bob_plane(p, parity) } else { p.clone() });
-        match &gpu {
-            Some(gpu) => gpu.bob(image, parity, &planes, by_hand),
-            None => by_hand(),
-        }
+        let bobbed = gpu.as_ref().and_then(|gpu| gpu.bob(image, parity, &planes));
+        bobbed.unwrap_or_else(|| {
+            image.map_planes(|i, p| if planes.contains(&i) { nnedi3.bob_plane(p, parity) } else { p.clone() })
+        })
     }))
 }
 
