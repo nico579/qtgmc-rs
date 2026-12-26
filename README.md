@@ -54,10 +54,14 @@ and anyone can do it again.
 
 **It can also share the work with the graphics card**, and the frames are still the same, byte for
 byte. Add `opencl=True`: even the modest chip of that little laptop takes it from 52 frames a second
-to 72. [One page](docs/carte-graphique.md), in French, tells what the card is given to do, and how
-we know that it does it right. So far we have tried it on an Intel chip only. Nothing in it is
-peculiar to Intel, though, and the program puts any card through an examination before trusting it
-with the film.
+to 72. That is without the encoding; for an mp4, [the chip can take care of it
+too](#an-mp4-twice-as-fast). A larger card does not bring more: on a workstation with a Xeon and a
+Quadro P4000, it goes from 135 to 157, because more than half of the work stays with the processor.
+Before trusting it with the film, the program puts the card through an examination: it has to give
+the pixels of the processor, and quickly enough to help it. Otherwise the program does without it,
+and says so. [One page](docs/carte-graphique.md), in French, tells what the card is given to do, how
+we know that it does it right, and what holds it back. We have tried two Intel chips and one NVIDIA
+card.
 
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
@@ -202,6 +206,19 @@ The number of frames does not change. If some teeth remain, try `InputType=2 TFF
 Most of these values are the ones advised by
 [-Vit-'s documentation](http://avisynth.nl/index.php/QTGMC), which describes every setting and
 remains the reference.
+
+### An mp4 twice as fast
+
+```
+qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
+```
+
+When you write an mp4, x264, the encoder, takes as much work as QTGMC. Graphics chips have one ready
+made, which ffmpeg can use. With it and `opencl=True`, the little laptop goes from 27 frames a
+second to 62; for the same quality, the file is a fifth larger. `h264_qsv` is the one from Intel,
+the only one we have tried. NVIDIA's is called `h264_nvenc`, AMD's `h264_amf`, Apple's
+`h264_videotoolbox`, and each sets the quality in its own way: `ffmpeg -h encoder=h264_nvenc`, for
+instance, tells which.
 
 ### Try before you launch
 
