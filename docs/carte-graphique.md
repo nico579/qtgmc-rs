@@ -108,28 +108,25 @@ La puce sait faire tous les préréglages. Elle laisse au processeur ce qui ne s
 réglant NNEDI3 soi-même : les fenêtres de plus de 16 colonnes (`NNSize` 2, 3 et 6), l'ancien trieur
 (`pscrn=1`), et l'absence de trieur (`pscrn=0`). Le programme le dit, et fait le film quand même.
 
-## À qui va chaque image
+## Quand la puce est lente
 
 Une puce graphique n'est pas toujours un renfort. Une carte d'entrée de gamme vieille de dix ans, à
 côté de huit cœurs récents, ferait surtout attendre ; et la version 0.3.0 lui confiait toutes les
-images, si lente fût-elle. Nous l'avons vérifié en freinant exprès la puce du petit portable. À une
-image toutes les 34 millièmes de seconde, elle menait le match presque deux fois moins vite que le
-processeur seul.
+images, si lente fût-elle. Nous l'avons vérifié en freinant exprès la puce du petit portable : huit
+fois plus lente, elle menait le match deux fois moins vite que le processeur seul.
 
-On pourrait dresser la table des cartes. Il y manquerait toujours la dernière, et elle se tromperait
-sur les autres, car une même puce change d'allure selon la vidéo, la chaleur, et ce que la machine
-fait à côté. Mieux vaut regarder. Puisque les octets sont les mêmes des deux côtés, on peut choisir
-à chaque image sans que rien s'en voie. Le programme note donc le temps qu'une image prend à la
-puce, et celui qu'elle prend au processeur. Quand il en vient une nouvelle, il compte celles qui
-attendent déjà la puce, en déduit quand elle la rendrait, et ne la lui donne que si le processeur
-devait la finir plus tard. C'est ainsi que l'on choisit sa file au marché. Une puce rapide prend
-tout. Une puce lente ne prend que ce qu'elle peut faire sans retarder personne, ou rien, et le
-programme le dit ; il lui en redonne une de temps en temps, au cas où elle irait mieux. Freinée
-comme tout à l'heure, elle ne coûte plus au match que le temps de la préparer, une demi-seconde.
+L'examen d'entrée sert donc aussi de chronomètre. La puce et un fil du processeur y doublent la même
+image, et l'on garde de chacun le meilleur temps. Si la puce n'en fait pas au moins deux pendant que
+le fil en fait une, on se passe d'elle, et le programme le dit : un fil qui l'attend ne calcule pas,
+et il y perdrait ce qu'elle lui épargne. Si elle en fait six, on ne lui en laisse jamais plus de six
+en main ; celui qui apporterait la septième a plus tôt fait de s'en charger. C'est ainsi que l'on
+choisit sa file au marché, ou que l'on renonce à faire la queue.
 
-L'idée n'est pas de nous : [StarPU](https://files.inria.fr/starpu/doc/html/Scheduling.html), une
-bibliothèque de l'Inria, répartit de cette façon les tâches d'un grand calcul entre des processeurs
-et des cartes.
+Nous avions d'abord écrit une règle plus savante. Elle chronométrait chaque image en chemin et
+choisissait à chacune, comme [StarPU](https://files.inria.fr/starpu/doc/html/Scheduling.html), une
+bibliothèque de l'Inria, répartit les tâches d'un grand calcul. Elle demandait deux fois et demie
+plus de code ; elle n'allait pas plus vite avec une bonne puce, et perdait un peu de temps avec une
+mauvaise, à force de la remettre à l'essai. Nous l'avons retirée.
 
 ## Ce qu'on y gagne
 
@@ -179,6 +176,34 @@ attendent leur tour.
 
 Ce n'est donc pas une carte plus grosse qu'il faudrait. C'est un reste plus léger, ou qu'on lui
 confie à son tour.
+
+## La puce sait aussi encoder
+
+Tout cela vaut pour la chaîne seule. Or on ne garde guère des images brutes : on écrit un mp4, et
+x264, l'encodeur qu'appelle ffmpeg, demande alors autant de travail que QTGMC. C'est lui aussi qu'il
+faut soulager. La plupart des puces graphiques ont pour cela un circuit tout fait, qui ne prend
+presque rien au processeur, et ffmpeg sait l'employer. Voici le match, sur le petit portable :
+
+| Vers un mp4 | Images/s | Fichier |
+|---|---|---|
+| x264, sans la puce | 27 | 16,8 Mo |
+| x264, avec `opencl=True` | 30 | 16,8 Mo |
+| x264 pressé (`-preset veryfast -crf 16`), sans la puce | 38 | 20,7 Mo |
+| la puce encode (`-c:v h264_qsv -q:v 22`) | 47 | 20,0 Mo |
+| la puce encode, avec `opencl=True` | 62 | 20,0 Mo |
+
+Les réglages sont choisis pour que les images se valent : [VMAF](https://github.com/Netflix/vmaf),
+la mesure de Netflix, leur donne de 98,7 à 98,9 sur 100. Seul, `opencl=True` n'apporte ici que 11 %.
+Avec l'encodeur de la puce, la commande va plus de deux fois plus vite :
+
+    qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
+
+Les deux se demandent pourtant à part. `opencl=True` promet de ne rien changer aux images ;
+l'encodeur de la puce, lui, écrit un autre fichier, ici plus gros d'un cinquième. Et chaque
+fabricant a le sien, qui se règle à sa façon : `h264_qsv` chez Intel, `h264_nvenc` chez NVIDIA,
+`h264_amf` chez AMD, `h264_videotoolbox` chez Apple. Nous n'avons essayé que le premier. On
+conseille souvent de le régler par `-global_quality` ; avec notre ffmpeg, de septembre 2026, cette
+option reste sans effet, et c'est `-q:v` qu'il faut employer.
 
 ## Ce qui n'a rien donné
 
