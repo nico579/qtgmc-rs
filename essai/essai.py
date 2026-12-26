@@ -3,12 +3,12 @@
 Lancé par lancer.cmd (Windows) ou lancer.sh (Mac). Chaque programme désentrelace le même match de football, une vidéo
 d'essai publique : au processeur d'abord, puis sur chaque carte. On s'assure que chacun rend bien l'image attendue, on
 écarte ce qui est trop lent, puis on chronomètre des commandes entières, démarrage compris, en retournant l'ordre à
-chaque tour.
+chaque tour. Chacun reprend le match autant de fois qu'il le faut pour travailler une douzaine de secondes : sur un film
+commun, le plus rapide aurait fini avant que sa carte ait passé son examen d'entrée.
 
-    essai.py [IMAGES [TOURS]]
+    essai.py [SECONDES [TOURS]]
 
-IMAGES est la longueur du film des mesures ; sans elle, ou à zéro, l'essai la choisit d'après la machine. TOURS réduit le
-nombre des passages, pour une répétition rapide.
+SECONDES est la durée visée de chaque passage, et TOURS leur nombre : de quoi faire une répétition rapide.
 """
 import ctypes
 import datetime
@@ -36,6 +36,8 @@ FFMPEG = os.path.join(AVS, "ffmpeg.exe") if WINDOWS else shutil.which("ffmpeg")
 VAPOUR = os.path.dirname(importlib.util.find_spec("vapoursynth").origin)
 VSPIPE = os.path.join(VAPOUR, "vspipe.exe" if WINDOWS else "vspipe")
 START = time.time()
+IMAGES = 300  # celles du match, entrelacées ; chacune en donne deux
+SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 12
 os.environ["MVK_CONFIG_LOG_LEVEL"] = "1"  # MoltenVK, sur Mac, ne dit que ses erreurs
 
 
@@ -175,6 +177,7 @@ class Case:
 
     def __init__(self, family, chip, how, make, env=None):
         self.family, self.chip, self.how, self.make, self.env = family, chip, how, make, env or {}
+        self.copies = 1  # combien de fois il reprend le match
         self.name = f"{family}, {chip}" + (f" ({how})" if how else "")
 
 
@@ -200,6 +203,11 @@ def ours(extra=()):
     return make
 
 
+def looped(n):
+    """Le match pour AviSynth, qui le reprend au début autant de fois qu'il le faut pour donner n images."""
+    return f'AviSource("{film("avi")}", audio=false).Loop({-(-n // IMAGES)}).Trim(0, -{n}).AssumeTFF()'
+
+
 def from_ffmpeg(script, sink):
     if sink[0] == "rien":
         out = ["-c", "copy", "-f", "null", "-"]
@@ -214,8 +222,7 @@ def avisynth(name, prefetch, card=False):
     def make(n, preset, sink):
         plugins = ["masktools2.dll", "mvtools2.dll", "RgTools.dll", "nnedi3-clang.dll"] + (["nnedi3cl/NNEDI3CL.dll"] if card else [])
         lines = [f'LoadPlugin("{AVS}/{p}")' for p in plugins] + [f'Import("{AVS}/{s}")' for s in ("Zs_RF_Shared.avsi", "QTGMC.avsi")]
-        lines += [f'AviSource("{film("avi")}", audio=false)', f"Trim(0, -{n})", "AssumeTFF()"]
-        lines += [f'QTGMC(Preset="{preset}", EdiThreads=1' + (', EdiMode="NNEDI3CL")' if card else ")"), f"Prefetch({prefetch})"]
+        lines += [looped(n), f'QTGMC(Preset="{preset}", EdiThreads=1' + (', EdiMode="NNEDI3CL")' if card else ")"), f"Prefetch({prefetch})"]
         return [from_ffmpeg(write(name, lines), sink)]
 
     return make
@@ -225,8 +232,8 @@ def emcodem(name, prefetch):
     """Le QTGMC d'emcodem, tout entier sur la carte."""
 
     def make(n, preset, sink):
-        lines = [f'Import("{TOOLS}/emcodem/QTGMC_gpu_load.avsi")', f'AviSource("{film("avi")}", audio=false)', f"Trim(0, -{n})", "AssumeTFF()"]
-        lines += ["QTGMC_gpu_on()", f'QTGMC(Preset="{preset}")', f"Prefetch({prefetch})"]
+        lines = [f'Import("{TOOLS}/emcodem/QTGMC_gpu_load.avsi")', looped(n), "QTGMC_gpu_on()"]
+        lines += [ f'QTGMC(Preset="{preset}")', f"Prefetch({prefetch})"]
         return [from_ffmpeg(write(name, lines), sink)]
 
     return make
@@ -234,7 +241,7 @@ def emcodem(name, prefetch):
 
 def vapoursynth(**args):
     def make(n, preset, sink):
-        given = dict(src=film(), n=n, preset=preset, work=WORK, **args)
+        given = dict(src=MATCH, n=n, preset=preset, work=WORK, **args)
         requests = given.pop("requests", 0)
         cmd = [VSPIPE, "-c", "y4m", *(["-r", str(requests)] if requests else [])]
         cmd += [x for k, v in given.items() for x in ("-a", f"{k}={v}")] + [os.path.join(TOOLS, "banc.vpy")]
@@ -340,6 +347,11 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def ready(case, reference):
+    """Ce que dure l'examen d'entrée de la carte : trente images rendues en l'attendant, moins les mêmes sans elle."""
+    return run(case, 30, wait=True) - run(reference, 30)
+
+
 def everywhere(case, reference):
     """Avec la carte et sans elle, nos octets doivent être les mêmes pour tous les préréglages."""
     out, wrong = os.path.join(WORK, "prereglage.y4m"), []
@@ -364,7 +376,9 @@ def exam(cases, reference):
         try:
             run(case, 30, sink=("y4m", out), limit=240, wait=True)
             if digest(out) == original:
-                more = " " + everywhere(case, reference) if case.family == "qtgmc" and case is not reference else ""
+                more = ""
+                if case.family == "qtgmc" and case is not reference:
+                    more = f" {everywhere(case, reference)} ; carte prête en {ready(case, reference):.1f} s environ"
                 say(f"   {case.name} : mêmes octets que qtgmc au processeur{more}")
             else:
                 n, level = difference(out, ref)
@@ -383,21 +397,43 @@ def exam(cases, reference):
 # ------------------------------------------------------------------ les mesures
 
 
-def rounds(cases, turns, n, preset="Slower", encoder=None, limit=600):
-    """Images par seconde de chaque cas, l'ordre retourné d'un tour à l'autre. Qui échoue deux fois n'est plus appelé."""
-    result, lost = {c: [] for c in cases}, dict.fromkeys(cases, 0)
+def speed(case, preset, encoder, limit=600):
+    """Images rendues par seconde, la commande entière chronométrée ; rien si elle échoue."""
+    n = IMAGES * case.copies
+    sink = ("mp4", os.path.join(WORK, "sortie.mp4"), encoder) if encoder else ("rien",)
+    try:
+        return 2 * n / run(case, n, preset, sink, limit)
+    except Failed as e:
+        say(f"   {case.name} : échec, {e}")
+        return None
+
+
+def trial(cases, preset="Slower", encoder=None):
+    """La vitesse de chacun sur le match seul. Qui le manque deux fois ne va pas plus loin."""
+    seen = {}
+    for case in cases:
+        case.copies = 1
+        v = speed(case, preset, encoder, 240) or speed(case, preset, encoder, 240)
+        if v:
+            seen[case] = v
+    return seen
+
+
+def rounds(known, turns, preset="Slower", encoder=None):
+    """La vitesse de chacun à chaque tour, l'ordre retourné d'un tour à l'autre. `known`, celle du match seul, dit combien
+    de fois il faut le reprendre pour travailler SECONDS secondes. Qui échoue deux fois n'est plus appelé."""
+    room = most()
+    for case, v in known.items():
+        case.copies = max(1, min(room, round(SECONDS * v / (2 * IMAGES))))
+    prepare(max((c.copies for c in known if c.family == "qtgmc"), default=1))
+    seen = {c: [] for c in known}
     for turn in range(turns):
-        for case in cases if turn % 2 == 0 else cases[::-1]:
-            if lost[case] == 2:
-                continue
-            sink = ("mp4", os.path.join(WORK, "sortie.mp4"), encoder) if encoder else ("rien",)
-            try:
-                result[case].append(2 * n / run(case, n, preset, sink, limit))
-            except Failed as e:
-                lost[case] += 1
-                say(f"   {case.name} : échec, {e}")
+        for case in list(known)[:: 1 if turn % 2 == 0 else -1]:
+            if seen[case].count(None) < 2:
+                seen[case].append(speed(case, preset, encoder))
         print(f"   tour {turn + 1} sur {turns}", flush=True)
-    return {c: v for c, v in result.items() if v}
+    seen = {c: [v for v in vs if v] for c, vs in seen.items()}
+    return {c: vs for c, vs in seen.items() if vs}
 
 
 def table(title, result):
@@ -410,7 +446,7 @@ def table(title, result):
     for c, s in sorted(speed.items(), key=lambda x: -x[1]):
         ratio = f"   qtgmc sur la même sorte de puce va {best[c.chip == 'processeur'] / s:.2f} fois sa vitesse" if c.family != "qtgmc" and best.get(c.chip == "processeur") else ""
         say(f"   {s:7.1f}  {c.name}{ratio}")
-    say("   détail : " + " ; ".join(f"{c.name} " + "/".join(f"{x:.1f}" for x in v) for c, v in result.items()), screen=False)
+    say("   détail : " + " ; ".join(f"{c.name} " + "/".join(f"{x:.1f}" for x in v) + f" (match × {c.copies})" for c, v in result.items()), screen=False)
     RAW[title] = {c.name: v for c, v in result.items()}
 
 
@@ -452,24 +488,29 @@ def calm():
     say(f"charge avant de commencer : {busy:.0f} % du processeur")
 
 
-def prepare(copies):
-    """Le match, mis plusieurs fois bout à bout : en y4m, et en AVI brut pour AviSynth, qui ne lit pas l'y4m."""
-    with open(MATCH, "rb") as f:
+def prepare(copies=1):
+    """Le film que lit qtgmc : le match, mis bout à bout. Les autres savent le reprendre eux-mêmes au début."""
+    with open(MATCH, "rb") as f, open(film(), "ab") as out:
         head = f.readline()
-        body = f.tell()
-        with open(film(), "wb") as out:
+        if not out.tell():
             out.write(head)
-            for _ in range(copies):
-                f.seek(body)
-                shutil.copyfileobj(f, out, 1 << 24)
-    if WINDOWS:
-        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", film(), "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vtag", "I420", film("avi")], check=True)
+        body = os.path.getsize(MATCH) - len(head)
+        for _ in range((out.tell() - len(head)) // body, copies):
+            f.seek(len(head))
+            shutil.copyfileobj(f, out, 1 << 24)
+    if WINDOWS and not os.path.exists(film("avi")):  # AviSynth ne lit pas l'y4m
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-i", MATCH, "-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-vtag", "I420", film("avi")], check=True)
 
 
-def pick(result, family, on_card):
+def most():
+    """Combien de fois mettre le match bout à bout, au plus : vingt-quatre, si le disque garde deux gigaoctets libres."""
+    return min(24, (shutil.disk_usage(WORK).free + os.path.getsize(film()) - 2 * 10**9) // os.path.getsize(MATCH))
+
+
+def pick(known, family, on_card):
     """Le plus rapide d'une famille, au processeur ou sur une carte."""
-    speed = {c: statistics.median(v) for c, v in result.items() if c.family == family and (c.chip != "processeur") == on_card}
-    return max(speed, key=speed.get) if speed else None
+    them = [c for c in known if c.family == family and (c.chip != "processeur") == on_card]
+    return max(them, key=known.get, default=None)
 
 
 def main():
@@ -521,35 +562,32 @@ def main():
         cases += [Case("vs-jetpack", name, "sneedif", vapoursynth(who="jetpack", card="sneedif", device=i)) for i, name in cards]
 
     say("\n1. Chacun rend-il l'image attendue ? (trente images entrelacées)")
-    prepare(1)
+    prepare()
     cases = exam(cases, cpu)
     if cpu not in cases:
         stop("qtgmc lui-même ne marche pas ici.")
 
     say("\n2. Premier passage, pour écarter les plus lents (images rendues par seconde)")
-    first = rounds(cases, 1, 300, limit=240)
-    table("Premier passage, 600 images", first)
+    first = trial(cases)
+    table("Le match seul, réglage ordinaire (Slower)", {c: [v] for c, v in first.items()})
     kept = [pick(first, f, card) for f in ("qtgmc", "AviSynth+", "emcodem", "havsfunc", "vs-jetpack") for card in (False, True)]
     kept = [c for c in kept if c]
     print("\n   Je garde : " + " ; ".join(c.name for c in kept))
 
-    n = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-    turns = lambda usual: int(sys.argv[2]) if len(sys.argv) > 2 else usual
-    if not n:
-        # Dix secondes au moins pour le plus rapide, une bonne minute au plus pour le plus lent.
-        speeds = [statistics.median(first[c]) for c in kept]
-        n = max(300, 300 * round(min(10 * max(speeds), 75 * min(speeds)) / 600))
-    prepare((n + 299) // 300)
-    say(f"\n3. La mesure, sur {n} images entrelacées, {2 * n} rendues, sortie jetée ; images par seconde, médiane des tours")
-    table("Réglage ordinaire (Slower)", rounds(kept, turns(3), n))
-    table("Réglage rapide (Faster)", rounds(kept, turns(2), n, "Faster"))
+    def turns(usual):
+        return int(sys.argv[2]) if len(sys.argv) > 2 else usual
+
+    say(f"\n3. La mesure, sortie jetée ; images par seconde, médiane des tours ; chaque passage dure {SECONDS:g} secondes au moins")
+    table("Réglage ordinaire (Slower)", rounds({c: first[c] for c in kept}, turns(3)))
+    table("Réglage rapide (Faster)", rounds(trial(kept, "Faster"), turns(2), "Faster"))
     if FFMPEG:
-        table("Vers un mp4, par x264 au processeur", rounds(kept, turns(2), n, encoder=["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"]))
+        x264 = ["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p"]
+        table("Vers un mp4, par x264 au processeur", rounds(trial(kept, encoder=x264), turns(2), encoder=x264))
         for encoder, options in ENCODERS:
             probe = [FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=s=704x576:d=1", *options, "-f", "null", "-"]
             p = subprocess.run(probe, capture_output=True, stdin=subprocess.DEVNULL)
             if p.returncode == 0:
-                table(f"Vers un mp4, encodé par la carte ({encoder})", rounds(kept, turns(2), n, encoder=options))
+                table(f"Vers un mp4, encodé par la carte ({encoder})", rounds(trial(kept, encoder=options), turns(2), encoder=options))
                 break
             said = " ".join(p.stderr.decode("utf-8", "replace").split())[:250]
             say(f"\n{encoder} : pas ici ({said})")

@@ -20,7 +20,8 @@ who, card, preset, device = get("who", "havsfunc"), get("card", ""), get("preset
 if int(get("threads", 0)):
     core.num_threads = int(get("threads"))
 streams = int(get("streams", 0))
-clip = core.bs.VideoSource(get("src"), cachemode=2, cachepath=WORK)[: int(get("n"))]
+clip, n = core.bs.VideoSource(get("src"), cachemode=2, cachepath=WORK), int(get("n"))
+clip = clip.std.Loop(-(-n // len(clip)))[:n]  # un film plus court que n images est repris au début
 
 
 def on_card(clip, field, device=device, **k):

@@ -13,6 +13,6 @@ puce, qtgmc rend exactement les mêmes images que sans elle.
    environ.
 4. Rapporte compte-rendu.txt, qui sera apparu dans le dossier.
 
-Rien ne s'installe, et rien n'est à régler. Il faut 3 Go libres sur le disque pendant l'essai. Si un programme
+Rien ne s'installe, et rien n'est à régler. Il faut 7 Go libres sur le disque pendant l'essai. Si un programme
 échoue, le compte rendu dit pourquoi et l'essai continue. Il ne contient que des mesures, le nom du processeur
 et celui de la puce. Quand c'est fini, le dossier peut être effacé.

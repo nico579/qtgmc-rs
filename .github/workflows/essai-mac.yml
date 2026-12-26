@@ -39,6 +39,6 @@ jobs:
           shasum -a 256 releve/outils/essai.py releve/outils/banc.vpy releve/outils/havs/havsfunc.py "dossier du Mac/lancer.sh"
           rm -r releve
       - name: Répéter l'essai
-        run: sh "dossier du Mac/lancer.sh" 0 1
+        run: sh "dossier du Mac/lancer.sh"
       - run: cat "dossier du Mac/compte-rendu.txt"
         if: always()
