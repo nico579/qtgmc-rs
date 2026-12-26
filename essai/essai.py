@@ -33,6 +33,7 @@ FFMPEG = os.path.join(AVS, "ffmpeg.exe") if WINDOWS else shutil.which("ffmpeg")
 VAPOUR = os.path.dirname(importlib.util.find_spec("vapoursynth").origin)
 VSPIPE = os.path.join(VAPOUR, "vspipe.exe" if WINDOWS else "vspipe")
 START = time.time()
+os.environ["MVK_CONFIG_LOG_LEVEL"] = "1"  # MoltenVK, sur Mac, ne dit que ses erreurs
 
 
 # ------------------------------------------------------------------ le compte rendu
@@ -146,7 +147,7 @@ def vulkan():
     class Create(ctypes.Structure):
         _fields_ = [("type", ctypes.c_int), ("next", ctypes.c_void_p), ("flags", ctypes.c_uint32), ("app", ctypes.POINTER(App)), ("nl", ctypes.c_uint32), ("l", ctypes.c_void_p), ("ne", ctypes.c_uint32), ("e", ctypes.c_void_p)]
 
-    app = App(type=0, name=b"essai", api=(1 << 22) | (1 << 12))
+    app = App(type=0, name=b"essai", api=1 << 22 | 4 << 12)  # MoltenVK n'annonce pas mieux que ce qu'on demande
     instance, count = ctypes.c_void_p(), ctypes.c_uint32()
     if vk.vkCreateInstance(ctypes.byref(Create(type=1, app=ctypes.pointer(app))), None, ctypes.byref(instance)):
         return []
@@ -418,6 +419,9 @@ ENCODERS = [
 
 def load():
     """Ce que la machine fait déjà, sans nous : la part du processeur occupée pendant cinq secondes."""
+    if MAC:
+        said = subprocess.run(["top", "-l", "2", "-n", "0", "-s", "5"], capture_output=True, text=True).stdout
+        return 100 - float(re.findall(r"([\d.]+)% idle", said)[-1])
     if not WINDOWS:
         return 100 * min(1, os.getloadavg()[0] / os.cpu_count())
     seen = []
@@ -492,11 +496,11 @@ def main():
     cpu = Case("qtgmc", "processeur", "", ours())
     cases = [cpu] + [Case("qtgmc", name, "", ours(("opencl=True", f"device={k}"))) for k, (_, name) in enumerate(cards)]
     if WINDOWS:
-        more, fewer = [threads, threads * 3 // 2], [threads // 2, threads]
+        more = [threads, threads * 3 // 2]
         cases += [Case("AviSynth+", "processeur", f"Prefetch {p}", avisynth(f"avs{p}.avs", p)) for p in more]
         for k, (_, name) in enumerate(cards):
-            pin = dict(BOOST_COMPUTE_DEFAULT_DEVICE=name)
-            cases += [Case("AviSynth+", name, f"NNEDI3CL, Prefetch {p}", avisynth(f"cl{k}-{p}.avs", p, True), pin) for p in fewer]
+            pin = dict(BOOST_COMPUTE_DEFAULT_DEVICE=name, BOOST_COMPUTE_DEFAULT_ENFORCE="1")
+            cases += [Case("AviSynth+", name, f"NNEDI3CL, Prefetch {p}", avisynth(f"cl{k}-{p}.avs", p, True), pin) for p in more + [threads * 2]]
         for k, name, version in vk:
             if version >= (1, 3):
                 pin = dict(MVG_VK_DEVICE=name if names.count(name) == 1 else str(k))
@@ -526,7 +530,9 @@ def main():
     if len(sys.argv) > 1:
         n = int(sys.argv[1])
     else:
-        n = min(2400, max(600, 300 * round(12 * statistics.median(first[cpu]) / 600)))
+        # Dix secondes au moins pour le plus rapide, une bonne minute au plus pour le plus lent.
+        speeds = [statistics.median(first[c]) for c in kept]
+        n = max(300, 300 * round(min(10 * max(speeds), 75 * min(speeds)) / 600))
     prepare((n + 299) // 300)
     say(f"\n3. La mesure, sur {n} images entrelacées, {2 * n} rendues, sortie jetée ; images par seconde, médiane des tours")
     table("Réglage ordinaire (Slower)", rounds(kept, 3, n))
