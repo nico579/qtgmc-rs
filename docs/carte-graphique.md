@@ -125,7 +125,7 @@ attendent déjà la puce, en déduit quand elle la rendrait, et ne la lui donne 
 devait la finir plus tard. C'est ainsi que l'on choisit sa file au marché. Une puce rapide prend
 tout. Une puce lente ne prend que ce qu'elle peut faire sans retarder personne, ou rien, et le
 programme le dit ; il lui en redonne une de temps en temps, au cas où elle irait mieux. Freinée
-comme tout à l'heure, elle ne coûte plus rien au match, qui garde l'allure du processeur seul.
+comme tout à l'heure, elle ne coûte plus au match que le temps de la préparer, une demi-seconde.
 
 L'idée n'est pas de nous : [StarPU](https://files.inria.fr/starpu/doc/html/Scheduling.html), une
 bibliothèque de l'Inria, répartit de cette façon les tâches d'un grand calcul entre des processeurs
