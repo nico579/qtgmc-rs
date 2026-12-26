@@ -288,10 +288,10 @@ liste du trieur.
 
 HolyWu l'a supprimée de la même façon, et avant nous :
 [nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk), paru en juillet 2026, trie d'abord les
-pixels, puis ne devine que les difficiles. C'est lui qu'emploie
+pixels, puis ne devine que les difficiles. C'est lui qu'appelle
 [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack), la réécriture qui remplace
-havsfunc. Il lui faut une carte et un pilote qui parlent Vulkan 1.4, ce que la puce du petit
-portable n'offre pas : nous ne l'avons donc pas mesuré.
+havsfunc, quand on lui demande la carte. Il lui faut une carte et un pilote qui parlent Vulkan 1.4,
+ce que la puce du petit portable n'offre pas : nous ne l'avons donc pas mesuré.
 
 NNEDI3CL diffère du nôtre sur deux autres points. Les images y passent l'une après l'autre, plan par
 plan, et le fil qui attend la puce ne dort pas : il tourne à vide, et prend au processeur ce qu'elle
