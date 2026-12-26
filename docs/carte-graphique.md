@@ -108,6 +108,26 @@ La puce sait faire tous les préréglages. Elle laisse au processeur ce qui ne s
 réglant NNEDI3 soi-même : les fenêtres de plus de 16 colonnes (`NNSize` 2, 3 et 6), l'ancien trieur
 (`pscrn=1`), et l'absence de trieur (`pscrn=0`). Le programme le dit, et fait le film quand même.
 
+## Quand la puce est lente
+
+Une puce graphique n'est pas toujours un renfort. Une carte d'entrée de gamme vieille de dix ans, à
+côté de huit cœurs récents, ferait surtout attendre ; et la version 0.3.0 lui confiait toutes les
+images, si lente fût-elle. Nous l'avons vérifié en freinant exprès la puce du petit portable : huit
+fois plus lente, elle menait le match deux fois moins vite que le processeur seul.
+
+L'examen d'entrée sert donc aussi de chronomètre. La puce et un fil du processeur y doublent la même
+image, et l'on garde de chacun le meilleur temps. Si la puce n'en fait pas au moins deux pendant que
+le fil en fait une, on se passe d'elle, et le programme le dit : un fil qui l'attend ne calcule pas,
+et il y perdrait ce qu'elle lui épargne. Si elle en fait six, on ne lui en laisse jamais plus de six
+en main ; celui qui apporterait la septième a plus tôt fait de s'en charger. C'est ainsi que l'on
+choisit sa file au marché, ou que l'on renonce à faire la queue.
+
+Nous avions d'abord écrit une règle plus savante. Elle chronométrait chaque image en chemin et
+choisissait à chacune, comme [StarPU](https://files.inria.fr/starpu/doc/html/Scheduling.html), une
+bibliothèque de l'Inria, répartit les tâches d'un grand calcul. Elle demandait deux fois et demie
+plus de code ; elle n'allait pas plus vite avec une bonne puce, et perdait un peu de temps avec une
+mauvaise, à force de la remettre à l'essai. Nous l'avons retirée.
+
 ## Ce qu'on y gagne
 
 Voici ce que donne un portable de 2018 (Core i3-8130U, deux cœurs, puce UHD 620), le même programme
@@ -133,17 +153,85 @@ On attendrait davantage. Pour une image du match, la puce fait la part de NNEDI3
 millièmes de seconde, et le reste en demande 11 au processeur. S'ils avaient chacun leur énergie,
 ils iraient de front, et une image viendrait toutes les 11 millièmes de seconde. Il en faut 14,
 presque autant que s'ils travaillaient l'un après l'autre : c'est qu'ils se partagent les quinze
-watts du portable. Une carte qui a sa propre alimentation devrait donc mieux faire. Mais elle ne
-passera pas ces 11 millièmes, tant que le reste se fait au processeur : le match n'ira jamais 1,8
-fois plus vite que sans elle.
+watts du portable.
+
+Une carte qui a sa propre alimentation devait donc mieux faire. Nous l'avons cru, et l'essai nous a
+détrompés. Voici le même match sur une station de travail portable de 2017, dont le processeur a
+quatre cœurs (Xeon E3-1505M v6), et la carte sa propre mémoire (Quadro P4000, de NVIDIA) :
+
+| Réglages | Processeur seul (images/s) | Avec la carte | Rapport |
+|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 134,9 | 156,5 | 1,16 |
+| `Preset=Medium` | 255,0 | 344,5 | 1,35 |
+| `Preset=Faster` | 399,3 | 421,1 | 1,05 |
+
+La carte n'y est pour rien. Elle fait sa part en 2,4 millièmes de seconde par image, puis elle
+attend le processeur, à qui le reste en demande 6. Et ce reste ne va guère plus vite avec huit fils
+qu'avec quatre : 6,0 millièmes au lieu de 6,2. C'est qu'il calcule peu et transporte beaucoup. Une
+vingtaine de petites étapes, des moyennes, des flous, des comparaisons, relisent chacune des images
+entières pour en écrire une nouvelle ; pour une seule image rendue, la chaîne écrit ainsi 21
+millions d'octets, trente-cinq fois cette image. Or la machine n'a qu'une barrette de mémoire, dont
+deux fils tirent déjà tout ce qu'elle peut donner, 17 Go par seconde. Les autres, sans doute,
+attendent leur tour.
+
+Ce n'est donc pas une carte plus grosse qu'il faudrait. C'est un reste plus léger, ou qu'on lui
+confie à son tour.
+
+## La puce sait aussi encoder
+
+Tout cela vaut pour la chaîne seule. Or on ne garde guère des images brutes : on écrit un mp4, et
+x264, l'encodeur qu'appelle ffmpeg, demande alors autant de travail que QTGMC. C'est lui aussi qu'il
+faut soulager. La plupart des puces graphiques ont pour cela un circuit tout fait, qui ne prend
+presque rien au processeur, et ffmpeg sait l'employer. Voici le match, sur le petit portable :
+
+| Vers un mp4 | Images/s | Fichier |
+|---|---|---|
+| x264, sans la puce | 27 | 16,8 Mo |
+| x264, avec `opencl=True` | 30 | 16,8 Mo |
+| x264 pressé (`-preset veryfast -crf 16`), sans la puce | 38 | 20,7 Mo |
+| la puce encode (`-c:v h264_qsv -q:v 22`) | 47 | 20,0 Mo |
+| la puce encode, avec `opencl=True` | 62 | 20,0 Mo |
+
+Les réglages sont choisis pour que les images se valent : [VMAF](https://github.com/Netflix/vmaf),
+la mesure de Netflix, leur donne de 98,7 à 98,9 sur 100. Seul, `opencl=True` n'apporte ici que 11 %.
+Avec l'encodeur de la puce, la commande va plus de deux fois plus vite :
+
+    qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
+
+Les deux se demandent pourtant à part. `opencl=True` promet de ne rien changer aux images ;
+l'encodeur de la puce, lui, écrit un autre fichier, ici plus gros d'un cinquième. Et chaque
+fabricant a le sien, qui se règle à sa façon : `h264_qsv` chez Intel, `h264_nvenc` chez NVIDIA,
+`h264_amf` chez AMD, `h264_videotoolbox` chez Apple. Nous n'avons essayé que le premier. On
+conseille souvent de le régler par `-global_quality` ; avec notre ffmpeg, de septembre 2026, cette
+option reste sans effet, et c'est `-q:v` qu'il faut employer.
 
 ## Ce qui n'a rien donné
 
-**La recherche du mouvement.** Nous l'avons portée tout de même, pour en avoir le cœur net. Une
-image demande 655 000 comparaisons de blocs, qui s'enchaînent ; le processeur les fait en 3,5
-millièmes de seconde, et la puce de ce portable en 7,8 au mieux. D'autres s'y prennent autrement :
-ils font partir tous les blocs à la fois, sans attendre leurs voisins, et trouvent d'autres
-vecteurs, donc d'autres images. C'est un choix qui se défend, mais ce n'est plus QTGMC au bit près.
+**La recherche du mouvement.** Nous l'avons écrite pour la carte tout de même, pour en avoir le cœur
+net. Si les blocs s'attendent l'un l'autre, les quatre recherches que demande une image ne
+s'attendent pas, ni celles des images voisines, et la carte peut en mener beaucoup de front. Elle
+trouve alors les vecteurs du processeur, tous, mais elle y met plus de temps que lui. Pour une
+image, il faut 3,7 millièmes de seconde au processeur du petit portable, et une trentaine à sa
+puce ; 1,7 au Xeon, et 2,2 à la Quadro, dans le cas qui lui est le plus favorable. Ce n'est pas de
+comparer les blocs qui coûte : sans lire un seul pixel, la puce du portable y passerait encore 27
+millièmes de seconde. C'est d'enchaîner de petites décisions, dont chacune attend la précédente.
+D'autres s'y prennent autrement : ils font partir tous les blocs à la fois, sans attendre leurs
+voisins, et trouvent d'autres vecteurs, donc d'autres images. C'est un choix qui se défend, mais ce
+n'est plus QTGMC au bit près.
+
+Cet essai nous a appris autre chose. La station de travail a une seconde puce, dans son processeur
+(Intel HD P630), et celle-là a rendu des vecteurs faux, moins d'un sur cent, sans que rien ne le
+signale. Le même programme les trouve tous justes sur les deux autres ; nous ne savons pas si la
+faute est à son pilote, plus ancien, ou à un défaut de nos calculs qui ne se verrait que là. Voilà
+pourquoi une puce passe un examen avant de servir. Celui de NNEDI3, elle le réussit, et elle en rend
+les bons octets. Le programme de cet essai est gardé sous l'étiquette
+[`essai-gpu`](https://github.com/nico579/qtgmc-rs/tree/essai-gpu/src/bin/essai).
+
+**Lui confier davantage.** Resterait à lui donner tout ce qui suit la recherche : les moyennes, le
+réaffûtage, les bornes. Nous ne l'avons pas écrit, mais imité : un programme menait le film
+jusqu'aux vecteurs, pendant qu'un autre faisait faire NNEDI3 à la puce. Le petit portable irait
+ainsi un quart plus vite qu'aujourd'hui, au mieux. Ce n'est pas rien ; mais il y faudrait une
+douzaine d'étapes récrites pour la puce, au bit près, avec tous leurs réglages.
 
 **Des noyaux écrits pour Intel.** Les premiers parlaient la langue de cette puce-là, avec ses
 échanges entre fils et ses lectures par blocs. Ceux d'aujourd'hui sont en OpenCL ordinaire, un pixel
@@ -164,7 +252,7 @@ sert à chaque changement du code.
 
 Pour comparer deux films entiers, on veut que la puce fasse toutes les images, y compris les
 premières. La variable d'environnement `QTGMC_GPU_WAIT`, quelle que soit sa valeur, fait attendre
-qu'elle soit prête. Sous Linux et macOS :
+qu'elle soit prête, puis les lui donne toutes. Sous Linux et macOS :
 
     QTGMC_GPU_WAIT=1 qtgmc soccer_i.y4m puce.y4m opencl=True
     qtgmc soccer_i.y4m processeur.y4m
@@ -177,10 +265,10 @@ et sous Windows, dans l'invite de commandes :
     qtgmc soccer_i.y4m processeur.y4m
     fc /b puce.y4m processeur.y4m
 
-Nous l'avons fait sur une puce Intel, pour ce film et pour 424 autres essais tirés de nos
-[vérifications](verification.md), chacun avec sa vidéo et ses réglages : pas un octet ne change.
-C'est la seule puce que nous ayons essayée à ce jour ; celles de NVIDIA, d'AMD et d'Apple attendent
-leur tour.
+Nous l'avons fait sur la puce Intel du petit portable, pour ce film et pour 424 autres essais tirés
+de nos [vérifications](verification.md), chacun avec sa vidéo et ses réglages ; puis sur les deux
+puces de la station de travail, celle de NVIDIA et celle d'Intel, pour ce film et six préréglages.
+Pas un octet ne change. Les puces d'AMD et d'Apple attendent leur tour.
 
 ## Ceux qui en font davantage
 

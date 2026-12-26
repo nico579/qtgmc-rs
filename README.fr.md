@@ -59,10 +59,13 @@ Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 
 
 **Il sait aussi partager le travail avec la carte graphique**, et les images restent les mêmes, à
 l'octet près. Ajoutez `opencl=True` : même la puce modeste de ce petit portable le fait passer de 52
-à 72 images par seconde. [Une page](docs/carte-graphique.md) dit ce qu'on confie à la carte, et
-comment on sait qu'elle le fait bien. Nous ne l'avons encore essayé que sur une puce d'Intel. Rien
-n'y est pourtant propre à Intel, et le programme fait passer un examen à toute carte avant de lui
-confier le film.
+à 72 images par seconde. C'est sans compter l'encodage ; pour un mp4, [elle peut s'en charger
+aussi](#un-mp4-deux-fois-plus-vite). Une carte plus grosse n'apporte pas davantage : sur une station
+de travail qui a un Xeon et une Quadro P4000, il passe de 135 à 157, car plus de la moitié du
+travail reste au processeur. Avant de lui confier le film, le programme fait passer un examen à la
+carte : elle doit rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe,
+et le dit. [Une page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle
+le fait bien, et ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
@@ -208,6 +211,19 @@ Le nombre d'images ne change pas. S'il reste des dents, essayez `InputType=2 TFF
 Les valeurs sont, pour la plupart, celles que conseille
 [la documentation de -Vit-](http://avisynth.nl/index.php/QTGMC), qui décrit chaque réglage et
 reste la référence.
+
+### Un mp4 deux fois plus vite
+
+```
+qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
+```
+
+Quand on écrit un mp4, x264, l'encodeur, demande autant de travail que QTGMC. Les puces graphiques
+en ont un tout fait, que ffmpeg sait employer. Avec lui et `opencl=True`, le petit portable passe de
+27 à 62 images par seconde ; à qualité égale, le fichier est plus gros d'un cinquième. `h264_qsv`
+est celui d'Intel, le seul que nous ayons essayé. Chez NVIDIA il s'appelle `h264_nvenc`, chez AMD
+`h264_amf`, chez Apple `h264_videotoolbox`, et chacun règle la qualité à sa façon :
+`ffmpeg -h encoder=h264_nvenc`, par exemple, dit laquelle.
 
 ### Essayer avant de lancer
 
