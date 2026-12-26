@@ -270,16 +270,44 @@ de nos [vérifications](verification.md), chacun avec sa vidéo et ses réglages
 puces de la station de travail, celle de NVIDIA et celle d'Intel, pour ce film et six préréglages.
 Pas un octet ne change. Les puces d'AMD et d'Apple attendent leur tour.
 
-## Ceux qui en font davantage
+## La même étape, chez les autres
 
 NNEDI3 a sa version pour cartes graphiques depuis [celle de
-SEt](https://forum.doom9.org/showthread.php?t=169766), écrite en 2013 pour AviSynth. havsfunc, avec
-`opencl=True`, appelle
+SEt](https://forum.doom9.org/showthread.php?t=169766), écrite en 2013 pour AviSynth.
 [NNEDI3CL](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-NNEDI3CL), de HolyWu, qui en
-descend en partie, et qui ne promet pas les octets de znedi3. D'autres ont mis QTGMC tout entier sur
-la carte. [emcodem](https://forum.doom9.org/showthread.php?t=187172) l'a fait pour AviSynth :
-chacune de ses fonctions rend les octets de l'original, et une autre recherche du mouvement, qui
-s'en écarte à dessein, lui donne, sur une grosse carte, des vitesses que le nôtre n'atteint pas. Les
-encodeurs de [rigaya](https://github.com/rigaya/NVEnc) ont leur propre QTGMC, assoupli pour convenir
-à la carte. Notre ambition est plus modeste : ne rien changer aux images, ne rien faire installer,
-et rendre service même à un petit portable.
+descend en partie, sert havsfunc quand on lui demande `opencl=True`.
+[Asd-g](https://github.com/Asd-g/AviSynthPlus-NNEDI3CL) l'a porté pour AviSynth+, où QTGMC l'appelle
+avec `EdiMode="NNEDI3CL"`. C'est le même calcul que le nôtre, organisé autrement, et la différence
+instruit.
+
+Chez HolyWu, un fil de la puce s'occupe de huit pixels voisins, et si un seul est difficile, le
+grand réseau les devine tous les huit. Or la puce mène ses fils par rangs, et tout le rang attend
+celui qui devine. Dans notre match, un pixel absent sur six est difficile ; ainsi groupés, ils
+coûtent à la puce autant que s'il y en avait près d'un sur deux. C'est cette attente que supprime la
+liste du trieur. Ensuite, les images y passent l'une après l'autre, plan par plan, et le fil qui
+attend la puce ne dort pas : il tourne à vide, et prend au processeur ce qu'elle devait lui rendre.
+Enfin, les arrondis sont ceux de la carte : un pixel sur huit sort autrement, sans que l'image y
+gagne ni y perde.
+
+Sur le petit portable, cette étape demande à la puce, démarrage compris, 5 millièmes de seconde par
+image avec notre version, 22 avec celle d'Asd-g et 25 avec celle de HolyWu ; le processeur seul en
+met 8. QTGMC tout entier s'en ressent, au meilleur réglage que nous ayons trouvé pour chacun :
+
+| Réglages ordinaires, en images/s | Processeur seul | Avec la puce |
+|---|---|---|
+| qtgmc | 51 | 65 |
+| QTGMC sous AviSynth+ | 27 | 21 |
+| QTGMC sous VapourSynth, avec havsfunc | 27 | 22 |
+
+Cette puce-là est bien modeste, et ce n'est pas pour elle qu'ils ont écrit. Une forte carte, à côté
+d'un processeur lent, leur rend sans doute de vrais services ; nous ne l'avons pas mesuré.
+
+## Ceux qui en font davantage
+
+D'autres ont mis QTGMC tout entier sur la carte.
+[emcodem](https://forum.doom9.org/showthread.php?t=187172) l'a fait pour AviSynth : chacune de ses
+fonctions rend les octets de l'original, et une autre recherche du mouvement, qui s'en écarte à
+dessein, lui donne, sur une grosse carte, des vitesses que le nôtre n'atteint pas. Les encodeurs de
+[rigaya](https://github.com/rigaya/NVEnc) ont leur propre QTGMC, assoupli pour convenir à la carte.
+Notre ambition est plus modeste : ne rien changer aux images, ne rien faire installer, et rendre
+service même à un petit portable.
