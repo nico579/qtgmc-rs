@@ -123,6 +123,23 @@ pub fn essay(folder: &Path) -> Result<(), String> {
         let (read, copied) = bandwidth(t);
         bench.say(&format!("{t} fils : {read:5.1} en lecture, {copied:5.1} en copie"));
     }
+
+    bench.say("\n8. La recherche du mouvement, si la carte la faisait aussi");
+    let film = film.to_string_lossy();
+    let said = ask_self(&["--recherche", &film, "-", "", "1", "1"], 120.0);
+    bench.say(&said);
+    for (i, name) in cards.iter().enumerate() {
+        // Deux façons de partager un bloc entre les fils, et l'instruction de NVIDIA qui compare quatre octets.
+        let mut variants = vec!["BY_ROWS", ""];
+        if name.contains("NVIDIA") {
+            variants.extend(["FOUR_BYTES,BY_ROWS", "FOUR_BYTES"]);
+        }
+        for variant in variants {
+            let (flights, rounds) = if quick { ("1,4", "2") } else { ("1,4,8,12,16,24,32,48,64", "5") };
+            let said = ask_self(&["--recherche", &film, &i.to_string(), variant, flights, rounds], 180.0);
+            bench.say(&format!("carte {i}, {}\n{said}", if variant.is_empty() { "par colonnes" } else { variant }));
+        }
+    }
     bench.say("\nFini.");
     Ok(())
 }

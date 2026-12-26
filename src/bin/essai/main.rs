@@ -4,6 +4,7 @@
 //! À côté doivent se trouver match.y4m, et deux programmes : qtgmc-0.3.0, celui de la release, que l'on juge ;
 //! et qtgmc, bavard et réglable, qui aide à comprendre (l'un et l'autre en .exe sous Windows).
 
+mod recherche;
 mod second;
 mod variantes;
 
@@ -344,13 +345,17 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--cartes"] => return qtgmc::opencl::describe().iter().for_each(|card| eprintln!("{card}")),
         ["--variante", name, card] => return variantes::tell(name, card.parse().ok()),
+        ["--recherche", film, card, variant, flights, rounds] => {
+            let flights: Vec<usize> = flights.split(',').filter_map(|n| n.parse().ok()).collect();
+            return recherche::tell(Path::new(film), card.parse().ok(), variant, &flights, rounds.parse().unwrap());
+        }
         _ => (),
     }
     let exe = std::env::current_exe().expect("où suis-je ?");
     let folder = exe.parent().expect("un dossier");
     // Le même programme, sous un autre nom, fait le second passage.
     let second = exe.file_stem().is_some_and(|name| name == "essai-2");
-    let (how_long, name) = if second { ("Un quart d'heure", "compte-rendu-2.txt") } else { ("Une dizaine de minutes", "compte-rendu.txt") };
+    let (how_long, name) = if second { ("Une vingtaine de minutes", "compte-rendu-2.txt") } else { ("Une dizaine de minutes", "compte-rendu.txt") };
     println!("{how_long} de calcul. Ne te sers pas de l'ordinateur pendant ce temps, et laisse-le sur secteur.\n");
     match if second { second::essay(folder) } else { essay(folder) } {
         Ok(()) => println!("\nLe compte rendu est dans {name}, à côté du programme."),

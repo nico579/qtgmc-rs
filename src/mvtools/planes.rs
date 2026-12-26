@@ -65,7 +65,7 @@ fn supers(c: &Clip, sub: SubPixel, levels: usize, margin: usize, chroma: bool) -
 pub struct Super {
     /// La pyramide, du niveau le plus fin, seul à connaître les positions entre deux pixels, au plus
     /// grossier.
-    pub(super) levels: Vec<Level>,
+    pub levels: Vec<Level>,
     /// Combien de fois la chroma est plus étroite, et moins haute, que la luma.
     pub(super) xr: usize,
     pub(super) yr: usize,
