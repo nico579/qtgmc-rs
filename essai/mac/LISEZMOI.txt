@@ -1,0 +1,17 @@
+﻿Qui va le plus vite, avec et sans la puce graphique ? Le Mac
+============================================================
+
+Deux programmes désentrelacent le même match de football, une vidéo d'essai publique : qtgmc, et QTGMC sous
+VapourSynth. Chacun passe d'abord au processeur, puis sur la puce graphique. L'essai regarde aussi si, avec la
+puce, qtgmc rend exactement les mêmes images que sans elle.
+
+1. Copie ce dossier sur le disque du Mac, depuis une clé USB. (Reçu par Internet, macOS refuserait de
+   l'ouvrir.)
+2. Branche le secteur et ferme les autres applications.
+3. Ouvre l'application Terminal. Tape sh, puis une espace ; fais glisser le fichier lancer.sh dans la
+   fenêtre, et appuie sur Entrée. Laisse ensuite le Mac tranquille jusqu'à « Fini ».
+4. Rapporte compte-rendu.txt, qui sera apparu dans le dossier.
+
+Rien ne s'installe, et rien n'est à régler. Il faut 3 Go libres sur le disque pendant l'essai. Si un programme
+échoue, le compte rendu dit pourquoi et l'essai continue. Il ne contient que des mesures, le nom du processeur
+et celui de la puce. Quand c'est fini, le dossier peut être effacé.
