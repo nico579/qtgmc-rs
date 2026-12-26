@@ -9,6 +9,8 @@
 //! Les noyaux (`kernels.cl`) refont les calculs du code de base, et doivent rendre ses octets. On ne les
 //! croit pas sur parole : avant de servir, la puce passe un examen (`Engine::examine`). Si elle y échoue, si
 //! elle manque, ou si elle faillit en route, le processeur fait tout, comme sans elle.
+//!
+//! Puisque les octets sont les mêmes, chaque image va à celui des deux qui la rendra le plus tôt (`Pace`).
 
 use super::predict::Network;
 use super::rows::MARGIN;
@@ -17,10 +19,11 @@ use super::{Nnedi3, Params};
 use crate::opencl::{Arg, Buffer, Device, Event, Kernel, Pinned};
 use crate::plane::{Frame, Plane, nearest};
 use crate::simd;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Combien de fils travaillent en groupe : les puces mènent les leurs par rangs de huit à soixante-quatre.
 const GROUP: usize = 64;
@@ -31,6 +34,9 @@ const NAP: Duration = Duration::from_micros(300);
 /// Au bout de tant de sommes, une dizaine de secondes, on se passe d'une puce qui ne répond plus.
 const PATIENCE: usize = 10_000;
 
+/// Combien d'images le processeur fait de suite avant de réessayer, la première fois, une puce qu'il devance.
+const RETRY: usize = 100;
+
 /// La puce, réglée pour un `Params`.
 pub struct Gpu {
     params: Params,
@@ -38,6 +44,7 @@ pub struct Gpu {
     /// Rien, tant qu'elle se prépare.
     engine: OnceLock<Engine>,
     failed: AtomicBool,
+    pace: Mutex<Pace>,
 }
 
 impl Gpu {
@@ -52,7 +59,15 @@ impl Gpu {
         if let Some(gpu) = all.iter().find(|gpu| (&gpu.params, gpu.device) == (params, device)) {
             return gpu.clone();
         }
-        let gpu = Arc::new(Gpu { params: *params, device, engine: OnceLock::new(), failed: AtomicBool::new(false) });
+        // Pour les essais, où la puce doit faire toutes les images.
+        let alone = std::env::var_os("QTGMC_GPU_WAIT").is_some();
+        let gpu = Arc::new(Gpu {
+            params: *params,
+            device,
+            engine: OnceLock::new(),
+            failed: AtomicBool::new(false),
+            pace: Mutex::new(Pace { alone, ..Pace::default() }),
+        });
         all.push(gpu.clone());
         let prepared = gpu.clone();
         let preparation = thread::spawn(move || match prepared.prepare() {
@@ -62,8 +77,7 @@ impl Gpu {
             }
             Err(e) => eprintln!("qtgmc: opencl=True: {e}; the processor does all the work"),
         });
-        // Pour les essais, où la puce doit faire toutes les images.
-        if std::env::var_os("QTGMC_GPU_WAIT").is_some() {
+        if alone {
             let _ = preparation.join();
         }
         gpu
@@ -73,15 +87,101 @@ impl Gpu {
         Engine::new(&self.params, Device::open(self.device)?)
     }
 
-    /// L'image d'une trame, ses plans `planes` doublés, ou rien si la puce ne peut pas s'en charger.
-    pub fn bob(&self, image: &Frame, parity: usize, planes: &[usize]) -> Option<Frame> {
-        let engine = self.engine.get().filter(|_| !self.failed.load(Ordering::Relaxed))?;
-        let bobbed = engine.bob(image, parity, planes).inspect_err(|e| {
-            if !self.failed.swap(true, Ordering::Relaxed) {
-                eprintln!("qtgmc: {e}; the processor goes on alone");
+    /// L'image d'une trame, ses plans `planes` doublés : par la puce, ou par `by_hand`, sur ce fil, quand c'est le
+    /// plus court, ou quand la puce ne peut pas s'en charger.
+    pub fn bob(&self, image: &Frame, parity: usize, planes: &[usize], by_hand: impl FnOnce() -> Frame) -> Frame {
+        if let Some(engine) = self.engine.get().filter(|_| !self.failed.load(Ordering::Relaxed)) {
+            // Pris dans le `if let`, le verrou serait tenu jusqu'au retour de la puce, et arrêterait tout.
+            let ahead = lock(&self.pace).choose();
+            if let Some(ahead) = ahead {
+                let started = Instant::now();
+                let bobbed = engine.bob(image, parity, planes);
+                lock(&self.pace).chip_done(ahead, started.elapsed());
+                match bobbed {
+                    Ok(bobbed) => return bobbed,
+                    Err(e) if !self.failed.swap(true, Ordering::Relaxed) => {
+                        eprintln!("qtgmc: {e}; the processor goes on alone");
+                    }
+                    Err(_) => {}
+                }
+            } else if lock(&self.pace).gives_up() {
+                eprintln!("qtgmc: the {} is slower than this processor, which does most of the work", engine.name);
             }
-        });
-        bobbed.ok()
+        }
+        let started = Instant::now();
+        let bobbed = by_hand();
+        lock(&self.pace).processor_done(started.elapsed());
+        bobbed
+    }
+}
+
+/// Combien de temps une image retient le fil qui l'apporte, selon qu'il la fait lui-même ou qu'il attend la puce.
+///
+/// Cela dépend des deux machines, de la vidéo, et du moment, car un portable ralentit en chauffant : on le mesure
+/// donc en chemin, au lieu de le prédire. L'image va où elle sera finie le plus tôt, comme les tâches de StarPU
+/// (sa stratégie `dm`). Une puce rapide les prend ainsi presque toutes ; une puce lente, ce qu'elle peut en faire
+/// sans retarder personne, ou rien.
+#[derive(Default)]
+struct Pace {
+    /// La puce les fait toutes, si lente soit-elle.
+    alone: bool,
+    /// Les images qu'elle a en main.
+    under_way: usize,
+    /// Le temps que lui ont pris les huit dernières, en secondes.
+    chip: VecDeque<f64>,
+    /// Le temps d'une image au processeur : une moyenne, où la dernière compte pour un quart.
+    processor: Option<f64>,
+    /// Les images que le processeur a prises de suite.
+    refused: usize,
+    /// Les essais de la puce qui n'ont rien changé : chacun double l'attente avant le suivant.
+    retries: usize,
+    /// On a dit qu'elle ne servait guère.
+    said: bool,
+}
+
+impl Pace {
+    /// À qui va la prochaine image ? À la puce, derrière tant d'autres, ou au processeur s'il n'y a rien.
+    fn choose(&mut self) -> Option<usize> {
+        // Le fil qui attend la puce attend aussi son tour de revenir au processeur, parfois longtemps : ce
+        // retard-là n'est pas d'elle, et son meilleur temps le laisse de côté.
+        let chip = self.chip.iter().copied().reduce(f64::min);
+        let sooner = match (chip, self.processor) {
+            // L'image attendra derrière toutes celles qui y sont.
+            (Some(chip), Some(processor)) => chip * (self.under_way + 1) as f64 <= processor,
+            // Tant qu'on ne les a pas vus tous deux à l'œuvre, elle en a une, et lui les autres.
+            _ => self.under_way == 0,
+        };
+        let again = self.refused >= RETRY << self.retries;
+        if !(sooner || again || self.alone) {
+            self.refused += 1;
+            return None;
+        }
+        // Une puce lente retarde encore un peu les images qu'on lui donne à l'essai : on espace ces essais.
+        self.retries = if sooner { 0 } else { (self.retries + 1).min(6) };
+        self.refused = 0;
+        self.under_way += 1;
+        Some(self.under_way - 1)
+    }
+
+    /// La puce ne sert-elle décidément guère ? On ne le dit qu'une fois.
+    fn gives_up(&mut self) -> bool {
+        let now = self.refused == RETRY && !self.said;
+        self.said |= now;
+        now
+    }
+
+    /// La puce a rendu une image, qui en avait `ahead` devant elle.
+    fn chip_done(&mut self, ahead: usize, took: Duration) {
+        self.under_way -= 1;
+        self.chip.push_back(took.as_secs_f64() / (ahead + 1) as f64);
+        if self.chip.len() > 8 {
+            self.chip.pop_front();
+        }
+    }
+
+    fn processor_done(&mut self, took: Duration) {
+        let last = took.as_secs_f64();
+        self.processor = Some(self.processor.map_or(last, |mean| mean + (last - mean) / 4.0));
     }
 }
 
@@ -375,6 +475,87 @@ impl Slot {
 mod tests {
     use super::*;
     use crate::test_util::Lcg;
+
+    /// Les images que prend la puce sur mille, quand il en vient une toutes les `every` ms, et qu'il en faut `chip` à
+    /// la puce, ou `processor` à un fil, pour en faire une.
+    fn share(chip: f64, processor: f64, every: f64) -> usize {
+        let ms = |t: f64| Duration::from_secs_f64(t / 1000.0);
+        let (mut pace, mut now, mut free, mut sent) = (Pace::default(), 0.0, 0.0f64, Vec::new());
+        let mut taken = 0;
+        for _ in 0..1000 {
+            now += every;
+            sent.retain(|&(ahead, start, end)| {
+                if end <= now {
+                    pace.chip_done(ahead, ms(end - start));
+                }
+                end > now
+            });
+            match pace.choose() {
+                Some(ahead) => {
+                    free = free.max(now) + chip;
+                    sent.push((ahead, now, free));
+                    taken += 1;
+                }
+                None => pace.processor_done(ms(processor)),
+            }
+        }
+        taken
+    }
+
+    /// Une puce rapide prend toutes les images ; une puce lente, quelques-unes, à l'essai ; entre les deux, elle
+    /// en prend autant qu'elle peut, et le processeur le reste.
+    #[test]
+    fn each_image_goes_where_it_ends_first() {
+        assert!(share(4.0, 30.0, 14.0) >= 995);
+        assert!((1..10).contains(&share(60.0, 30.0, 14.0)));
+        assert!((450..550).contains(&share(20.0, 30.0, 10.0)));
+    }
+
+    /// Une puce qu'un autre programme retenait revient en grâce au premier essai qui lui réussit.
+    #[test]
+    fn the_chip_gets_another_chance() {
+        let ms = Duration::from_millis;
+        let mut pace = Pace::default();
+        assert_eq!(pace.choose(), Some(0));
+        assert_eq!(pace.choose(), None);
+        pace.processor_done(ms(30));
+        pace.chip_done(0, ms(200));
+        for _ in 1..RETRY {
+            assert_eq!(pace.choose(), None);
+        }
+        assert!(pace.gives_up() && !pace.gives_up());
+        assert_eq!(pace.choose(), Some(0));
+        pace.chip_done(0, ms(5));
+        assert_eq!(pace.choose(), Some(0));
+    }
+
+    /// Quatre fils apportent leurs images en même temps, comme dans un film. Qu'elles aillent à la puce ou au
+    /// processeur, les octets sont les mêmes, et personne n'attend sans fin.
+    #[test]
+    fn threads_share_the_chip() {
+        if Device::open(None).is_err() {
+            return;
+        }
+        let params = Params { nsize: 1, nns: 1, qual: 1, pscrn: 2 };
+        let (gpu, nnedi3) = (Gpu::shared(&params, None), Nnedi3::new(&params).unwrap());
+        let begun = Instant::now();
+        let served = || lock(&gpu.pace).chip.len() == 8;
+        thread::scope(|threads| {
+            for first in 0..4 {
+                let (gpu, nnedi3) = (&gpu, &nnedi3);
+                threads.spawn(move || {
+                    let mut draws = Lcg(first);
+                    while !served() && begun.elapsed() < Duration::from_secs(60) {
+                        let plane = Plane::from_rows(200, 64, |_, row| row.fill_with(|| draws.below(90) as u8));
+                        let image = Frame { planes: vec![plane] };
+                        let by_hand = || image.map_planes(|_, p| nnedi3.bob_plane(p, 1));
+                        assert!(gpu.bob(&image, 1, &[0], by_hand) == by_hand());
+                    }
+                });
+            }
+        });
+        assert!(served());
+    }
 
     /// La puce et le processeur donnent les mêmes octets, avec les réseaux des préréglages et quelques
     /// autres, sur des plans de toutes tailles. Sans puce qui convienne, il n'y a rien à comparer.

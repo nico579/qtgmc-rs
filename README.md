@@ -54,10 +54,12 @@ and anyone can do it again.
 
 **It can also share the work with the graphics card**, and the frames are still the same, byte for
 byte. Add `opencl=True`: even the modest chip of that little laptop takes it from 52 frames a second
-to 72. [One page](docs/carte-graphique.md), in French, tells what the card is given to do, and how
-we know that it does it right. So far we have tried it on an Intel chip only. Nothing in it is
-peculiar to Intel, though, and the program puts any card through an examination before trusting it
-with the film.
+to 72. A larger card does not bring more: on a workstation with a Xeon and a Quadro P4000, it goes
+from 135 to 157, because more than half of the work stays with the processor. The program puts any
+card through an examination before trusting it with the film, then gives it only the frames it would
+finish first, so that a slow one does no harm. [One page](docs/carte-graphique.md), in French, tells
+what the card is given to do, how we know that it does it right, and what holds it back. We have
+tried two Intel chips and one NVIDIA card.
 
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
