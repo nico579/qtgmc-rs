@@ -89,6 +89,15 @@ seconde moitié, et tout est décalé d'un cran. Le greffon regarde donc où l'i
 change : c'est là qu'une paire commence. Et une vidéo qui a vraiment cinquante images différentes
 par seconde se reconnaît au même signe.
 
+Il y en a un second, où nous sommes tombés. Pour suivre le mouvement, QTGMC regarde les images
+d'avant et celles d'après, et c'est par un instant qu'on les nomme à l'hôte. BananaV compte comme le
+montage : à l'instant 4, qui montre l'image 2, il faut lui demander le 6 pour avoir la 3. DaVinci
+Resolve compte en images de la source : le 5 lui suffit pour donner la 3, et au 6 il donne la 4. Le
+greffon croyait donc voir l'image changer à chaque instant ; il prenait la vidéo pour une vraie de
+cinquante images par seconde, et ne rendait qu'une trame sur les deux. Mais Resolve dit aussi, à
+chaque instant, le rang de l'image qu'il montre. Quand un hôte est si obligeant, on l'écoute au lieu
+de deviner.
+
 Natron fait exception. Il laisse un effet doubler la cadence : avec *One per field*, dans le menu
 *Images*, le greffon s'en charge lui-même.
 
@@ -123,6 +132,14 @@ ne suivent pas le même chemin, et un point sur cent mille y est arrondi autreme
 croyait à chaque image que tout avait changé, et recommençait. Un niveau de plus ou de moins ne
 compte plus.
 
+DaVinci Resolve nous en a joué un autre. Avant un export, il fait un aperçu : une douzaine d'images,
+qu'il fait rendre à rebours. Si l'on en demande une au-delà, il redonne la dernière qu'il a, sans le
+dire. Le greffon crut donc que neuf images de suite n'en faisaient qu'une, et calcula d'avance sur
+cette foi. À l'export, Resolve donnait les bonnes. Le greffon vit bien qu'elles avaient changé, mais
+il reprit la même chaîne, avec tout ce qu'elle avait calculé de faux, et le film resta figé un tiers
+de seconde. Désormais une chaîne prise en défaut ne sert plus. Et quand une image est en tout point
+celle d'à côté, on la redemande, jusqu'à ce que l'hôte la montre lui-même.
+
 ### Les copies
 
 Un logiciel fait volontiers plusieurs copies d'un même effet, une par fil. Quand BananaV écrit un
@@ -132,13 +149,31 @@ les copies qui regardent le même endroit du même film s'en partagent une. On r
 pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient un
 demi-gigaoctet, et cinq fois plus en 1080i.
 
+### Qui attend qui
+
+Pour que deux fils n'écrivent pas ensemble au même endroit, on y met un verrou : le second attend
+que le premier ait fini. Or DaVinci Resolve prépare ses images dans un fil, et les rend dans un
+autre. Au premier essai, celui qui rendait nous demandait une image ; le greffon fermait son verrou,
+et demandait à Resolve la voisine dont il avait besoin. Celui qui préparait devait la fournir, mais
+il voulait d'abord nous interroger sur la suite, et trouvait le verrou fermé. Chacun attendait
+l'autre. L'export restait à sa première image, et la machine ne faisait rien. Edsger Dijkstra
+appelait cela [l'étreinte mortelle][ewd123], dans un texte publié en 1968 où il montrait déjà
+comment s'en garder.
+
+Pour nous, une règle suffit : ne garder aucun verrou pendant qu'on demande quelque chose à l'hôte.
+Nos essais n'avaient rien vu, parce que le logiciel de montage qu'ils jouent ne faisait qu'une chose
+à la fois. Il en fait maintenant deux.
+
+[ewd123]: https://www.cs.utexas.edu/~EWD/transcriptions/EWD01xx/EWD123.html
+
 ### Dans quels logiciels
 
 | Logiciel | |
 |---|---|
+| DaVinci Resolve 20.3.2, version gratuite, sous Windows | essayé |
 | Natron 2.5.0 | essayé |
 | BananaV 0.4.0 | essayé |
-| DaVinci Resolve, VEGAS Pro, Nuke, Fusion | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
+| VEGAS Pro, Nuke, Fusion, Baselight | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
 | Kdenlive, Shotcut | impossible : leur moteur commun, MLT, ne donne à un effet que l'image du moment |
 
 Si vous vous servez de l'un des autres, [dites-nous](https://github.com/nico579/qtgmc-rs/issues) ce
@@ -215,9 +250,14 @@ empreintes.
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
 déjà à 55 décibels de sa source ; avec nous, il est à 49,5 décibels des images du programme en
-`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. Les essais de `cargo test -p qtgmc-plugin`
-jouent eux-mêmes le logiciel de montage : ils coupent un clip au milieu d'une image, changent la
-source en cours de route, demandent un réglage impossible, font deux copies de l'effet.
+`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. DaVinci Resolve compte en nombres à virgule,
+mais il éclaircit l'image de trois millièmes avant de nous la donner : un film exporté de là est à
+51 décibels de celui du programme.
+
+Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
+clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
+font deux copies de l'effet, comptent les voisines à la façon de Resolve, en donnent de fausses dans
+un aperçu, et rendent une image pendant que l'autre attend.
 
 ## Ce qu'il ne fait pas
 
