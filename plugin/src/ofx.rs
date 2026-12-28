@@ -9,10 +9,11 @@
 //! - `colour` : et il les veut en rouge, vert et bleu.
 //!
 //! Reste une difficulté : on peut changer quelque chose en amont, l'étalonnage par exemple, sans que l'hôte nous en
-//! prévienne. Or nous gardons en mémoire ce que nous avons calculé des images d'avant. On retient donc une empreinte de
-//! chacune, on la compare à ce que l'hôte montre à présent, et l'on repart de zéro si elle a changé.
+//! prévienne. Or nous gardons en mémoire ce que nous avons calculé des images d'avant. On compare donc ce que l'hôte
+//! montre à présent à ce qu'il avait montré, et l'on repart de zéro si cela a changé.
 
 mod api;
+mod chains;
 mod colour;
 mod image;
 #[cfg(test)]
@@ -23,17 +24,18 @@ use api::{
     EffectSuite, FAILED, Handle, Host, MISSING_HOST_FEATURE, MessageSuite, OK, ParameterSuite, Plugin, PropertySuite,
     Props, REPLY_DEFAULT, Status,
 };
+use chains::Purpose;
 use colour::Matrix;
 use image::{FORMAT, Image, Layout};
 use qtgmc::hosted::{self, Hosted};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_int};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use timing::Timing;
 
 static PLUGIN: Plugin = Plugin {
@@ -66,7 +68,7 @@ struct Menu {
     default: c_int,
 }
 
-const MENUS: [Menu; 4] = [
+const MENUS: [Menu; 5] = [
     Menu {
         name: c"preset",
         label: c"Preset",
@@ -98,7 +100,8 @@ const MENUS: [Menu; 4] = [
         name: c"frameRate",
         label: c"Images",
         hint: c"One image per field gives the smoothest motion, but the timeline must run at twice the frame rate of \
-                the video: 50 for 25, 59.94 for 29.97. Automatic looks at the timeline.",
+                the video: 50 for 25, 59.94 for 29.97. Automatic looks at the timeline. In Natron, One per field \
+                doubles the frame rate by itself.",
         choices: &[c"Automatic", c"One per field", c"One per frame"],
         default: 0,
     },
@@ -109,12 +112,21 @@ const MENUS: [Menu; 4] = [
         choices: &[c"Automatic", c"Rec. 601", c"Rec. 709"],
         default: 0,
     },
+    Menu {
+        name: c"light",
+        label: c"Light",
+        hint: c"Editors show the video's own values. Compositing programs, and some 32-bit projects, turn them into \
+                linear light, where dark tones would be lost. Automatic knows that Natron and Nuke do.",
+        choices: &[c"Automatic", c"As in the video", c"Linear"],
+        default: 0,
+    },
 ];
 /// Leurs rangs.
 const PRESET: usize = 0;
 const FIELD_ORDER: usize = 1;
 const FRAME_RATE: usize = 2;
 const MATRIX: usize = 3;
+const LIGHT: usize = 4;
 
 const SETTINGS: &CStr = c"settings";
 const OPENCL: &CStr = c"opencl";
@@ -128,6 +140,10 @@ struct Suites {
     effect: &'static EffectSuite,
     parameter: &'static ParameterSuite,
     message: Option<&'static MessageSuite>,
+    /// D'ordinaire, cet hôte compte en lumière, et non en nombres de la vidéo.
+    linear: bool,
+    /// Il laisse un effet changer la cadence.
+    sets_rate: bool,
 }
 
 /// L'hôte, qui se présente avant toute action.
@@ -164,17 +180,14 @@ fn act(action: &CStr, effect: Handle, in_args: Handle, out_args: Handle) -> Resu
         b"OfxImageEffectActionDescribeInContext" => describe_in_context(&suites, effect),
         b"OfxActionCreateInstance" => Instance::create(suites, effect),
         b"OfxActionDestroyInstance" => Instance::destroy(&suites, effect),
-        b"OfxImageEffectActionGetClipPreferences" => {
-            // Un même instant de la source donne deux images différentes : l'hôte ne doit pas réemployer la première.
-            props(out_args).set_int(c"OfxImageEffectFrameVarying", 1);
-            props(out_args).set_text(c"OfxImageClipPropFieldOrder", 0, c"OfxFieldNone");
-            Ok(OK)
-        }
+        b"OfxImageEffectActionGetClipPreferences" => instance()?.clip_preferences(props(out_args)),
+        b"OfxImageEffectActionGetTimeDomain" => instance()?.time_domain(props(out_args)),
         b"OfxImageEffectActionGetFramesNeeded" => instance()?.frames_needed(props(in_args), props(out_args)),
-        b"OfxImageEffectActionIsIdentity" => is_identity(props(in_args), props(out_args)),
+        b"OfxImageEffectActionIsIdentity" => instance()?.is_identity(props(in_args), props(out_args)),
         b"OfxImageEffectActionRender" => instance()?.render(props(in_args)),
         b"OfxActionPurgeCaches" => {
             lock(&instance()?.state).made = None;
+            chains::tidy();
             Ok(OK)
         }
         _ => Ok(REPLY_DEFAULT),
@@ -200,7 +213,10 @@ fn load() -> Result<Status, Status> {
             return Err(MISSING_HOST_FEATURE);
         }
         let message = suite(c"OfxMessageSuite", 2).cast::<MessageSuite>().as_ref();
-        *lock(&SUITES) = Some(Suites { property, effect, parameter, message });
+        let name = abilities.text(c"OfxPropName").unwrap_or_default().to_lowercase();
+        let linear = name.contains("natron") || name.contains("nuke");
+        let sets_rate = abilities.int(c"OfxImageEffectPropSetableFrameRate", 0) == Some(1);
+        *lock(&SUITES) = Some(Suites { property, effect, parameter, message, linear, sets_rate });
     }
     crate::stay_loaded();
     Ok(OK)
@@ -243,6 +259,8 @@ fn describe(suites: &Suites, effect: Handle) -> Result<Status, Status> {
     // l'effet qu'il a de fils, et aucune ne verrait le film se dérouler. Dans l'ordre, tout de même, de préférence.
     props.set_text(c"OfxImageEffectPluginRenderThreadSafety", 0, c"OfxImageEffectRenderFullySafe");
     props.set_int(c"OfxImageEffectPluginPropHostFrameThreading", 0);
+    // Dans un montage entrelacé, une seule fois par image : la nôtre n'a plus de trames.
+    props.set_int(c"OfxImageEffectPluginPropFieldRenderTwiceAlways", 0);
     props.set_int(c"OfxImageEffectInstancePropSequentialRender", 2);
     Ok(OK)
 }
@@ -281,17 +299,6 @@ fn describe_in_context(suites: &Suites, effect: Handle) -> Result<Status, Status
     Ok(OK)
 }
 
-/// Quand l'hôte montre l'image en petit pour aller plus vite, ses lignes ne sont plus celles des trames : il n'y a rien
-/// à désentrelacer, et il peut prendre la source telle quelle.
-fn is_identity(in_args: Props, out_args: Props) -> Result<Status, Status> {
-    if is_full_size(in_args) {
-        return Ok(REPLY_DEFAULT);
-    }
-    out_args.set_text(c"OfxPropName", 0, c"Source");
-    out_args.set_double(c"OfxPropTime", 0, in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?);
-    Ok(OK)
-}
-
 fn is_full_size(in_args: Props) -> bool {
     (0..2).all(|i| in_args.double(c"OfxImageEffectPropRenderScale", i).is_none_or(|scale| scale == 1.0))
 }
@@ -310,7 +317,7 @@ struct Instance {
 
 #[derive(Default)]
 struct State {
-    /// La chaîne en service, et ce pour quoi on l'a montée.
+    /// La chaîne dont on se sert, et ce qu'on sait du clip.
     made: Option<Made>,
     /// Jusqu'où il faut lire dans la source, et ce qui l'a décidé : on ne le mesure qu'une fois.
     reach: Option<Reach>,
@@ -359,22 +366,40 @@ impl Wish {
     }
 }
 
-/// Une chaîne montée pour ce clip, ces réglages et cette taille.
-struct Made {
+/// Ce que montre l'hôte à un instant, et ce qu'on lui demande d'en faire.
+struct Moment {
     wish: Wish,
-    layout: Layout,
+    rate: f64,
     range: (f64, f64),
+    time: f64,
+    layout: Layout,
     matrix: Matrix,
+    now: Frame,
+}
+
+/// Ce qu'on sait du clip, et la chaîne dont on se sert.
+struct Made {
+    purpose: Purpose,
+    range: (f64, f64),
     timing: Timing,
     /// A-t-on vu l'image changer, et donc où commence chacune ?
     sure: bool,
     /// La source est entrelacée : elle donne une image par trame, donc deux par image.
     interlaced: bool,
-    hosted: Hosted,
+    chain: Weak<Hosted>,
     /// L'empreinte de chaque image de la source déjà vue. Si l'une a changé, ce qu'on en a calculé ne vaut plus rien.
+    /// Elle ne sert que pour celles qu'on n'a plus en main : les autres, on les compare elles-mêmes.
     seen: HashMap<usize, u64>,
     /// Les dernières images rendues.
     recent: VecDeque<usize>,
+}
+
+impl Made {
+    /// L'image de la source que montre cet instant, et le rang de celle qu'on en rend.
+    fn position(&self, time: f64) -> (usize, usize) {
+        let (image, field) = self.timing.position(time);
+        (image, if self.interlaced && self.timing.twice { 2 * image + field } else { image })
+    }
 }
 
 /// Combien on en retient. C'est aussi de combien d'images un hôte à plusieurs fils peut les demander en désordre.
@@ -422,6 +447,7 @@ impl Instance {
             props.set_pointer(INSTANCE, null_mut());
             // SAFETY : comme pour `of` ; plus personne ne s'en sert.
             drop(unsafe { Box::from_raw(ours.cast::<Instance>()) });
+            chains::tidy();
         }
         Ok(OK)
     }
@@ -459,13 +485,60 @@ impl Instance {
         Ok((clip.double(c"OfxImageEffectPropFrameRate", 0).unwrap_or(0.0), range))
     }
 
+    /// Est-ce à nous de doubler la cadence ? Il faut qu'on le demande, et que l'hôte le permette.
+    fn doubles(&self, wish: &Wish) -> bool {
+        self.suites.sets_rate && wish.menus[FRAME_RATE] == 1 && wish.params().is_ok_and(|p| p.interlaced)
+    }
+
+    fn clip_preferences(&self, out_args: Props) -> Result<Status, Status> {
+        // Un même instant de la source donne deux images différentes : l'hôte ne doit pas réemployer la première.
+        out_args.set_int(c"OfxImageEffectFrameVarying", 1);
+        out_args.set_text(c"OfxImageClipPropFieldOrder", 0, c"OfxFieldNone");
+        if self.doubles(&self.wish()?) {
+            out_args.set_double(c"OfxImageEffectPropFrameRate", 0, 2.0 * self.span()?.0);
+        }
+        Ok(OK)
+    }
+
+    /// De quand à quand l'effet a des images. S'il ne change pas la cadence, l'hôte le sait sans nous.
+    fn time_domain(&self, out_args: Props) -> Result<Status, Status> {
+        if !self.doubles(&self.wish()?) {
+            return Ok(REPLY_DEFAULT);
+        }
+        let (_, (first, last)) = self.span()?;
+        out_args.set_double(c"OfxImageEffectPropFrameRange", 0, first);
+        out_args.set_double(c"OfxImageEffectPropFrameRange", 1, first + 2.0 * (last - first) + 1.0);
+        Ok(OK)
+    }
+
+    /// À quel instant de la source correspond celui qu'on rend : le même, sauf si nous doublons la cadence.
+    fn source_time(&self, time: f64) -> Result<f64, Status> {
+        if !self.doubles(&self.wish()?) {
+            return Ok(time);
+        }
+        let timing = Timing::doubled(self.span()?.1.0);
+        Ok(timing.time_of(timing.position(time).0))
+    }
+
+    /// Quand l'hôte montre l'image en petit pour aller plus vite, ses lignes ne sont plus celles des trames : il n'y a
+    /// rien à désentrelacer, et il peut prendre la source telle quelle.
+    fn is_identity(&self, in_args: Props, out_args: Props) -> Result<Status, Status> {
+        if is_full_size(in_args) {
+            return Ok(REPLY_DEFAULT);
+        }
+        let time = self.source_time(in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?)?;
+        out_args.set_text(c"OfxPropName", 0, c"Source");
+        out_args.set_double(c"OfxPropTime", 0, time);
+        Ok(OK)
+    }
+
     /// Les instants dont on aura besoin pour rendre celui-ci. Les réglages disent combien d'images de la source ; dans
     /// un montage rapide, chacune prend deux instants.
     fn frames_needed(&self, in_args: Props, out_args: Props) -> Result<Status, Status> {
         const RANGE: &CStr = c"OfxImageClipPropFrameRange_Source";
-        let time = in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?;
+        let time = self.source_time(in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?)?;
         let (wish, (rate, (first, last))) = (self.wish()?, self.span()?);
-        let per_field = wish.is_per_field(rate);
+        let (per_field, doubles) = (wish.is_per_field(rate), self.doubles(&wish));
         let mut state = lock(&self.state);
         let known = state.reach.take().filter(|reach| (&reach.wish, reach.per_field) == (&wish, per_field));
         let reach = match known {
@@ -477,7 +550,7 @@ impl Instance {
             },
         };
         // Et un instant de plus de chaque côté, pour voir où l'image change.
-        let step = if per_field { 2.0 } else { 1.0 };
+        let step = if per_field && !doubles { 2.0 } else { 1.0 };
         let (from, to) = (time - step * reach.before as f64 - 1.0, time + step * reach.after as f64 + 1.0);
         state.reach = Some(reach);
         out_args.set_double(RANGE, 0, from.max(first).min(time));
@@ -492,13 +565,15 @@ impl Instance {
     fn render(&self, in_args: Props) -> Result<Status, Status> {
         let time = in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?;
         let output = self.image(self.output, time).ok_or(FAILED)?;
-        let shown = self.image(self.source, time).ok_or_else(|| "the source gives no image".to_string());
+        let shown = self.image(self.source, self.source_time(time)?);
+        let shown = shown.ok_or_else(|| "the source gives no image".to_string());
         let done = shown.and_then(|shown| {
             if !is_full_size(in_args) {
                 return output.write(&shown, None);
             }
-            let (frame, matrix) = self.frame_at(&mut lock(&self.state).made, time, &shown)?;
-            output.write(&shown, Some((&frame, &matrix)))
+            let moment = self.moment(time, &shown)?;
+            let frame = self.frame_at(&mut lock(&self.state).made, &moment)?;
+            output.write(&shown, Some((&frame, &moment.matrix)))
         });
         match (&done, self.suites.message) {
             (Ok(()), Some(message)) => {
@@ -515,110 +590,161 @@ impl Instance {
         done.map(|()| OK).map_err(|_| FAILED)
     }
 
-    /// L'image à rendre à l'instant `time`, où l'hôte montre `shown`.
-    fn frame_at(&self, kept: &mut Option<Made>, time: f64, shown: &Image) -> Result<(Arc<Frame>, Matrix), String> {
+    /// Ce que montre l'hôte à l'instant `time`, et ce qu'on lui demande d'en faire.
+    fn moment(&self, time: f64, shown: &Image) -> Result<Moment, String> {
         let mute = |_: Status| "the editor does not say what to do".to_string();
         let (wish, (rate, range)) = (self.wish().map_err(mute)?, self.span().map_err(mute)?);
-        // Au besoin, on s'y reprend avec une chaîne neuve.
+        let hd = match wish.menus[MATRIX] {
+            0 => shown.layout.h > 576,
+            choice => choice == 2,
+        };
+        let linear = match wish.menus[LIGHT] {
+            0 => self.suites.linear,
+            choice => choice == 2,
+        };
+        let matrix = Matrix::new(hd, shown.layout.is_byte(), linear);
+        Ok(Moment { wish, rate, range, time, layout: shown.layout, matrix, now: shown.read(&matrix) })
+    }
+
+    /// L'image à rendre à cet instant.
+    fn frame_at(&self, kept: &mut Option<Made>, moment: &Moment) -> Result<Arc<Frame>, String> {
+        // On reprend la chaîne d'avant, tant que rien n'a changé.
+        if let Some(made) = kept.as_mut()
+            && self.suits(made, moment)
+            && let Some(chain) = chains::again(&made.chain, made.position(moment.time).1)
+            && let Some(frame) = self.frame_of(made, &chain, moment)?
+        {
+            return Ok(frame);
+        }
+        let (made, params) = self.make(moment)?;
+        let made = kept.insert(made);
         for fresh in [false, true] {
-            let same = |made: &Made| (&made.wish, made.layout, made.range) == (&wish, shown.layout, range);
-            let made = match kept.take().filter(|made| !fresh && same(made)) {
-                Some(made) => made,
-                None => self.make(&wish, shown.layout, rate, range, time)?,
-            };
-            let made = kept.insert(made);
-            if let Some(frame) = self.frame_of(made, rate, time, shown)? {
-                return Ok((frame, made.matrix));
+            let (image, n) = made.position(moment.time);
+            let chain = chains::open(&made.purpose, &params, n, (image, &moment.now), fresh)?;
+            (made.chain, made.seen, made.recent) = (Arc::downgrade(&chain), HashMap::new(), VecDeque::new());
+            if let Some(frame) = self.frame_of(made, &chain, moment)? {
+                return Ok(frame);
             }
         }
         Err("the source changes at every look".into())
     }
 
-    /// Monte la chaîne qui convient à ce que montre l'hôte à l'instant `time`.
-    fn make(&self, wish: &Wish, layout: Layout, rate: f64, range: (f64, f64), time: f64) -> Result<Made, String> {
-        // Un réglage impossible se dit avant qu'on demande quoi que ce soit : l'hôte n'a rien préparé.
+    /// Ce qu'on avait monté convient-il encore ?
+    fn suits(&self, made: &mut Made, moment: &Moment) -> bool {
+        let purpose = &made.purpose;
+        if (&purpose.wish, purpose.layout, made.range) != (&moment.wish, moment.layout, moment.range) {
+            return false;
+        }
+        if !made.sure {
+            let (timing, sure) = self.guess(moment);
+            if sure && timing != made.timing {
+                return false;
+            }
+            made.sure = sure;
+        }
+        true
+    }
+
+    /// Ce qu'il faut monter pour ce que montre l'hôte à cet instant.
+    fn make(&self, moment: &Moment) -> Result<(Made, Params), String> {
+        let wish = &moment.wish;
+        // Un réglage impossible se dit avant qu'on demande d'autres images : l'hôte n'a rien préparé.
         wish.params()?;
-        let hd = match wish.menus[MATRIX] {
-            0 => layout.h > 576,
-            choice => choice == 2,
-        };
-        let matrix = Matrix::new(hd, layout.is_byte());
-        let (timing, sure) = self.guess(wish, &matrix, rate, range, time);
+        let (timing, sure) = self.guess(moment);
         let mut p = wish.params_for(timing.twice)?;
         if wish.menus[FIELD_ORDER] == 0 && !p.given.contains_key("tff") {
             let order = self.source_props().ok().and_then(|clip| clip.text(c"OfxImageClipPropFieldOrder"));
             p.tff = Some(order.as_deref() != Some("OfxFieldLower"));
         }
-        let hosted = Hosted::new(layout.format(), (25, 1), timing.count(range.1), &p)?;
-        let (wish, interlaced) = (wish.clone(), p.interlaced);
+        let purpose = Purpose {
+            wish: wish.clone(),
+            layout: moment.layout,
+            per_field: timing.twice,
+            tff: p.tff == Some(true),
+            len: timing.count(moment.range.1),
+        };
+        let (range, interlaced, chain) = (moment.range, p.interlaced, Weak::new());
         let (seen, recent) = (HashMap::new(), VecDeque::new());
-        Ok(Made { wish, layout, range, matrix, timing, sure, interlaced, hosted, seen, recent })
+        Ok((Made { purpose, range, timing, sure, interlaced, chain, seen, recent }, p))
     }
 
     /// Où se trouve la source dans le temps du montage, d'après sa cadence et trois instants qui se suivent.
-    fn guess(&self, wish: &Wish, matrix: &Matrix, rate: f64, range: (f64, f64), time: f64) -> (Timing, bool) {
-        let per_field = wish.is_per_field(rate);
-        let look = |time: f64| {
+    fn guess(&self, moment: &Moment) -> (Timing, bool) {
+        let (time, range) = (moment.time, moment.range);
+        if self.doubles(&moment.wish) {
+            return (Timing::doubled(range.0), true);
+        }
+        let per_field = moment.wish.is_per_field(moment.rate);
+        let changed = |time: f64| {
             let within = per_field && (range.0..=range.1).contains(&time);
-            within.then(|| self.image(self.source, time)).flatten().map(|image| image.read(matrix))
+            let there = within.then(|| self.image(self.source, time)).flatten()?;
+            Some(!looks_like(&there.read(&moment.matrix), &moment.now))
         };
-        let (before, now, after) = (look(time - 1.0), look(time), look(time + 1.0));
-        let changed = |a: &Option<Frame>, b: &Option<Frame>| Some(a.as_ref()? != b.as_ref()?);
-        let changes = [changed(&before, &now), changed(&now, &after)];
-        let (timing, sure) = Timing::guess(range.0, per_field, time, changes);
+        let (timing, sure) = Timing::guess(range.0, per_field, time, [changed(time - 1.0), changed(time + 1.0)]);
         // On demande deux images par image : même si la source en a déjà cinquante, on les fait.
-        let forced = wish.menus[FRAME_RATE] == 1 && !timing.twice;
+        let forced = moment.wish.menus[FRAME_RATE] == 1 && !timing.twice;
         if forced { (Timing::new(range.0, true), true) } else { (timing, sure) }
     }
 
-    /// L'image de cet instant, où l'hôte montre `shown` ; ou rien, si la source n'est plus celle qu'on connaissait.
-    fn frame_of(&self, made: &mut Made, rate: f64, time: f64, shown: &Image) -> Result<Option<Arc<Frame>>, String> {
-        if !made.sure {
-            let (timing, sure) = self.guess(&made.wish, &made.matrix, rate, made.range, time);
-            if sure && timing != made.timing {
-                return Ok(None);
-            }
-            made.sure = sure;
-        }
-        let (timing, matrix) = (made.timing, made.matrix);
-        let (image, field) = timing.position(time);
-        let n = if made.interlaced && timing.twice { 2 * image + field } else { image };
-        let plan = made.hosted.plan(n);
+    /// L'image de cet instant ; ou rien, si la source n'est pas celle que connaît cette chaîne.
+    fn frame_of(&self, made: &mut Made, chain: &Hosted, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
+        let (image, n) = made.position(moment.time);
+        let plan = chain.plan(n);
+        let mut loan = chain.lend(plan.sources.clone());
 
         // Quand le film se déroule, on ne compare que l'image du moment : les autres ont eu ou auront leur tour. Sinon,
         // l'hôte y revient peut-être parce qu'on a changé quelque chose, et l'on revoit toutes celles qu'on connaît.
         let near = made.recent.back().is_some_and(|last| last.abs_diff(n) <= RECENT);
-        let looks = if near && !made.recent.contains(&n) { image..image + 1 } else { plan.sources.clone() };
-        let known: Vec<_> = looks.filter(|n| made.seen.contains_key(n)).collect();
+        let unrolls = near && !made.recent.contains(&n);
         made.recent.push_back(n);
         if made.recent.len() > RECENT {
             made.recent.pop_front();
         }
 
-        let mut changed = false;
-        let mut look = |n: usize| {
-            let frame = if n == image {
-                shown.read(&matrix)
-            } else {
-                // Au bout du clip, certains hôtes promettent une image de trop : on répète alors la dernière.
-                let mut near = (n.saturating_sub(4)..=n).rev();
-                let found = near.find_map(|n| self.image(self.source, timing.time_of(n)));
-                found.ok_or_else(|| format!("the editor gives no image {n}"))?.read(&matrix)
-            };
-            let print = fingerprint(&frame);
-            changed |= *made.seen.entry(n).or_insert(print) != print;
-            if changed { Err("the source has changed".to_string()) } else { Ok(frame) }
-        };
-        let mut looked = BTreeMap::new();
-        let done = known.into_iter().try_for_each(|n| look(n).map(|frame| drop(looked.insert(n, frame))));
-        let done = done.and_then(|()| {
-            if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
-                return Err("stopped".into());
+        for i in plan.sources.clone() {
+            // Celles qu'apporte une autre copie de l'effet, on les regarde une fois aussi : voit-elle le même film ?
+            let known = loan.get(i).is_some() && made.seen.contains_key(&i);
+            if known && unrolls && i != image {
+                continue;
             }
-            made.hosted.render(&plan, |n| looked.remove(&n).map_or_else(|| look(n), Ok))
-        });
-        if changed { Ok(None) } else { done.map(Some) }
+            let ours = if i == image { moment.now.clone() } else { self.source_image(made.timing, moment, i)? };
+            let same = match loan.get(i) {
+                Some(theirs) => looks_like(theirs, &ours),
+                None => {
+                    let seen = made.seen.get(&i).is_none_or(|print| *print == fingerprint(&ours));
+                    looks_like(loan.bring(i, ours.clone())?, &ours) && seen
+                }
+            };
+            if !same {
+                return Ok(None);
+            }
+            made.seen.entry(i).or_insert_with(|| fingerprint(&ours));
+        }
+        if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
+            return Err("stopped".into());
+        }
+        chain.compute(&plan, loan).map(Some)
     }
+
+    /// L'image `n` de la source. Au bout du clip, certains hôtes en promettent une de trop : on répète la dernière.
+    fn source_image(&self, timing: Timing, moment: &Moment, n: usize) -> Result<Frame, String> {
+        let mut near = (n.saturating_sub(4)..=n).rev();
+        let found = near.find_map(|n| self.image(self.source, timing.time_of(n)));
+        Ok(found.ok_or_else(|| format!("the editor gives no image {n}"))?.read(&moment.matrix))
+    }
+}
+
+/// Est-ce la même image, à un niveau près ?
+///
+/// L'hôte peut la fabriquer de deux façons, selon qu'il la montre ou qu'on la lui demande d'avance : BananaV, par
+/// exemple. De l'une à l'autre, un point sur cent mille est arrondi autrement. On ne s'en émeut pas : un niveau de plus
+/// ou de moins ne se voit pas, et recommencer à chaque image coûterait vingt fois le travail.
+fn looks_like(a: &Frame, b: &Frame) -> bool {
+    a.planes.iter().zip(&b.planes).all(|(a, b)| {
+        let near = |(a, b): (&[u8], &[u8])| a.iter().zip(b).fold(0, |gap, (a, b)| a.abs_diff(*b).max(gap)) <= 1;
+        let alike = || a.data.chunks(4096).zip(b.data.chunks(4096)).all(near);
+        (a.w, a.h) == (b.w, b.h) && (Arc::ptr_eq(&a.data, &b.data) || alike())
+    })
 }
 
 fn fingerprint(frame: &Frame) -> u64 {

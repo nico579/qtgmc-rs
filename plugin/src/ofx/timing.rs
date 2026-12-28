@@ -12,6 +12,9 @@
 //! ```
 //!
 //! Dans un montage à 25, il n'y a qu'un appel par image, et l'on ne rend que celle de la première trame.
+//!
+//! Natron fait exception : il laisse un effet changer la cadence. Si on nous le demande, c'est alors nous qui la
+//! doublons. Les instants qu'il compte sont ceux de ce qu'on rend, et la source garde les siens.
 
 /// Où se trouve chaque image de la source dans le temps du montage.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,6 +25,8 @@ pub struct Timing {
     pub twice: bool,
     /// On a coupé le clip au milieu d'une image : de celle-là, il ne montre que la seconde moitié.
     cut: bool,
+    /// C'est nous qui doublons la cadence : dans la source, chaque image n'occupe qu'un instant.
+    ours: bool,
 }
 
 /// Au-delà de cette cadence, le montage répète les images d'une vidéo entrelacée : celles-ci sont 25 par seconde, ou
@@ -30,7 +35,12 @@ pub const FAST: f64 = 40.0;
 
 impl Timing {
     pub fn new(first: f64, twice: bool) -> Timing {
-        Timing { first, twice, cut: false }
+        Timing { first, twice, cut: false, ours: false }
+    }
+
+    /// Nous doublons nous-mêmes la cadence.
+    pub fn doubled(first: f64) -> Timing {
+        Timing { first, twice: true, cut: false, ours: true }
     }
 
     /// Ce qu'on en devine à l'instant `time`, quand le montage passe pour aller deux fois plus vite que la source
@@ -53,8 +63,10 @@ impl Timing {
         (timing, true)
     }
 
+    /// Le rang de cet instant dans le clip. Un hôte qui compte en secondes ne retombe pas toujours sur un nombre rond :
+    /// chez BananaV, l'instant 123 arrive en 122,99999999, et l'on rendrait l'image d'avant. D'où ce dixième.
     fn instant(&self, time: f64) -> usize {
-        (time - self.first).max(0.0) as usize
+        (time - self.first + 0.1).max(0.0) as usize
     }
 
     /// L'image de la source que montre l'hôte à cet instant, et la trame qu'on en rendra : la première ou la seconde.
@@ -65,13 +77,13 @@ impl Timing {
 
     /// Un instant où l'hôte montre l'image `n` de la source.
     pub fn time_of(&self, n: usize) -> f64 {
-        let n = if self.twice { (2 * n).saturating_sub(usize::from(self.cut)) } else { n };
+        let n = if self.twice && !self.ours { (2 * n).saturating_sub(usize::from(self.cut)) } else { n };
         self.first + n as f64
     }
 
     /// Combien d'images de la source montre un clip dont `last` est le dernier instant.
     pub fn count(&self, last: f64) -> usize {
-        self.position(last).0 + 1
+        if self.ours { self.instant(last) + 1 } else { self.position(last).0 + 1 }
     }
 }
 
@@ -102,6 +114,17 @@ mod tests {
                     assert_eq!(timing.position(timing.time_of(n)).0, n, "coupe {at}, image {n}");
                 }
             }
+        }
+    }
+
+    /// Un hôte qui compte en secondes : 60 instants y tiennent, aux arrondis près.
+    #[test]
+    fn a_rounded_time_is_the_same_instant() {
+        let timing = Timing::new(0.0, true);
+        let rounded = |n: usize| n as f64 / 60.0 * 60.0;
+        assert!((0..400).any(|n| rounded(n) < n as f64));
+        for n in 0..400 {
+            assert_eq!(timing.position(rounded(n)), (n / 2, n % 2));
         }
     }
 

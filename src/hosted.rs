@@ -12,7 +12,7 @@
 //!
 //! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
 
-use crate::clip::{Clip, Format, Source, usual_requests};
+use crate::clip::{Clip, Format, Source, scale_fps, usual_requests};
 use crate::plane::Frame;
 use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
 use crate::stream;
@@ -61,6 +61,26 @@ impl Hosted {
         &self.out
     }
 
+    /// L'image de la source dont vient l'image `n`, celle dont elle hérite les propriétés.
+    pub fn origin(&self, n: usize) -> usize {
+        self.reach.middle(n)
+    }
+
+    /// L'image `n` de la source, telle qu'on l'a reçue, si on l'a encore en main.
+    pub fn held(&self, n: usize) -> Option<Arc<Frame>> {
+        lock(&self.shelf.frames).get(&n).cloned()
+    }
+
+    /// A-t-on en main une au moins des images dont dépend l'image `n` ?
+    pub fn is_near(&self, n: usize) -> bool {
+        lock(&self.shelf.frames).range(self.reach.sources(n..n + 1)).next().is_some()
+    }
+
+    /// Combien de temps dure une image rendue, quand celle dont elle vient durait `origin` : une fraction de seconde.
+    pub fn duration(&self, origin: (u64, u64)) -> (u64, u64) {
+        scale_fps(origin, self.reach.mul as u64, self.reach.div as u64)
+    }
+
     /// Ce que demande l'image `n`. L'hôte réunit `sources`, puis appelle [`render`](Self::render).
     ///
     /// Une image déjà lancée, ou celle qui les suit : l'hôte déroule le film, et l'on entretient l'avance. S'il
@@ -92,12 +112,28 @@ impl Hosted {
     pub fn render(
         &self,
         plan: &Plan,
-        fetch: impl FnMut(usize) -> Result<Frame, String>,
+        mut fetch: impl FnMut(usize) -> Result<Frame, String>,
     ) -> Result<Arc<Frame>, String> {
-        let borrowed = Arc::new(self.shelf.borrow(plan.sources.clone(), fetch)?);
+        let mut loan = self.lend(plan.sources.clone());
+        for n in plan.sources.clone() {
+            if loan.get(n).is_none() {
+                loan.bring(n, fetch(n)?)?;
+            }
+        }
+        self.compute(plan, loan)
+    }
+
+    /// Celles des images `sources` qu'on a déjà, retenues le temps d'un calcul. Aux autres, il faudra pourvoir.
+    pub fn lend(&self, sources: Range<usize>) -> Loan {
+        self.shelf.lend(sources)
+    }
+
+    /// L'image promise par `plan`, une fois réunies toutes celles dont elle a besoin.
+    pub fn compute(&self, plan: &Plan, loan: Loan) -> Result<Arc<Frame>, String> {
+        let loan = Arc::new(loan);
         for from in plan.launch.clone().step_by(self.batch()) {
             let batch = from..(from + self.batch()).min(plan.launch.end);
-            let (out, borrowed) = (self.out.clone(), borrowed.clone());
+            let (out, loan) = (self.out.clone(), loan.clone());
             let (jumps, before) = (self.jumps.clone(), plan.jumps);
             rayon::spawn(move || {
                 for n in batch {
@@ -107,7 +143,7 @@ impl Hosted {
                         break;
                     }
                 }
-                drop(borrowed);
+                drop(loan);
             });
         }
         // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
@@ -120,6 +156,13 @@ impl Hosted {
 
     fn batch(&self) -> usize {
         (self.ahead / rayon::current_num_threads()).max(1)
+    }
+}
+
+impl Drop for Hosted {
+    /// Ce qu'on avait lancé d'avance ne servira plus.
+    fn drop(&mut self) {
+        self.jumps.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -182,11 +225,15 @@ impl Reach {
         Ok(reach(before, after))
     }
 
+    /// L'image de la source dont vient l'image `n`. havsfunc en rend parfois une de plus qu'il n'en reçoit
+    /// (InputType 2 et 3) : celle-là vient de la dernière.
+    fn middle(&self, n: usize) -> usize {
+        (n * self.mul / self.div).min(self.len - 1)
+    }
+
     /// Ce qu'il faut réunir pour calculer les images `outputs`.
     fn sources(&self, outputs: Range<usize>) -> Range<usize> {
-        // havsfunc rend parfois une image de plus qu'il n'en reçoit (InputType 2 et 3) : elle vient de la dernière.
-        let middle = |n: usize| (n * self.mul / self.div).min(self.len - 1);
-        let (from, to) = (middle(outputs.start), middle(outputs.end - 1));
+        let (from, to) = (self.middle(outputs.start), self.middle(outputs.end - 1));
         from.saturating_sub(self.before)..(to + self.after + 1).min(self.len)
     }
 }
@@ -217,54 +264,20 @@ impl Source<Frame> for Watched {
 struct Shelf {
     format: Format,
     len: usize,
-    frames: Mutex<BTreeMap<usize, Kept>>,
-}
-
-struct Kept {
-    frame: Arc<Frame>,
-    /// Combien de calculs en ont besoin.
-    users: usize,
+    frames: Mutex<BTreeMap<usize, Arc<Frame>>>,
 }
 
 /// De combien d'images deux demandes qui se suivent peuvent arriver en désordre sans qu'on ait à relire la source.
 const NEAR: usize = 8;
 
 impl Shelf {
-    /// Réunit les images `range`, et les retient tant que vit l'emprunt.
-    fn borrow(
-        self: &Arc<Self>,
-        range: Range<usize>,
-        mut fetch: impl FnMut(usize) -> Result<Frame, String>,
-    ) -> Result<Borrowed, String> {
-        let mut borrowed = Borrowed { shelf: self.clone(), held: Vec::with_capacity(range.len()) };
-        let mut missing = Vec::new();
-        {
-            // Celles qu'on a sont retenues aussitôt : un autre fil les oublierait pendant qu'on cherche le reste.
-            let mut frames = lock(&self.frames);
-            let near = range.start.saturating_sub(NEAR)..range.end + NEAR;
-            frames.retain(|n, kept| kept.users > 0 || near.contains(n));
-            for n in range {
-                match frames.get_mut(&n) {
-                    Some(kept) => {
-                        kept.users += 1;
-                        borrowed.held.push(n);
-                    }
-                    None => missing.push(n),
-                }
-            }
-        }
-        for n in missing {
-            let frame = fetch(n)?;
-            let sizes = frame.planes.iter().map(|plane| (plane.w, plane.h));
-            if !sizes.eq((0..self.format.planes).map(|i| self.format.plane_dims(i))) {
-                return Err(format!("source frame {n} is not the size of the clip"));
-            }
-            // Si un autre fil l'a apportée entre-temps, la sienne vaut la nôtre.
-            let kept = || Kept { frame: Arc::new(frame), users: 0 };
-            lock(&self.frames).entry(n).or_insert_with(kept).users += 1;
-            borrowed.held.push(n);
-        }
-        Ok(borrowed)
+    fn lend(self: &Arc<Self>, range: Range<usize>) -> Loan {
+        let mut frames = lock(&self.frames);
+        let near = range.start.saturating_sub(NEAR)..range.end + NEAR;
+        // Une image dont on se sert quelque part a d'autres maîtres que l'étagère.
+        frames.retain(|n, frame| near.contains(n) || Arc::strong_count(frame) > 1);
+        let held = frames.range(range).map(|(n, frame)| (*n, frame.clone())).collect();
+        Loan { shelf: self.clone(), frames: held }
     }
 }
 
@@ -275,26 +288,32 @@ impl Source<Frame> for Shelf {
 
     fn get(&self, n: usize) -> Arc<Frame> {
         let n = n.min(self.len - 1);
-        let frame = lock(&self.frames).get(&n).map(|kept| kept.frame.clone());
+        let frame = lock(&self.frames).get(&n).cloned();
         // La chaîne regarde plus loin qu'on ne l'avait mesuré : c'est un bogue.
         frame.unwrap_or_else(|| panic!("source frame {n} was not planned"))
     }
 }
 
-/// Des images retenues, et rendues quand plus personne n'en a l'usage.
-struct Borrowed {
+/// Des images de la source, que l'étagère n'oubliera pas tant que vit ce prêt.
+pub struct Loan {
     shelf: Arc<Shelf>,
-    held: Vec<usize>,
+    frames: BTreeMap<usize, Arc<Frame>>,
 }
 
-impl Drop for Borrowed {
-    fn drop(&mut self) {
-        let mut frames = lock(&self.shelf.frames);
-        for n in &self.held {
-            if let Some(kept) = frames.get_mut(n) {
-                kept.users -= 1;
-            }
+impl Loan {
+    pub fn get(&self, n: usize) -> Option<&Arc<Frame>> {
+        self.frames.get(&n)
+    }
+
+    /// Range l'image `n`, qui manquait. Si un autre fil l'a apportée entre-temps, on garde la sienne, et c'est elle
+    /// qu'on rend.
+    pub fn bring(&mut self, n: usize, frame: Frame) -> Result<&Arc<Frame>, String> {
+        let sizes = frame.planes.iter().map(|plane| (plane.w, plane.h));
+        if !sizes.eq((0..self.shelf.format.planes).map(|i| self.shelf.format.plane_dims(i))) {
+            return Err(format!("source frame {n} is not the size of the clip"));
         }
+        let kept = lock(&self.shelf.frames).entry(n).or_insert_with(|| Arc::new(frame)).clone();
+        Ok(self.frames.entry(n).or_insert(kept))
     }
 }
 

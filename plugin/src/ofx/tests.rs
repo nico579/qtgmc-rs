@@ -5,6 +5,7 @@
 //! que si le greffon l'avait demandée d'avance, et compte celles qu'on ne lui rend pas.
 
 use super::api::*;
+use super::chains::{count, forget};
 use super::colour::{Matrix, Sample, halve, widen};
 use super::{OfxGetNumberOfPlugins, OfxGetPlugin};
 use qtgmc::clip::{Clip, Format};
@@ -37,6 +38,13 @@ fn film(len: usize, light: usize) -> Vec<Arc<Frame>> {
         Plane::from_rows(w, h, |y, row| (0..w).for_each(|x| row[x] = pixel(n, i, x, y)))
     };
     (0..len).map(|n| Arc::new(Frame { planes: (0..3).map(|i| plane(n, i)).collect() })).collect()
+}
+
+/// La même image, à quelques arrondis près.
+fn roughened(frame: &Frame) -> Arc<Frame> {
+    let mut frame = frame.clone();
+    frame.planes.iter_mut().for_each(|plane| plane.data_mut().iter_mut().step_by(1009).for_each(|v| *v += 1));
+    Arc::new(frame)
 }
 
 /// Ce que le programme fait de ce film.
@@ -177,6 +185,10 @@ static PROPERTY: PropertySuite = PropertySuite {
 struct Editor {
     /// Comment l'hôte range ses couleurs : en nombres à virgule, ou sur huit bits.
     bytes: bool,
+    /// L'image du moment n'est pas faite comme ses voisines : çà et là, un arrondi les sépare.
+    rough: bool,
+    /// Il compte en lumière, et non en nombres de la vidéo.
+    linear: bool,
     film: Mutex<Vec<Arc<Frame>>>,
     /// De quelle moitié d'image part le clip : 1 si on l'a coupé au milieu de la première.
     cut: usize,
@@ -198,10 +210,21 @@ struct Job {
     out: Cell<Handle>,
     /// Combien d'images on lui a prêtées, qu'il n'a pas encore rendues.
     lent: Cell<usize>,
+    /// L'instant qu'on rend, et combien d'images de la source on a prêtées depuis le début.
+    now: Cell<f64>,
+    total: Cell<usize>,
 }
 
 thread_local! {
-    static JOB: Job = const { Job { promised: Cell::new((0.0, 0.0)), out: Cell::new(null_mut()), lent: Cell::new(0) } };
+    static JOB: Job = const {
+        Job {
+            promised: Cell::new((0.0, 0.0)),
+            out: Cell::new(null_mut()),
+            lent: Cell::new(0),
+            now: Cell::new(0.0),
+            total: Cell::new(0),
+        }
+    };
 }
 
 struct Named {
@@ -295,6 +318,7 @@ unsafe extern "C" fn clip_get_image(clip: Handle, time: f64, _: *const f64, to: 
         let (from, until) = JOB.with(|job| job.promised.get());
         assert!((from..=until).contains(&time), "instant {time}, hors de {from}..{until}");
         let Some(shown) = editor.show(time) else { return FAILED };
+        JOB.with(|job| job.total.set(job.total.get() + 1));
         unsafe { (*Box::into_raw(shown)).set.handle() }
     };
     JOB.with(|job| job.lent.set(job.lent.get() + 1));
@@ -366,6 +390,8 @@ impl Editor {
         let (first, last) = (0, film.len() * twice - cut - 1);
         let editor = Box::new(Editor {
             bytes,
+            rough: false,
+            linear: false,
             film: Mutex::new(film),
             cut,
             twice,
@@ -379,6 +405,7 @@ impl Editor {
         static HOST: Mutex<Option<usize>> = Mutex::new(None);
         let host = *HOST.lock().unwrap().get_or_insert_with(|| {
             let props = Set::default().with("OfxImageEffectPropTemporalClipAccess", [Value::Int(1)]);
+            let props = props.with("OfxImageEffectPropSetableFrameRate", [Value::Int(1)]);
             let host = Host { props: Box::leak(Box::new(props)).handle(), fetch_suite };
             Box::into_raw(Box::new(host)) as usize
         });
@@ -416,13 +443,17 @@ impl Editor {
     }
 
     fn matrix(&self) -> Matrix {
-        Matrix::new(false, self.bytes)
+        Matrix::new(false, self.bytes, self.linear)
     }
 
     /// Ce que montre le clip à cet instant : de bas en haut, et en couleurs.
     fn show(&self, time: f64) -> Option<Box<Shown>> {
         let film = self.film.lock().unwrap();
-        let frame = film.get((time as usize + self.cut) / self.twice)?;
+        let mut frame = film.get((time as usize + self.cut) / self.twice)?;
+        let rounded = roughened(frame);
+        if self.rough && time == JOB.with(|job| job.now.get()) {
+            frame = &rounded;
+        }
         let mut shown = Shown::new(self.bytes, 0.25);
         if self.bytes {
             show(&self.matrix(), frame, bytes_of(&mut shown.pixels));
@@ -452,7 +483,7 @@ impl Editor {
         };
         assert_eq!(act(c"OfxImageEffectActionIsIdentity", self.handle(), &args, &Set::default()), REPLY_DEFAULT);
         let mut out = Shown::new(self.bytes, 7.0);
-        JOB.with(|job| (job.promised.set(promised), job.out.set(out.set.handle())));
+        JOB.with(|job| (job.promised.set(promised), job.out.set(out.set.handle()), job.now.set(time as f64)));
         let status = act(c"OfxImageEffectActionRender", self.handle(), &args, &Set::default());
         assert_eq!(JOB.with(|job| job.lent.get()), 0, "des images ne sont pas rendues");
         match self.complaint.lock().unwrap().clone() {
@@ -508,6 +539,75 @@ fn a_fast_timeline_gets_an_image_per_field() {
         let editor = Editor::new(film.clone(), 2, cut, false);
         for time in 0..=editor.last {
             assert!(editor.render(time).unwrap() == *expected[time + cut], "coupe {cut}, instant {time}");
+        }
+    }
+}
+
+/// Un hôte peut fabriquer de deux façons la même image. On la reconnaît, sans prendre un arrondi pour un changement :
+/// chaque image de la source n'est lue d'avance qu'une fois.
+#[test]
+fn a_rounding_is_not_a_change() {
+    // Une longueur que n'a aucun autre essai : à un arrondi près, leurs clips passeraient pour des copies de celui-ci.
+    let mut film = film(18, 0);
+    let mut editor = Editor::new(film.clone(), 2, 0, false);
+    editor.rough = true;
+    // Seule la première image est d'abord vue quand on la montre ; les autres le sont d'avance.
+    film[0] = roughened(&film[0]);
+    let expected = whole(&film, &[]);
+    let before = JOB.with(|job| job.total.get());
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
+    }
+    // Une par instant, dix-sept d'avance, et de quoi deviner où change l'image.
+    let read = JOB.with(|job| job.total.get()) - before;
+    assert!(read <= 36 + 17 + 9, "{read} images lues");
+}
+
+/// Deux copies de l'effet, l'une pour les images paires, l'autre pour les impaires : une seule chaîne leur suffit, et
+/// ce sont toujours les images du programme. Quand elles s'en vont, la chaîne aussi.
+#[test]
+fn copies_of_the_effect_share_a_chain() {
+    let film = film(19, 0);
+    let expected = whole(&film, &[]);
+    let copies = [(); 2].map(|()| Editor::new(film.clone(), 2, 0, false));
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(copies[time % 2].render(time).unwrap() == **expected, "instant {time}");
+        assert_eq!(count(19), 1, "instant {time}");
+    }
+    drop(copies);
+    assert_eq!(count(19), 0);
+}
+
+/// Deux clips de même longueur et qui commencent de même passent d'abord pour des copies. Dès qu'ils diffèrent, chacun
+/// a sa chaîne, et jamais une image de l'autre.
+#[test]
+fn a_look_alike_is_not_a_copy() {
+    let (one, mut other) = (film(21, 0), film(21, 0));
+    other.splice(12.., film(21, 30).into_iter().skip(12));
+    let expected = [whole(&one, &[]), whole(&other, &[])];
+    let clips = [one, other].map(|film| Editor::new(film, 2, 0, false));
+    let mut chains = Vec::new();
+    for time in 0..42 {
+        for (clip, expected) in clips.iter().zip(&expected) {
+            assert!(clip.render(time).unwrap() == *expected[time], "instant {time}");
+        }
+        chains.push(count(21));
+    }
+    assert_eq!((chains[0], chains[41]), (1, 2), "{chains:?}");
+}
+
+/// On rend la chaîne d'un clip où l'on n'est pas revenu depuis longtemps. Si l'on y revient, il en a une neuve.
+#[test]
+fn a_forgotten_chain_is_given_back() {
+    let film = film(17, 0);
+    let expected = whole(&film, &[]);
+    let editor = Editor::new(film, 2, 0, false);
+    for (time, expected) in expected.iter().enumerate().take(16).skip(8) {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
+        assert_eq!(count(17), 1);
+        if time % 3 == 0 {
+            forget(17);
+            assert_eq!(count(17), 0);
         }
     }
 }
@@ -574,7 +674,7 @@ fn the_settings_are_obeyed() {
     editor.choose("fieldOrder", Value::Int(2));
     editor.choose("settings", Value::Text(c"TR2=3 Sharpness=0.5".into()));
     // Ce que l'hôte montre sur huit bits n'est pas tout à fait le film : on part de ce qu'il montre.
-    let matrix = Matrix::new(false, true);
+    let matrix = Matrix::new(false, true, false);
     let shown = |frame: &Arc<Frame>| {
         let mut pixels = [0u8; 96 * 64 * 4];
         show(&matrix, frame, &mut pixels);
@@ -587,6 +687,36 @@ fn the_settings_are_obeyed() {
         let ours = editor.render(time).unwrap();
         let off = (0..3).flat_map(|i| ours.planes[i].data.iter().zip(theirs.planes[i].data.iter()));
         assert!(off.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 1, "instant {time}");
+    }
+}
+
+/// Un hôte qui laisse changer la cadence : on la double nous-mêmes, et le clip dure deux fois plus d'instants.
+#[test]
+fn the_rate_is_doubled_where_the_host_allows_it() {
+    let film = film(13, 0);
+    let expected = whole(&film, &[]);
+    let editor = Editor::new(film, 1, 0, false);
+    editor.choose("frameRate", Value::Int(1));
+    let (none, out) = (Set::default(), Set::default());
+    assert_eq!(act(c"OfxImageEffectActionGetClipPreferences", editor.handle(), &none, &out), OK);
+    assert_eq!(out.double("OfxImageEffectPropFrameRate", 0), Some(50.0));
+    assert_eq!(act(c"OfxImageEffectActionGetTimeDomain", editor.handle(), &none, &out), OK);
+    assert_eq!([0, 1].map(|i| out.double("OfxImageEffectPropFrameRange", i)), [Some(0.0), Some(25.0)]);
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
+    }
+}
+
+/// Un logiciel de trucage compte en lumière : il suffit de le dire, et les images sont les mêmes.
+#[test]
+fn linear_light_gives_the_same_images() {
+    let film = film(11, 0);
+    let expected = whole(&film, &[]);
+    let mut editor = Editor::new(film, 2, 0, false);
+    editor.linear = true;
+    editor.choose("light", Value::Int(2));
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
     }
 }
 
