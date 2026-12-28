@@ -12,7 +12,8 @@ Didée en a trouvé la méthode, -Vit- en a fait QTGMC pour AviSynth, et HolyWu 
 pour VapourSynth dans havsfunc. Il fallait jusqu'ici installer l'un de ces deux ateliers, une
 demi-douzaine de greffons et un script. Voici le même outil en un seul programme, récrit en
 Rust, pour Windows, Linux et macOS : un fichier à poser à côté de ffmpeg, et les images de
-havsfunc r33 à l'octet près.
+havsfunc r33 à l'octet près. C'est aussi un greffon, pour [les logiciels de montage, AviSynth+ et
+VapourSynth](#dans-votre-logiciel-de-montage-avisynth-ou-vapoursynth).
 
 ![Le peigne : une ligne sur deux montre l'objet à un autre instant](docs/img/peigne.svg)
 
@@ -72,9 +73,10 @@ trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide
 raconte chaque étape à qui n'y connaît rien, et [une page](docs/ecarts.md) recense tout ce qui
 manque au port, ou qu'il fait autrement.
 
-Gardez AviSynth ou VapourSynth si votre vidéo a plus de 8 bits par composante ; si QTGMC n'est
-qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règle en regardant
-l'image dans une fenêtre d'aperçu ; ou si votre installation marche et vous suffit. Si vous
+Si QTGMC n'est qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règle en
+regardant l'image dans une fenêtre d'aperçu, restez dans AviSynth ou VapourSynth : qtgmc [y va
+aussi](#dans-votre-logiciel-de-montage-avisynth-ou-vapoursynth). Gardez le script d'origine si votre
+vidéo a plus de 8 bits par composante, ou si votre installation marche et vous suffit. Si vous
 préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows, et
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), sous Windows, macOS et Linux, font
 tourner QTGMC pour vous. Et si vous avez une puissante carte graphique, et voulez tout lui confier,
@@ -114,6 +116,9 @@ que qtgmc. Toute version depuis la 4.4, de 2021, convient.
 
 Sous macOS, le système refuse les programmes téléchargés qu'il ne connaît pas, et la commande du
 tableau lève ce refus. Sous Linux, une distribution de 2019 ou plus récente convient.
+
+Dans un logiciel de montage, AviSynth+ ou VapourSynth, c'est [le
+greffon](#dans-votre-logiciel-de-montage-avisynth-ou-vapoursynth) qu'il vous faut.
 
 ## Exemples
 
@@ -277,9 +282,67 @@ venue la première : d'où le `TFF`. Et sous Windows, tapez ces deux commandes d
 (`cmd`) : PowerShell 5, celui que Windows ouvre d'ordinaire, abîme les images qui passent d'un programme
 à l'autre. PowerShell 7.4 et les suivants les respectent.
 
+## Dans votre logiciel de montage, AviSynth+ ou VapourSynth
+
+qtgmc existe aussi en **greffon**, pour qui travaille dans un autre programme. C'est le même moteur
+derrière d'autres portes, et tout en un fichier là encore : ni ffmpeg, ni aucun autre greffon à
+côté. Dans les [releases](../../releases), prenez l'archive `qtgmc-plugins` de votre système :
+`windows-x86_64`, `linux-x86_64`, `linux-arm64`, ou `macos` pour les deux sortes de Mac.
+
+**Dans VapourSynth**, chargez `qtgmc_rs.dll` (`libqtgmc_rs.so` sous Linux, `libqtgmc_rs.dylib` sous
+macOS), ou rangez-la dans le dossier des greffons, qui se chargent tout seuls :
+
+```
+core.std.LoadPlugin("C:/greffons/qtgmc_rs.dll")
+clip = core.qtgmc.QTGMC(clip, Preset="Slower", TFF=True)
+```
+
+Les réglages sont ceux de havsfunc. Un script écrit pour lui n'a qu'un nom à changer, celui de la
+fonction : il reçoit les mêmes images, à l'octet près, en un peu plus de la moitié du temps.
+
+**Dans AviSynth+**, sous Windows, à partir de la version 3.7.1, rangez `qtgmc_rs.dll` dans
+`plugins64+` :
+
+```
+AviSource("cassette.avi").AssumeTFF()
+QTGMC_rs(Preset="Slower")
+```
+
+La fonction s'appelle `QTGMC_rs` pour pouvoir voisiner avec le script d'origine. Le son passe sans
+qu'on y touche, et `Prefetch` est inutile : le travail est déjà réparti entre les cœurs.
+
+**Dans un logiciel de montage** qui accepte les effets OpenFX, rangez le dossier `QTGMC.ofx.bundle`
+là où il les cherche :
+
+| Système | Dossier |
+|---|---|
+| Windows | `C:\Program Files\Common Files\OFX\Plugins` |
+| macOS | `/Library/OFX/Plugins`, puis `sudo xattr -dr com.apple.quarantine QTGMC.ofx.bundle` à cet endroit |
+| Linux | `/usr/OFX/Plugins` |
+
+QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il travaille bien :
+
+- réglez le montage sur **le double de la cadence de la vidéo**, 50 pour 25, 59,94 pour 29,97. Le
+  logiciel montre alors chaque image deux fois, et l'effet met à leur place les deux instants
+  qu'elle contenait. À la cadence de la vidéo, il ne peut en donner qu'un sur les deux ;
+- mettez QTGMC **en premier**, avant tout ce qui agrandit, déplace ou recolore l'image, et que le
+  logiciel lui-même ne désentrelace rien. Dans VEGAS Pro, cela veut dire *Deinterlace method: None*
+  et *Resample mode: Disable*.
+
+Nous l'avons essayé dans [Natron](https://github.com/NatronGitHub/Natron) 2.5 et dans
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4, mais pas encore dans DaVinci Resolve ni dans
+VEGAS Pro : si vous vous servez de l'un d'eux, [dites-nous](../../issues) ce qu'il en est. Kdenlive
+et Shotcut ne peuvent pas l'accueillir, car le moteur qu'ils partagent ne montre à un effet qu'une
+image à la fois, et il faut à QTGMC ses voisines. Pour eux, désentrelacez d'abord le fichier.
+
+[Une page](docs/greffons.md) raconte comment le greffon travaille dans chacun de ces programmes, à
+quelle vitesse, et comment on sait que ses images sont justes.
+
 ## Ce qu'il ne fait pas
 
-- **Plus de 8 bits par composante.** Il s'arrête, et donne l'option qui fait convertir la vidéo par ffmpeg.
+- **Plus de 8 bits par composante.** Le programme s'arrête, et donne l'option qui fait convertir la
+  vidéo par ffmpeg. Dans AviSynth+ et VapourSynth, il faut d'abord convertir le clip ; dans un
+  logiciel de montage, le greffon s'en charge.
 - **Deux des réglages du bruit** : `Denoiser=knlmeanscl`, un débruiteur fait pour les cartes
   graphiques, et `NoiseDeint=generate`, qui tire un bruit au hasard, si bien que l'original lui-même
   ne rend pas deux fois le même.
@@ -299,7 +362,8 @@ seul interpolateur, NNEDI3 ; 4 200 tirés au sort, la vidéo comme les réglages
 l'original a une réponse, le port donne la même. Les outils sont dans [`tools/`](tools), pour qui
 voudrait [refaire l'expérience](docs/verification.md). Et pour qui n'a pas VapourSynth, `cargo test`
 dessine deux petits films, les désentrelace de cinquante façons, et retrouve l'empreinte des images
-de havsfunc.
+de havsfunc. Le greffon passe par les mêmes cinquante façons dans un vrai VapourSynth, sur chacune
+des cinq sortes de machines pour lesquelles nous publions.
 
 Une nuance : certains greffons de l'original arrondissent autrement d'une famille de processeurs
 à l'autre. Le port suit leur calcul AVX2, celui de presque tous les PC, et s'y tient partout :
@@ -315,7 +379,8 @@ cargo build --release
 ```
 
 Le programme est dans `target/release`. Il reconnaît lui-même ce que sait faire le processeur :
-aucune option de compilation n'est nécessaire.
+aucune option de compilation n'est nécessaire. Le greffon se compile à part, par
+`cargo build --release -p qtgmc-plugin`.
 
 ## Documents
 
@@ -330,6 +395,8 @@ aucune option de compilation n'est nécessaire.
   opération, et comment on l'a rendue rapide.
 - [`docs/carte-graphique.md`](docs/carte-graphique.md) : ce que `opencl=True` confie à la carte
   graphique, et pourquoi les images n'y changent pas.
+- [`docs/greffons.md`](docs/greffons.md) : le greffon, comment il se loge dans un logiciel de
+  montage, dans AviSynth+ et dans VapourSynth, et à quelle vitesse il y va.
 - [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
   [`docs/debruiteurs.md`](docs/debruiteurs.md) et [`docs/arm.md`](docs/arm.md) : l'arithmétique de
   chaque greffon, et le port sur les puces d'Apple.

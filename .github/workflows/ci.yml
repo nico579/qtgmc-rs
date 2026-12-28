@@ -4,8 +4,8 @@ name: CI
 # publions un programme. Le plus parlant est tests/images.rs : il dessine deux petits films, les
 # désentrelace de cinquante façons, et retrouve les empreintes des images de havsfunc.
 #
-# Ce qui n'est pas fait ici : la comparaison avec havsfunc lui-même. Il y faut un VapourSynth et des
-# greffons que ces machines n'ont pas (voir docs/verification.md).
+# Ce qui n'est pas fait ici : la comparaison avec havsfunc lui-même. Il y faut des greffons que ces
+# machines n'ont pas (voir docs/verification.md).
 
 on:
   push:
@@ -56,10 +56,30 @@ jobs:
           echo "QTGMC_GPU_WAIT=1" >> "$GITHUB_ENV"
 
       - name: Clippy ne doit rien signaler
-        run: cargo clippy --release --all-targets --locked -- -D warnings
+        run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
 
       - name: Essais
-        run: cargo test --release --locked
+        run: cargo test --release --workspace --locked
+
+      # Notre greffon, chez un vrai hôte : VapourSynth, que pip installe sur les cinq machines. Il doit y
+      # rendre les images du programme, que l'essai d'avant vient de juger, et dont il a laissé les films
+      # dans target/tmp (docs/greffons.md).
+      - name: Installer Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Essais du greffon dans VapourSynth
+        shell: bash
+        run: |
+          pip install --quiet vapoursynth==83
+          cargo build --release --workspace --locked
+          case "$RUNNER_OS" in
+            Linux) library=libqtgmc_plugin.so ;;
+            macOS) library=libqtgmc_plugin.dylib ;;
+            Windows) library=qtgmc_plugin.dll ;;
+          esac
+          python tools/check_plugin.py "target/release/$library" target/release/qtgmc target/tmp/images-*.y4m
 
       # La commande de tous les jours a besoin de ffmpeg, que ces machines n'ont pas ; chaque système
       # l'installe à sa façon. Sauf le Mac à puce Intel : Homebrew n'a plus de ffmpeg tout prêt pour lui,

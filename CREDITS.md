@@ -36,6 +36,23 @@ theirs.
 The motion search also uses ideas, but no code, from x264 and
 [MVUtensils](https://github.com/myrsloik/mvutensils) (GPL 2 or later): judging many vectors at once.
 
+## The doors of the plugin
+
+The plugin talks to its hosts through the C interfaces they publish. The few declarations it needs were
+written out in Rust from their headers; nothing else of theirs is in it.
+
+| In `plugin/src/` | Interface | Copyright | Licence |
+|---|---|---|---|
+| `ofx/api.rs` | [OpenFX](https://github.com/AcademySoftwareFoundation/openfx), begun by Bruno Nicoletti at The Foundry | OpenFX and contributors to the OpenFX project | BSD 3-Clause, in [`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt) |
+| `avisynth/api.rs` | `avisynth_c.h`, of [AviSynth+](https://github.com/AviSynth/AviSynthPlus) | Kevin Atkinson, 2003; AviSynth+ project, 2020 | GPL 2 or later, with an exception for independent plugins |
+| `vapoursynth/api.rs` | `VapourSynth4.h`, of [VapourSynth](https://github.com/vapoursynth/vapoursynth) | Fredrik Mellbin, 2012-2026 | LGPL 2.1 or later |
+
+What the hosts expect of a plugin, we also learnt by reading others, without taking any code from them: the
+Deinterlace of [openfx-misc](https://github.com/NatronGitHub/openfx-misc),
+[ntsc-rs](https://github.com/ntsc-rs/ntsc-rs), [gyroflow](https://github.com/gyroflow/gyroflow-plugins), and
+Bwdif for [VapourSynth](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Bwdif) and
+[AviSynth+](https://github.com/Asd-g/AviSynth-BWDIF).
+
 ## The licence that follows
 
 Those licences add up, and the narrowest one decides: FFT3DFilter is under version 2 of the GPL and no other,
