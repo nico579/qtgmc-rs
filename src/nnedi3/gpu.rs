@@ -147,7 +147,7 @@ impl Engine {
         let estimates = simd::estimate_tables().ok_or("the approximate inverses of this processor are unknown")?;
         let device = Arc::new(device);
         let options = format!(
-            "-cl-fp32-correctly-rounded-divide-sqrt -DCOLUMNS={} -DROWS={} -DNETWORKS={} -DBLOCKS={} -DMARGIN={MARGIN}",
+            "-DCOLUMNS={} -DROWS={} -DNETWORKS={} -DBLOCKS={} -DMARGIN={MARGIN}",
             predictor.w,
             predictor.h,
             predictor.networks.len(),
@@ -445,6 +445,62 @@ mod tests {
         });
         assert!(done.into_inner() > 0);
         assert_eq!(gpu.under_way.into_inner(), 0);
+    }
+
+    /// La puce rend les quotients du processeur, même quand elle divise aussi mal que la norme le permet : on
+    /// fausse exprès celui dont `divide` part, sauf zéro.
+    #[test]
+    fn quotients_are_rounded_to_nearest() {
+        const START: &str = "float q = a / b;";
+        const KERNEL: &str = "kernel void quotients(global const float *a, global const float *b, global float *q) {
+            size_t i = get_global_id(0);
+            q[i] = divide(a[i], b[i]);
+        }";
+        const COUNT: usize = 1 << 23;
+        let Ok(device) = Device::open(None).map(Arc::new) else { return };
+        let source = include_str!("kernels.cl");
+        assert_eq!(source.matches(START).count(), 1);
+        let mut kernels = [0, -3, 3].map(|error| {
+            let start = format!("float q = as_float(as_int(a / b) + (a == 0.0f ? 0 : {error}));");
+            let source = source.replace(START, &start) + KERNEL;
+            let options = format!("-DCOLUMNS=16 -DROWS=6 -DNETWORKS=1 -DBLOCKS=1 -DMARGIN={MARGIN}");
+            device.build(&source, &options).and_then(|program| program.kernel(c"quotients")).unwrap()
+        });
+        let mut draws = Lcg(7);
+        // Toutes les mantisses y passent, de 1 à 2.
+        let mantissa = |n: usize| f32::from_bits(0x3f80_0000 | n as u32);
+        let mut any = |n: usize| {
+            let size = f32::from_bits((87 + draws.below(80) as u32) << 23);
+            mantissa(n) * if draws.below(2) == 0 { size } else { -size }
+        };
+        let some = |n: usize| (n * 2_654_435 + 12345) % COUNT;
+        let sets: [Vec<(f32, f32)>; 3] = [
+            // Chaque diviseur.
+            (0..COUNT).map(|n| (any(some(n)), any(n).abs())).collect(),
+            // Chaque dividende, avec le diviseur le plus difficile : que des uns.
+            (0..COUNT).map(|n| (any(n), mantissa(COUNT - 1))).collect(),
+            // Chaque moyenne d'une fenêtre.
+            (0..COUNT).map(|n| ((n % (255 * 96 + 1)) as f32, [32.0, 48.0, 64.0, 96.0][n % 4])).collect(),
+        ];
+        for set in &sets {
+            let (a, b): (Vec<f32>, Vec<f32>) = set.iter().copied().unzip();
+            let (a, b) = (device.constants(&a).unwrap(), device.constants(&b).unwrap());
+            for kernel in &mut kernels {
+                let (q, mut got) = (device.buffer(4 * COUNT).unwrap(), vec![0u8; 4 * COUNT]);
+                let args = [Arg::Buffer(&a), Arg::Buffer(&b), Arg::Buffer(&q)];
+                let _launch = kernel.enqueue(&args, &[0], &[COUNT], &[64]).unwrap();
+                // SAFETY : on attend la fin de la lecture avant de toucher à `got`.
+                let read = unsafe { q.read(&mut got) }.unwrap();
+                device.flush().unwrap();
+                while !read.is_over().unwrap() {
+                    thread::yield_now();
+                }
+                for (&(a, b), q) in set.iter().zip(got.chunks_exact(4)) {
+                    let q = f32::from_ne_bytes(q.try_into().unwrap());
+                    assert!(q == a / b, "{a:e} / {b:e} : {q:e} au lieu de {:e}", a / b);
+                }
+            }
+        }
     }
 
     /// La puce et le processeur donnent les mêmes octets, avec les réseaux des préréglages et quelques

@@ -36,9 +36,9 @@ travaillent en même temps, chacun sur d'autres images.
 
 Il ne suffisait pas de traduire les formules. Le port refait znedi3 au bit près, avec ses arrondis,
 et même avec ses approximations ; la puce devait en faire autant. OpenCL, la norme par laquelle on
-lui parle, y aide : elle dit avec quelle exactitude chaque opération se calcule. Une puce qui
-n'annonce pas la multiplication-addition en un seul arrondi, ni la division arrondie au plus proche,
-n'est pas employée. Restaient deux difficultés.
+lui parle, y aide : elle dit avec quelle exactitude chaque opération se calcule. Additions et
+multiplications sont arrondies au plus proche, comme chez le processeur, et l'on n'emploie pas une
+puce qui n'a pas la multiplication-addition en un seul arrondi. Restaient trois difficultés.
 
 La première vient du processeur. znedi3 lui demande des inverses *approchés*, que `rcpps` et
 `rsqrtps` rendent en quelques cycles, et chaque fabricant a les siens. La puce doit donc se tromper
@@ -48,7 +48,7 @@ comme chez l'autre, la réponse ne dépend que des douze premiers bits de la man
 l'exposant : au lancement, on l'interroge donc 12 288 fois, et l'on donne à la puce la table de ses
 réponses (`estimate_tables`, dans `src/simd/inverses.rs`).
 
-La seconde vient de la puce. znedi3 mesure le contraste de chaque fenêtre en double précision, et
+La deuxième vient de la puce. znedi3 mesure le contraste de chaque fenêtre en double précision, et
 beaucoup de puces, celles d'Apple et plusieurs générations d'Intel, n'ont que la simple. Mais ce
 contraste est un nombre entier, divisé par un nombre entier. Pour une fenêtre de 96 pixels *v*,
 c'est (96 Σv² - (Σv)²) / 96² ; et comme 96² vaut 9 fois une puissance de deux, il n'y a au fond qu'à
@@ -58,6 +58,17 @@ donne-t-il toujours le même nombre ? Nous ne l'avons pas démontré, nous l'avo
 fenêtres possibles sont innombrables, mais elles n'y entrent que par la somme de leurs pixels et
 celle de leurs carrés, et ces couples-là se comptent : quarante-six milliards, pour les quatre
 tailles de fenêtre. Ils y sont tous passés, sans une différence.
+
+La troisième nous est venue d'un lecteur, dont la puce était refusée. La norme permet à une puce qui
+divise de se tromper de deux unités et demie du dernier chiffre, et nous écartions toutes celles qui
+n'en promettent pas davantage. C'était renvoyer les UHD 730 et 770, les Iris Xe, et bien d'autres
+puces faites par Intel de 2019 à 2023, pour deux divisions par pixel. Or l'on n'a pas besoin de leur
+promesse. Le quotient le plus proche se reconnaît à ce qu'il laisse le plus petit reste, et la
+multiplication-addition donne ces restes sans erreur. La puce approche donc le quotient, le corrige
+de ce qui lui manque, puis choisit entre lui et ses deux voisins (`divide`, dans
+`src/nnedi3/kernels.cl`). Nous avions d'abord pris la méthode classique, qui raffine l'inverse à la
+manière de Newton. Elle se trompe encore quand on divise une puissance de deux par un nombre dont
+l'écriture binaire n'a que des uns ; celle-ci, jamais.
 
 On ne croit pourtant pas la puce sur parole, ni son pilote. Avant de servir, elle passe un examen :
 une image aussi grande qu'une vraie, faite de bords obliques et de grain, qu'elle double de son côté

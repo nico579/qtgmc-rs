@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr::{null, null_mut};
 use std::slice::{from_raw_parts, from_raw_parts_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 type Handle = *mut c_void;
 type Callback = *const c_void;
@@ -192,14 +192,17 @@ impl Device {
     /// Une puce graphique de cette machine : celle de rang `index`, dans l'ordre où OpenCL les donne. Sans
     /// rang, c'est de préférence une carte qui a sa propre mémoire, et donc ses propres watts.
     ///
-    /// Deux pilotes peuvent présenter la même carte, dont un seul calcule assez juste : on regarde cela d'abord.
+    /// Deux pilotes peuvent présenter la même carte, dont un seul convienne : on regarde cela d'abord.
     pub fn open(index: Option<usize>) -> Result<Device, String> {
+        // Un fil à la fois : pendant que PoCL s'éveille pour l'un, il dit aux autres qu'il n'y a pas de puce.
+        static OPENING: Mutex<()> = Mutex::new(());
+        let _alone = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let cl = Functions::load().ok_or("no OpenCL driver")?;
         let all = cl.graphics_devices();
-        // L'arithmétique doit être exacte : multiplication-addition en un seul arrondi, division et racine au
-        // plus proche.
-        const EXACT: u64 = 1 << 5 | 1 << 7;
-        let exact = |id| cl.number::<u64>(id, info::SINGLE_FP_CONFIG) & EXACT == EXACT;
+        // La multiplication-addition en un seul arrondi, que la puce doit faire d'elle-même : refaite par son
+        // pilote, elle serait juste, mais trop lente.
+        const FMA: u64 = 1 << 5;
+        let has_fma = |id| cl.number::<u64>(id, info::SINGLE_FP_CONFIG) & FMA != 0;
         let own_memory = |id| cl.number::<c_uint>(id, info::HOST_UNIFIED_MEMORY) == 0;
         let id = match index {
             Some(i) => *all.get(i).ok_or_else(|| {
@@ -209,12 +212,12 @@ impl Device {
             })?,
             None => {
                 // De la fin au début : à mérite égal, `max_by_key` garde la dernière venue.
-                let best = all.iter().rev().max_by_key(|&&id| (exact(id), own_memory(id)));
+                let best = all.iter().rev().max_by_key(|&&id| (has_fma(id), own_memory(id)));
                 *best.ok_or("no GPU with an OpenCL driver")?
             }
         };
-        if !exact(id) {
-            return Err(format!("the arithmetic of the {} is not exact enough", cl.text(id, info::NAME)));
+        if !has_fma(id) {
+            return Err(format!("the {} has no fused multiply-add", cl.text(id, info::NAME)));
         }
         let mut error = 0;
         // SAFETY : une puce de la liste.
