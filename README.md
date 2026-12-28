@@ -298,7 +298,7 @@ gets the same frames, byte for byte, in a little over half the time.
 **In AviSynth+**, on Windows, from version 3.7.1 on, put `qtgmc_rs.dll` in `plugins64+`:
 
 ```
-AviSource("tape.avi").AssumeTFF()
+AviSource("vhs.avi").AssumeTFF()
 QTGMC_rs(Preset="Slower")
 ```
 

@@ -293,7 +293,7 @@ côté. Dans les [releases](../../releases), prenez l'archive `qtgmc-plugins` de
 macOS), ou rangez-la dans le dossier des greffons, qui se chargent tout seuls :
 
 ```
-core.std.LoadPlugin("C:/greffons/qtgmc_rs.dll")
+core.std.LoadPlugin("C:/plugins/qtgmc_rs.dll")
 clip = core.qtgmc.QTGMC(clip, Preset="Slower", TFF=True)
 ```
 
@@ -304,7 +304,7 @@ fonction : il reçoit les mêmes images, à l'octet près, en un peu plus de la 
 `plugins64+` :
 
 ```
-AviSource("cassette.avi").AssumeTFF()
+AviSource("vhs.avi").AssumeTFF()
 QTGMC_rs(Preset="Slower")
 ```
 
