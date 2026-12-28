@@ -325,9 +325,15 @@ QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il trav
 - réglez le montage sur **le double de la cadence de la vidéo**, 50 pour 25, 59,94 pour 29,97. Le
   logiciel montre alors chaque image deux fois, et l'effet met à leur place les deux instants
   qu'elle contenait. À la cadence de la vidéo, il ne peut en donner qu'un sur les deux ;
-- mettez QTGMC **en premier**, avant tout ce qui agrandit, déplace ou recolore l'image, et que le
-  logiciel lui-même ne désentrelace rien. Dans VEGAS Pro, cela veut dire *Deinterlace method: None*
-  et *Resample mode: Disable*.
+- mettez QTGMC **en premier**, avant tout ce qui agrandit, déplace ou recolore l'image ;
+- veillez à ce que le logiciel lui-même **ne désentrelace rien**. DaVinci Resolve le fait de son
+  propre chef pour tout clip qu'il sait entrelacé : déclarez le clip progressif (*Clip Attributes >
+  Video > Field Dominance: Progressive*), et donnez au montage la taille de la vidéo, car Resolve y
+  met le clip avant d'appliquer l'effet. Dans VEGAS Pro, choisissez *Deinterlace method: None* et
+  *Resample mode: Disable* ;
+- si le mouvement va et vient par saccades, les trames sont prises à l'envers : choisissez l'autre
+  ordre dans le menu *Field order*. Une cassette DV demande *Bottom field first* quand le logiciel
+  n'en dit rien.
 
 Nous l'avons essayé dans [Natron](https://github.com/NatronGitHub/Natron) 2.5 et dans
 [BananaV](https://github.com/acasoq-web/BananaV) 0.4, mais pas encore dans DaVinci Resolve ni dans

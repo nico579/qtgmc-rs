@@ -146,10 +146,19 @@ qu'il en est.
 
 Deux précautions valent partout. L'effet doit venir en premier, avant tout ce qui agrandit ou
 déplace l'image : une fois l'image étirée, ses lignes ne sont plus celles des trames, et rien ne les
-retrouvera. Pour la même raison, le montage doit avoir la taille de la vidéo si le logiciel met le
-clip à cette taille avant d'appliquer les effets. Et le logiciel ne doit pas désentrelacer de son
-côté. VEGAS Pro le fait d'office, en mêlant les deux trames (*Deinterlace method: Blend Fields*) :
-il faut choisir *None*, et désactiver le rééchantillonnage (*Resample mode: Disable*).
+retrouvera. Pour la même raison, le montage doit avoir la taille de la vidéo quand le logiciel met
+le clip à cette taille avant d'appliquer les effets, comme le fait DaVinci Resolve. Et le logiciel
+ne doit pas désentrelacer de son côté.
+
+Or DaVinci Resolve et VEGAS Pro le font d'office. Le premier, depuis sa version 17, [désentrelace de
+lui-même][resolve17] tout clip entrelacé qu'on pose dans un montage progressif. On l'en empêche en
+déclarant le clip progressif (*Clip Attributes*, *Video*, *Field Dominance: Progressive*) : l'effet
+reçoit alors les deux trames, mais plus rien ne lui dit laquelle vient la première. Il prend celle
+du haut ; pour une cassette DV, choisissez l'autre (*Field order: Bottom field first*). VEGAS Pro,
+lui, mêle les deux trames (*Deinterlace method: Blend Fields*) : il faut choisir *None*, et
+désactiver le rééchantillonnage (*Resample mode: Disable*).
+
+[resolve17]: https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_17_New_Features_Guide.pdf
 
 ## La vitesse
 

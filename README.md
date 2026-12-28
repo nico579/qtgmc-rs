@@ -319,9 +319,14 @@ QTGMC is then among the effects, in the group Deinterlace. For it to work well:
 - set the timeline to **twice the frame rate of the video**, 50 for 25, 59.94 for 29.97. The editor
   then shows each frame twice, and the effect puts in their place the two moments it held. At the
   rate of the video, it can give only one of the two;
-- put QTGMC **first**, before whatever resizes, moves or recolours the picture, and have the editor
-  itself deinterlace nothing. In VEGAS Pro, that means *Deinterlace method: None* and *Resample
-  mode: Disable*.
+- put QTGMC **first**, before whatever resizes, moves or recolours the picture;
+- have the editor itself **deinterlace nothing**. DaVinci Resolve does it unasked to any clip it
+  knows to be interlaced: declare the clip progressive (*Clip Attributes > Video > Field Dominance:
+  Progressive*), and give the timeline the size of the video, because Resolve brings the clip to
+  that size before the effect. In VEGAS Pro, choose *Deinterlace method: None* and *Resample mode:
+  Disable*;
+- if motion jerks back and forth, the fields are taken in the wrong order: choose the other one in
+  the menu *Field order*. A DV tape needs *Bottom field first* when the editor says nothing of it.
 
 We have tried it in [Natron](https://github.com/NatronGitHub/Natron) 2.5 and
 [BananaV](https://github.com/acasoq-web/BananaV) 0.4, but not yet in DaVinci Resolve or VEGAS Pro:
