@@ -16,8 +16,9 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
 /// Ce que répond un hôte à qui lui parle d'une chose qu'il ne connaît pas.
 const UNKNOWN: Status = 3;
@@ -189,6 +190,12 @@ struct Editor {
     rough: bool,
     /// Il compte en lumière, et non en nombres de la vidéo.
     linear: bool,
+    /// Il croise ses rendus : pendant que le greffon attend de lui une image, il lui en fait rendre une autre, par
+    /// un autre fil. Voici ce qu'il en a reçu.
+    crossed: Option<Mutex<Vec<(usize, Frame)>>>,
+    /// Comme DaVinci Resolve, il dit le rang de l'image qu'il montre, à compter de celui-ci. Et quand on lui demande
+    /// une voisine, il compte en images de la source, et non en instants du montage.
+    rank: Option<c_int>,
     film: Mutex<Vec<Arc<Frame>>>,
     /// De quelle moitié d'image part le clip : 1 si on l'a coupé au milieu de la première.
     cut: usize,
@@ -213,6 +220,8 @@ struct Job {
     /// L'instant qu'on rend, et combien d'images de la source on a prêtées depuis le début.
     now: Cell<f64>,
     total: Cell<usize>,
+    /// Ce rendu est né pendant un autre.
+    nested: Cell<bool>,
 }
 
 thread_local! {
@@ -223,6 +232,7 @@ thread_local! {
             lent: Cell::new(0),
             now: Cell::new(0.0),
             total: Cell::new(0),
+            nested: Cell::new(false),
         }
     };
 }
@@ -317,6 +327,11 @@ unsafe extern "C" fn clip_get_image(clip: Handle, time: f64, _: *const f64, to: 
     } else {
         let (from, until) = JOB.with(|job| job.promised.get());
         assert!((from..=until).contains(&time), "instant {time}, hors de {from}..{until}");
+        if let Some(crossed) = &editor.crossed
+            && !JOB.with(|job| job.nested.get())
+        {
+            crossed.lock().unwrap().push(editor.cross());
+        }
         let Some(shown) = editor.show(time) else { return FAILED };
         JOB.with(|job| job.total.set(job.total.get() + 1));
         unsafe { (*Box::into_raw(shown)).set.handle() }
@@ -392,6 +407,8 @@ impl Editor {
             bytes,
             rough: false,
             linear: false,
+            crossed: None,
+            rank: None,
             film: Mutex::new(film),
             cut,
             twice,
@@ -446,12 +463,21 @@ impl Editor {
         Matrix::new(false, self.bytes, self.linear)
     }
 
+    /// L'image de la source que montre le montage à cet instant.
+    fn image_at(&self, time: f64) -> usize {
+        (time as usize + self.cut) / self.twice
+    }
+
     /// Ce que montre le clip à cet instant : de bas en haut, et en couleurs.
     fn show(&self, time: f64) -> Option<Box<Shown>> {
         let film = self.film.lock().unwrap();
-        let mut frame = film.get((time as usize + self.cut) / self.twice)?;
+        let now = JOB.with(|job| job.now.get());
+        let mut frame = film.get(match self.rank {
+            Some(_) => (self.image_at(now) as f64 + time - now) as usize,
+            None => self.image_at(time),
+        })?;
         let rounded = roughened(frame);
-        if self.rough && time == JOB.with(|job| job.now.get()) {
+        if self.rough && time == now {
             frame = &rounded;
         }
         let mut shown = Shown::new(self.bytes, 0.25);
@@ -463,10 +489,33 @@ impl Editor {
         Some(shown)
     }
 
+    /// Fait rendre l'image suivante par un autre fil, et l'attend.
+    fn cross(&self) -> (usize, Frame) {
+        let now = JOB.with(|job| job.now.get()) as usize;
+        let time = if now < self.last { now + 1 } else { self.first };
+        let editor = self.handle() as usize;
+        let (done, wait) = mpsc::channel();
+        thread::spawn(move || {
+            JOB.with(|job| job.nested.set(true));
+            // SAFETY : le montage attend ce fil, ou s'arrête tout à fait.
+            let editor = unsafe { &*(editor as *const Editor) };
+            done.send(editor.render(time).unwrap()).unwrap();
+        });
+        let frame = wait.recv_timeout(Duration::from_secs(60));
+        (time, frame.expect("le greffon garde un verrou pendant qu'il demande une image"))
+    }
+
     /// Demande une image, comme un vrai : d'abord ce qu'il faudra, puis l'image.
     fn render(&self, time: usize) -> Result<Frame, String> {
         let args = Set::default().with("OfxPropTime", [Value::Double(time as f64)]);
         let args = args.with("OfxImageEffectPropRenderScale", [Value::Double(1.0), Value::Double(1.0)]);
+        let args = match self.rank {
+            Some(first) => {
+                let rank = first + self.image_at(time as f64) as c_int;
+                args.with("OfxImageEffectPropSrcFrame", [Value::Int(rank)])
+            }
+            None => args,
+        };
         let needed = Set::default();
         let answer = act(c"OfxImageEffectActionGetFramesNeeded", self.handle(), &args, &needed);
         let promised = match answer {
@@ -664,6 +713,56 @@ fn several_threads_share_the_effect() {
             });
         }
     });
+}
+
+/// DaVinci Resolve commence plusieurs images à la fois, et celle que nous attendons de lui peut attendre la fin d'un
+/// autre rendu. Si nous l'arrêtions à un verrou, chacun attendrait l'autre, et l'export ne finirait jamais.
+#[test]
+fn an_image_can_be_made_while_another_waits() {
+    let film = film(20, 0);
+    let expected = whole(&film, &[]);
+    let mut editor = Editor::new(film, 2, 0, false);
+    editor.crossed = Some(Mutex::default());
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
+    }
+    let crossed = editor.crossed.take().unwrap().into_inner().unwrap();
+    assert!(crossed.len() >= expected.len());
+    assert!(crossed.iter().all(|(time, frame)| *frame == *expected[*time]));
+}
+
+/// Chez un hôte qui compte comme DaVinci Resolve, chaque instant reçoit l'image de sa trame, même si le clip vient du
+/// milieu d'un film. Seule exception : quand on l'a coupé au milieu d'une image, rien ne le dit au premier instant.
+#[test]
+fn a_host_may_count_in_images() {
+    let film = film(22, 0);
+    let expected = whole(&film, &[]);
+    for cut in [0, 1] {
+        let mut editor = Editor::new(film.clone(), 2, cut, false);
+        editor.rank = Some(40);
+        for time in 0..=editor.last {
+            let image = editor.render(time).unwrap();
+            assert!(image == *expected[time + cut] || (cut, time) == (1, 0), "coupe {cut}, instant {time}");
+        }
+        // Une seule chaîne a suffi, ou deux quand le premier instant a trompé.
+        assert!(count(22) <= 1 + cut);
+    }
+}
+
+/// Le même, quand on ne veut qu'une image pour deux trames : dans un montage à 25, ou bien à 50, où chacune sert deux
+/// fois.
+#[test]
+fn a_host_that_counts_in_images_may_be_slow() {
+    let film = film(23, 0);
+    let expected = whole(&film, &[("FPSDivisor", "2")]);
+    for twice in [1, 2] {
+        let mut editor = Editor::new(film.clone(), twice, 0, false);
+        editor.rank = Some(0);
+        editor.choose("frameRate", Value::Int(2));
+        for time in 0..=editor.last {
+            assert!(editor.render(time).unwrap() == *expected[time / twice], "instant {time}");
+        }
+    }
 }
 
 /// Un hôte sur huit bits, l'autre ordre des trames, et des réglages écrits à la main.

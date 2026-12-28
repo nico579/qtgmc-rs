@@ -35,8 +35,9 @@ use std::ffi::{CStr, c_char, c_int};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use timing::Timing;
+use timing::{Timing, Told};
 
 static PLUGIN: Plugin = Plugin {
     api: c"OfxImageEffectPluginAPI".as_ptr(),
@@ -312,15 +313,20 @@ struct Instance {
     menus: [Handle; MENUS.len()],
     settings: Handle,
     opencl: Handle,
+    /// On ne le garde jamais pendant qu'on demande quelque chose à l'hôte. DaVinci Resolve prépare ses images dans un
+    /// fil et les rend dans un autre : le second, qui nous tenait ce verrou, attendait une image du premier, et le
+    /// premier attendait ce verrou pour nous parler de la suivante. L'export ne finissait jamais.
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     /// La chaîne dont on se sert, et ce qu'on sait du clip.
-    made: Option<Made>,
+    made: Option<Arc<Made>>,
     /// Jusqu'où il faut lire dans la source, et ce qui l'a décidé : on ne le mesure qu'une fois.
     reach: Option<Reach>,
+    /// Quelle image montre l'hôte à quel instant, s'il est de ceux qui le disent.
+    told: Option<Told>,
 }
 
 struct Reach {
@@ -375,18 +381,25 @@ struct Moment {
     layout: Layout,
     matrix: Matrix,
     now: Frame,
+    told: Option<Told>,
 }
 
-/// Ce qu'on sait du clip, et la chaîne dont on se sert.
+/// Ce qu'on sait du clip, et la chaîne dont on se sert. Plusieurs fils peuvent s'y fier en même temps.
 struct Made {
     purpose: Purpose,
     range: (f64, f64),
     timing: Timing,
     /// A-t-on vu l'image changer, et donc où commence chacune ?
-    sure: bool,
+    sure: AtomicBool,
     /// La source est entrelacée : elle donne une image par trame, donc deux par image.
     interlaced: bool,
     chain: Weak<Hosted>,
+    past: Mutex<Past>,
+}
+
+/// Ce qu'on a vu passer.
+#[derive(Default)]
+struct Past {
     /// L'empreinte de chaque image de la source déjà vue. Si l'une a changé, ce qu'on en a calculé ne vaut plus rien.
     /// Elle ne sert que pour celles qu'on n'a plus en main : les autres, on les compare elles-mêmes.
     seen: HashMap<usize, u64>,
@@ -398,7 +411,20 @@ impl Made {
     /// L'image de la source que montre cet instant, et le rang de celle qu'on en rend.
     fn position(&self, time: f64) -> (usize, usize) {
         let (image, field) = self.timing.position(time);
-        (image, if self.interlaced && self.timing.twice { 2 * image + field } else { image })
+        (image, if self.interlaced && self.purpose.per_field { 2 * image + field } else { image })
+    }
+}
+
+impl Past {
+    /// Le film se déroule-t-il, si l'on en vient à l'image `n` ? Il faut qu'elle soit nouvelle, et proche des autres.
+    fn unrolls(&mut self, n: usize) -> bool {
+        let near = self.recent.back().is_some_and(|last| last.abs_diff(n) <= RECENT);
+        let unrolls = near && !self.recent.contains(&n);
+        self.recent.push_back(n);
+        if self.recent.len() > RECENT {
+            self.recent.pop_front();
+        }
+        unrolls
     }
 }
 
@@ -517,7 +543,7 @@ impl Instance {
             return Ok(time);
         }
         let timing = Timing::doubled(self.span()?.1.0);
-        Ok(timing.time_of(timing.position(time).0))
+        Ok(timing.time_of(timing.position(time).0, time))
     }
 
     /// Quand l'hôte montre l'image en petit pour aller plus vite, ses lignes ne sont plus celles des trames : il n'y a
@@ -532,27 +558,41 @@ impl Instance {
         Ok(OK)
     }
 
+    /// Retient quelle image montre l'hôte à l'instant `time`, s'il le dit, et rend tout ce qu'il a dit jusqu'ici.
+    fn listen(&self, in_args: Props, time: f64) -> Option<Told> {
+        let image = in_args.int(c"OfxImageEffectPropSrcFrame", 0);
+        let mut state = lock(&self.state);
+        if let Some(image) = image {
+            state.told = Some(Told::hear(state.told, time, image.into()));
+        }
+        state.told
+    }
+
     /// Les instants dont on aura besoin pour rendre celui-ci. Les réglages disent combien d'images de la source ; dans
-    /// un montage rapide, chacune prend deux instants.
+    /// un montage rapide, chacune prend deux instants, sauf chez un hôte qui compte en images.
     fn frames_needed(&self, in_args: Props, out_args: Props) -> Result<Status, Status> {
         const RANGE: &CStr = c"OfxImageClipPropFrameRange_Source";
         let time = self.source_time(in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?)?;
         let (wish, (rate, (first, last))) = (self.wish()?, self.span()?);
-        let (per_field, doubles) = (wish.is_per_field(rate), self.doubles(&wish));
-        let mut state = lock(&self.state);
-        let known = state.reach.take().filter(|reach| (&reach.wish, reach.per_field) == (&wish, per_field));
-        let reach = match known {
+        let (told, doubles) = (self.listen(in_args, time), self.doubles(&wish));
+        let per_field = wish.is_per_field(rate) && told.is_none_or(|told| told.timing(first, true).twice);
+        let same = |reach: &&Reach| (&reach.wish, reach.per_field) == (&wish, per_field);
+        let known = lock(&self.state).reach.as_ref().filter(same).map(|reach| (reach.before, reach.after));
+        let (before, after) = match known {
             Some(reach) => reach,
-            None => match wish.params_for(per_field).and_then(|p| hosted::reach(FORMAT, &p)) {
-                Ok((before, after)) => Reach { wish, per_field, before, after },
-                // Un réglage impossible se dira au rendu, où l'on peut s'expliquer.
-                Err(_) => return Ok(REPLY_DEFAULT),
-            },
+            None => {
+                let Ok((before, after)) = wish.params_for(per_field).and_then(|p| hosted::reach(FORMAT, &p)) else {
+                    // Un réglage impossible se dira au rendu, où l'on peut s'expliquer.
+                    return Ok(REPLY_DEFAULT);
+                };
+                lock(&self.state).reach = Some(Reach { wish, per_field, before, after });
+                (before, after)
+            }
         };
-        // Et un instant de plus de chaque côté, pour voir où l'image change.
-        let step = if per_field && !doubles { 2.0 } else { 1.0 };
-        let (from, to) = (time - step * reach.before as f64 - 1.0, time + step * reach.after as f64 + 1.0);
-        state.reach = Some(reach);
+        // Et un instant de plus de chaque côté, pour voir où l'image change, quand il faut le deviner.
+        let step = if per_field && !doubles && told.is_none() { 2.0 } else { 1.0 };
+        let more = if told.is_none() { 1.0 } else { 0.0 };
+        let (from, to) = (time - step * before as f64 - more, time + step * after as f64 + more);
         out_args.set_double(RANGE, 0, from.max(first).min(time));
         out_args.set_double(RANGE, 1, to.min(last).max(time));
         Ok(OK)
@@ -571,8 +611,8 @@ impl Instance {
             if !is_full_size(in_args) {
                 return output.write(&shown, None);
             }
-            let moment = self.moment(time, &shown)?;
-            let frame = self.frame_at(&mut lock(&self.state).made, &moment)?;
+            let moment = self.moment(time, &shown, self.listen(in_args, time))?;
+            let frame = self.frame_at(&moment)?;
             output.write(&shown, Some((&frame, &moment.matrix)))
         });
         match (&done, self.suites.message) {
@@ -591,7 +631,7 @@ impl Instance {
     }
 
     /// Ce que montre l'hôte à l'instant `time`, et ce qu'on lui demande d'en faire.
-    fn moment(&self, time: f64, shown: &Image) -> Result<Moment, String> {
+    fn moment(&self, time: f64, shown: &Image, told: Option<Told>) -> Result<Moment, String> {
         let mute = |_: Status| "the editor does not say what to do".to_string();
         let (wish, (rate, range)) = (self.wish().map_err(mute)?, self.span().map_err(mute)?);
         let hd = match wish.menus[MATRIX] {
@@ -603,44 +643,58 @@ impl Instance {
             choice => choice == 2,
         };
         let matrix = Matrix::new(hd, shown.layout.is_byte(), linear);
-        Ok(Moment { wish, rate, range, time, layout: shown.layout, matrix, now: shown.read(&matrix) })
+        Ok(Moment { wish, rate, range, time, layout: shown.layout, matrix, now: shown.read(&matrix), told })
     }
 
     /// L'image à rendre à cet instant.
-    fn frame_at(&self, kept: &mut Option<Made>, moment: &Moment) -> Result<Arc<Frame>, String> {
+    fn frame_at(&self, moment: &Moment) -> Result<Arc<Frame>, String> {
         // On reprend la chaîne d'avant, tant que rien n'a changé.
-        if let Some(made) = kept.as_mut()
-            && self.suits(made, moment)
+        let kept = lock(&self.state).made.clone();
+        if let Some(made) = kept
+            && self.suits(&made, moment)
             && let Some(chain) = chains::again(&made.chain, made.position(moment.time).1)
-            && let Some(frame) = self.frame_of(made, &chain, moment)?
+            && let Some(frame) = self.frame_of(&made, &chain, moment)?
         {
             return Ok(frame);
         }
-        let (made, params) = self.make(moment)?;
-        let made = kept.insert(made);
         for fresh in [false, true] {
+            let (mut made, params) = self.make(moment)?;
             let (image, n) = made.position(moment.time);
             let chain = chains::open(&made.purpose, &params, n, (image, &moment.now), fresh)?;
-            (made.chain, made.seen, made.recent) = (Arc::downgrade(&chain), HashMap::new(), VecDeque::new());
-            if let Some(frame) = self.frame_of(made, &chain, moment)? {
+            made.chain = Arc::downgrade(&chain);
+            if let Some(frame) = self.frame_of(&self.keep(made), &chain, moment)? {
                 return Ok(frame);
             }
         }
         Err("the source changes at every look".into())
     }
 
+    /// Retient `made` pour les images qui viennent. Si un autre fil vient d'en faire autant, la sienne reste : elle
+    /// sait déjà ce qu'il a vu.
+    fn keep(&self, made: Made) -> Arc<Made> {
+        let mut state = lock(&self.state);
+        let same = |theirs: &&Arc<Made>| {
+            theirs.chain.ptr_eq(&made.chain) && (theirs.timing, theirs.range) == (made.timing, made.range)
+        };
+        let theirs = state.made.as_ref().filter(same).cloned();
+        state.made.insert(theirs.unwrap_or_else(|| Arc::new(made))).clone()
+    }
+
     /// Ce qu'on avait monté convient-il encore ?
-    fn suits(&self, made: &mut Made, moment: &Moment) -> bool {
+    fn suits(&self, made: &Made, moment: &Moment) -> bool {
         let purpose = &made.purpose;
         if (&purpose.wish, purpose.layout, made.range) != (&moment.wish, moment.layout, moment.range) {
             return false;
         }
-        if !made.sure {
+        if let Some(told) = &moment.told {
+            return made.timing.agrees(told);
+        }
+        if !made.sure.load(Ordering::Relaxed) {
             let (timing, sure) = self.guess(moment);
             if sure && timing != made.timing {
                 return false;
             }
-            made.sure = sure;
+            made.sure.fetch_or(sure, Ordering::Relaxed);
         }
         true
     }
@@ -651,7 +705,8 @@ impl Instance {
         // Un réglage impossible se dit avant qu'on demande d'autres images : l'hôte n'a rien préparé.
         wish.params()?;
         let (timing, sure) = self.guess(moment);
-        let mut p = wish.params_for(timing.twice)?;
+        let per_field = timing.twice && wish.is_per_field(moment.rate);
+        let mut p = wish.params_for(per_field)?;
         if wish.menus[FIELD_ORDER] == 0 && !p.given.contains_key("tff") {
             let order = self.source_props().ok().and_then(|clip| clip.text(c"OfxImageClipPropFieldOrder"));
             p.tff = Some(order.as_deref() != Some("OfxFieldLower"));
@@ -659,22 +714,25 @@ impl Instance {
         let purpose = Purpose {
             wish: wish.clone(),
             layout: moment.layout,
-            per_field: timing.twice,
+            per_field,
             tff: p.tff == Some(true),
             len: timing.count(moment.range.1),
         };
-        let (range, interlaced, chain) = (moment.range, p.interlaced, Weak::new());
-        let (seen, recent) = (HashMap::new(), VecDeque::new());
-        Ok((Made { purpose, range, timing, sure, interlaced, chain, seen, recent }, p))
+        let (range, sure, interlaced) = (moment.range, sure.into(), p.interlaced);
+        Ok((Made { purpose, range, timing, sure, interlaced, chain: Weak::new(), past: Mutex::default() }, p))
     }
 
-    /// Où se trouve la source dans le temps du montage, d'après sa cadence et trois instants qui se suivent.
+    /// Où se trouve la source dans le temps du montage : l'hôte le dit, ou bien on le devine, d'après sa cadence et
+    /// trois instants qui se suivent.
     fn guess(&self, moment: &Moment) -> (Timing, bool) {
         let (time, range) = (moment.time, moment.range);
         if self.doubles(&moment.wish) {
             return (Timing::doubled(range.0), true);
         }
         let per_field = moment.wish.is_per_field(moment.rate);
+        if let Some(told) = &moment.told {
+            return (told.timing(range.0, per_field || moment.rate >= timing::FAST), true);
+        }
         let changed = |time: f64| {
             let within = per_field && (range.0..=range.1).contains(&time);
             let there = within.then(|| self.image(self.source, time)).flatten()?;
@@ -687,38 +745,36 @@ impl Instance {
     }
 
     /// L'image de cet instant ; ou rien, si la source n'est pas celle que connaît cette chaîne.
-    fn frame_of(&self, made: &mut Made, chain: &Hosted, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
+    fn frame_of(&self, made: &Made, chain: &Hosted, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
         let (image, n) = made.position(moment.time);
         let plan = chain.plan(n);
         let mut loan = chain.lend(plan.sources.clone());
 
         // Quand le film se déroule, on ne compare que l'image du moment : les autres ont eu ou auront leur tour. Sinon,
         // l'hôte y revient peut-être parce qu'on a changé quelque chose, et l'on revoit toutes celles qu'on connaît.
-        let near = made.recent.back().is_some_and(|last| last.abs_diff(n) <= RECENT);
-        let unrolls = near && !made.recent.contains(&n);
-        made.recent.push_back(n);
-        if made.recent.len() > RECENT {
-            made.recent.pop_front();
-        }
+        let unrolls = lock(&made.past).unrolls(n);
 
         for i in plan.sources.clone() {
             // Celles qu'apporte une autre copie de l'effet, on les regarde une fois aussi : voit-elle le même film ?
-            let known = loan.get(i).is_some() && made.seen.contains_key(&i);
-            if known && unrolls && i != image {
+            let seen = lock(&made.past).seen.get(&i).copied();
+            if loan.get(i).is_some() && seen.is_some() && unrolls && i != image {
                 continue;
             }
             let ours = if i == image { moment.now.clone() } else { self.source_image(made.timing, moment, i)? };
             let same = match loan.get(i) {
                 Some(theirs) => looks_like(theirs, &ours),
                 None => {
-                    let seen = made.seen.get(&i).is_none_or(|print| *print == fingerprint(&ours));
-                    looks_like(loan.bring(i, ours.clone())?, &ours) && seen
+                    let as_before = seen.is_none_or(|print| print == fingerprint(&ours));
+                    looks_like(loan.bring(i, ours.clone())?, &ours) && as_before
                 }
             };
             if !same {
                 return Ok(None);
             }
-            made.seen.entry(i).or_insert_with(|| fingerprint(&ours));
+            if seen.is_none() {
+                let print = fingerprint(&ours);
+                lock(&made.past).seen.insert(i, print);
+            }
         }
         if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
             return Err("stopped".into());
@@ -729,7 +785,7 @@ impl Instance {
     /// L'image `n` de la source. Au bout du clip, certains hôtes en promettent une de trop : on répète la dernière.
     fn source_image(&self, timing: Timing, moment: &Moment, n: usize) -> Result<Frame, String> {
         let mut near = (n.saturating_sub(4)..=n).rev();
-        let found = near.find_map(|n| self.image(self.source, timing.time_of(n)));
+        let found = near.find_map(|n| self.image(self.source, timing.time_of(n, moment.time)));
         Ok(found.ok_or_else(|| format!("the editor gives no image {n}"))?.read(&moment.matrix))
     }
 }
