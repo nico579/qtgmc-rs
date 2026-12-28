@@ -170,9 +170,10 @@ Nos essais n'avaient rien vu, parce que le logiciel de montage qu'ils jouent ne 
 
 | Logiciel | |
 |---|---|
+| DaVinci Resolve 20.3.2, version gratuite, sous Windows | essayé |
 | Natron 2.5.0 | essayé |
 | BananaV 0.4.0 | essayé |
-| DaVinci Resolve, VEGAS Pro, Nuke, Fusion | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
+| VEGAS Pro, Nuke, Fusion, Baselight | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
 | Kdenlive, Shotcut | impossible : leur moteur commun, MLT, ne donne à un effet que l'image du moment |
 
 Si vous vous servez de l'un des autres, [dites-nous](https://github.com/nico579/qtgmc-rs/issues) ce
@@ -249,11 +250,14 @@ empreintes.
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
 déjà à 55 décibels de sa source ; avec nous, il est à 49,5 décibels des images du programme en
-`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. Les essais de `cargo test -p qtgmc-plugin`
-jouent eux-mêmes le logiciel de montage : ils coupent un clip au milieu d'une image, changent la
-source en cours de route, demandent un réglage impossible, font deux copies de l'effet, comptent les
-voisines à la façon de Resolve, en donnent de fausses dans un aperçu, et rendent une image pendant
-que l'autre attend.
+`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. DaVinci Resolve compte en nombres à virgule,
+mais il éclaircit l'image de trois millièmes avant de nous la donner : un film exporté de là est à
+51 décibels de celui du programme.
+
+Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
+clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
+font deux copies de l'effet, comptent les voisines à la façon de Resolve, en donnent de fausses dans
+un aperçu, et rendent une image pendant que l'autre attend.
 
 ## Ce qu'il ne fait pas
 

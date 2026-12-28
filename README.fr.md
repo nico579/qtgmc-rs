@@ -335,11 +335,12 @@ QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il trav
   ordre dans le menu *Field order*. Une cassette DV demande *Bottom field first* quand le logiciel
   n'en dit rien.
 
-Nous l'avons essayé dans [Natron](https://github.com/NatronGitHub/Natron) 2.5 et dans
-[BananaV](https://github.com/acasoq-web/BananaV) 0.4, mais pas encore dans DaVinci Resolve ni dans
-VEGAS Pro : si vous vous servez de l'un d'eux, [dites-nous](../../issues) ce qu'il en est. Kdenlive
-et Shotcut ne peuvent pas l'accueillir, car le moteur qu'ils partagent ne montre à un effet qu'une
-image à la fois, et il faut à QTGMC ses voisines. Pour eux, désentrelacez d'abord le fichier.
+Nous l'avons essayé dans DaVinci Resolve 20.3 (la version gratuite, sous Windows), dans
+[Natron](https://github.com/NatronGitHub/Natron) 2.5 et dans
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4, mais pas encore dans VEGAS Pro : si vous vous
+en servez, [dites-nous](../../issues) ce qu'il en est. Kdenlive et Shotcut ne peuvent pas
+l'accueillir, car le moteur qu'ils partagent ne montre à un effet qu'une image à la fois, et il faut
+à QTGMC ses voisines. Pour eux, désentrelacez d'abord le fichier.
 
 [Une page](docs/greffons.md) raconte comment le greffon travaille dans chacun de ces programmes, à
 quelle vitesse, et comment on sait que ses images sont justes.

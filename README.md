@@ -328,11 +328,12 @@ QTGMC is then among the effects, in the group Deinterlace. For it to work well:
 - if motion jerks back and forth, the fields are taken in the wrong order: choose the other one in
   the menu *Field order*. A DV tape needs *Bottom field first* when the editor says nothing of it.
 
-We have tried it in [Natron](https://github.com/NatronGitHub/Natron) 2.5 and
-[BananaV](https://github.com/acasoq-web/BananaV) 0.4, but not yet in DaVinci Resolve or VEGAS Pro:
-if you use one of them, [tell us](../../issues) how it goes. Kdenlive and Shotcut cannot take it in,
-because the engine they share shows an effect one frame at a time, and QTGMC needs the neighbouring
-ones. For them, deinterlace the file first.
+We have tried it in DaVinci Resolve 20.3 (the free version, on Windows),
+[Natron](https://github.com/NatronGitHub/Natron) 2.5 and
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4, but not yet in VEGAS Pro: if you use it,
+[tell us](../../issues) how it goes. Kdenlive and Shotcut cannot take it in, because the engine they
+share shows an effect one frame at a time, and QTGMC needs the neighbouring ones. For them,
+deinterlace the file first.
 
 [One page](docs/greffons.md), in French, tells how the plugin works in each of these programs, how
 fast it is, and how we know that its frames are right.
