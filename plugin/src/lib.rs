@@ -3,15 +3,22 @@
 //! Un seul fichier, et une porte par famille de programmes : chacun cherche la sienne par son nom, et ne voit pas les
 //! autres.
 //!
-//! - [`ofx`] : les logiciels de montage et d'effets qui parlent OpenFX (DaVinci Resolve, Vegas, Natron...).
+//! - [`ofx`] : les logiciels de montage et d'effets qui parlent OpenFX (DaVinci Resolve, Vegas, Natron...) ;
+//! - [`avisynth`] : AviSynth+, sous Windows, d'où viennent TempGaussMC et QTGMC ;
+//! - [`vapoursynth`] : VapourSynth, d'où vient la version de havsfunc, celle que nous portons.
 //!
 //! Derrière ces portes, il n'y a qu'un travail : celui de [`qtgmc::hosted`]. Les portes traduisent. Elles veillent
 //! aussi à ce qu'une erreur de notre part n'emporte pas le programme qui nous héberge.
 
+#[cfg(windows)]
+mod avisynth;
 mod ofx;
+mod vapoursynth;
 
+use qtgmc::plane::Plane;
 use qtgmc::qtgmc::Params;
 use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Once;
 
 /// Les réglages qu'on écrit à la suite, comme sur la ligne de commande : `TR2=3 Sharpness=0.8`. Une valeur qui contient
@@ -27,6 +34,32 @@ fn read_settings(text: &str, p: &mut Params) -> Result<(), String> {
         p.set(key.trim(), value.trim_matches('"'))?;
     }
     Ok(())
+}
+
+/// Une panique ne doit pas remonter chez l'hôte, qui ne saurait qu'en faire : elle devient une erreur.
+fn guarded<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err("internal error".into()))
+}
+
+/// Un plan de l'hôte, recopié.
+///
+/// # Safety
+/// `from` donne `h` lignes de `w` octets, à `stride` octets l'une de l'autre.
+unsafe fn copy_in(from: *const u8, stride: isize, (w, h): (usize, usize)) -> Plane {
+    Plane::from_rows(w, h, |y, row| {
+        row.copy_from_slice(unsafe { std::slice::from_raw_parts(from.offset(y as isize * stride), w) });
+    })
+}
+
+/// Un des nôtres, dans la mémoire de l'hôte.
+///
+/// # Safety
+/// `to` a la place de ce plan, ses lignes à `stride` octets l'une de l'autre, et personne d'autre n'y touche.
+unsafe fn copy_out(plane: &Plane, to: *mut u8, stride: isize) {
+    for y in 0..plane.h {
+        let row = unsafe { std::slice::from_raw_parts_mut(to.offset(y as isize * stride), plane.w) };
+        row.copy_from_slice(plane.row(y));
+    }
 }
 
 /// Empêche l'hôte de nous décharger. Il en a le droit, mais nos fils de calcul continueraient un instant dans un code

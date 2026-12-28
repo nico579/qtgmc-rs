@@ -195,14 +195,123 @@ pub struct Params {
     /// L'en-tête Y4M dit l'entrée entrelacée (`It`, `Ib`) : c'est la propriété `_FieldBased`
     /// de VapourSynth, dont dépend ce que `border` ajoute.
     pub interlaced: bool,
-    /// `--scene-cuts` : la moyenne de `tr0` s'arrête aux changements de plan, comme dans le
-    /// QTGMC d'AviSynth. havsfunc r33 la laisse passer (docs/ecarts.md, « La coupe »).
+    /// `--scene-cuts`, ou `SceneCuts=True` : la moyenne de `tr0` s'arrête aux changements de plan,
+    /// comme dans le QTGMC d'AviSynth. havsfunc r33 la laisse passer (docs/ecarts.md, « La coupe »).
     pub scene_cuts: bool,
 
     /// Les arguments donnés, tels qu'écrits, sous leur nom en minuscules : `ShowSettings`
     /// distingue `1` de `1.0`, comme Python.
     pub given: BTreeMap<String, String>,
 }
+
+/// Ce qu'attend un réglage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Bool,
+    Int,
+    Float,
+    Text,
+}
+
+/// Les réglages que connaît [`Params::set`], dans l'ordre où havsfunc les prend, puis les nôtres. Les greffons les
+/// annoncent à leur hôte. `EdiExt` n'y est pas : c'est un fichier pour le programme, et un clip chez havsfunc.
+pub const SETTINGS: &[(&str, Kind)] = {
+    use Kind::*;
+    &[
+        ("Preset", Text),
+        ("TR0", Int),
+        ("TR1", Int),
+        ("TR2", Int),
+        ("Rep0", Int),
+        ("Rep1", Int),
+        ("Rep2", Int),
+        ("EdiMode", Text),
+        ("RepChroma", Bool),
+        ("NNSize", Int),
+        ("NNeurons", Int),
+        ("EdiQual", Int),
+        ("EdiMaxD", Int),
+        ("ChromaEdi", Text),
+        ("Sharpness", Float),
+        ("SMode", Int),
+        ("SLMode", Int),
+        ("SLRad", Int),
+        ("SOvs", Float),
+        ("SVThin", Float),
+        ("Sbb", Int),
+        ("SrchClipPP", Int),
+        ("SubPel", Int),
+        ("SubPelInterp", Int),
+        ("BlockSize", Int),
+        ("Overlap", Int),
+        ("Search", Int),
+        ("SearchParam", Int),
+        ("PelSearch", Int),
+        ("ChromaMotion", Bool),
+        ("TrueMotion", Bool),
+        ("Lambda", Int),
+        ("LSAD", Int),
+        ("PNew", Int),
+        ("PLevel", Int),
+        ("GlobalMotion", Bool),
+        ("DCT", Int),
+        ("ThSAD1", Int),
+        ("ThSAD2", Int),
+        ("ThSCD1", Int),
+        ("ThSCD2", Int),
+        ("SourceMatch", Int),
+        ("MatchPreset", Text),
+        ("MatchEdi", Text),
+        ("MatchPreset2", Text),
+        ("MatchEdi2", Text),
+        ("MatchTR2", Int),
+        ("MatchEnhance", Float),
+        ("Lossless", Int),
+        ("NoiseProcess", Int),
+        ("EZDenoise", Float),
+        ("EZKeepGrain", Float),
+        ("NoisePreset", Text),
+        ("Denoiser", Text),
+        ("FftThreads", Int),
+        ("DenoiseMC", Bool),
+        ("NoiseTR", Int),
+        ("Sigma", Float),
+        ("ChromaNoise", Bool),
+        ("ShowNoise", Float),
+        ("GrainRestore", Float),
+        ("NoiseRestore", Float),
+        ("NoiseDeint", Text),
+        ("StabilizeNoise", Bool),
+        ("InputType", Int),
+        ("ProgSADMask", Float),
+        ("FPSDivisor", Int),
+        ("ShutterBlur", Int),
+        ("ShutterAngleSrc", Float),
+        ("ShutterAngleOut", Float),
+        ("SBlurLimit", Int),
+        ("Border", Bool),
+        ("Precise", Bool),
+        ("Tuning", Text),
+        ("ShowSettings", Bool),
+        ("ForceTR", Int),
+        ("TFF", Bool),
+        ("pscrn", Int),
+        ("int16_prescreener", Bool),
+        ("int16_predictor", Bool),
+        ("exp", Int),
+        ("alpha", Float),
+        ("beta", Float),
+        ("gamma", Float),
+        ("nrad", Int),
+        ("vcheck", Int),
+        ("opencl", Bool),
+        ("device", Int),
+        ("ChromaLoc", Text),
+        ("SceneCuts", Bool),
+        ("EdiThreads", Int),
+        ("DftThreads", Int),
+    ]
+};
 
 impl Default for Params {
     fn default() -> Self {
@@ -435,6 +544,12 @@ impl Params {
                 let loc = ChromaLoc::parse(value).ok_or_else(|| format!("unknown ChromaLoc: {value} ({names})"))?;
                 self.chroma_loc = Some(loc);
             }
+            "scenecuts" => self.scene_cuts = boolean()?,
+
+            // Un script d'AviSynth disait combien de fils donner à chaque greffon. Ici cela se fait tout seul, mais ce
+            // n'est pas une raison pour refuser le script.
+            "edithreads" => _ = int()?,
+            "dftthreads" => _ = int()?,
             _ => return Err(format!("unknown QTGMC setting: {name}")),
         }
         self.given.insert(key, value.to_string());
@@ -447,5 +562,28 @@ fn parse_bool(value: &str) -> Result<bool, String> {
         "true" | "1" | "yes" => Ok(true),
         "false" | "0" | "no" => Ok(false),
         _ => Err(format!("expected True or False: {value}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La table ne promet que des réglages qui existent, et n'en oublie aucun.
+    #[test]
+    fn the_table_lists_every_setting() {
+        let example = |name: &str, kind| match kind {
+            Kind::Bool | Kind::Int => "1",
+            Kind::Float => "0.5",
+            Kind::Text => if name == "ChromaLoc" { "left" } else { "text" },
+        };
+        let mut p = Params::default();
+        for &(name, kind) in SETTINGS {
+            p.set(name, example(name, kind)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(p.set(name, "?!").is_ok(), kind == Kind::Text && name != "ChromaLoc", "{name}");
+        }
+        let set = include_str!("params.rs").split("pub fn set(").nth(1).unwrap();
+        let known = set.split("_ => return Err").next().unwrap().matches("\n            \"").count();
+        assert_eq!(known, SETTINGS.len() + 1, "EdiExt seul n'y est pas");
     }
 }
