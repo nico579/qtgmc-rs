@@ -4,7 +4,8 @@
 //! une vidéo entrelacée cela compte, car s'y tromper échangerait les trames.
 
 use super::api::{EffectSuite, Handle, OK, PropertySuite, Props};
-use super::colour::{Matrix, Sample};
+use super::colour::{Matrix, Sample, halve, widen};
+use qtgmc::clip::Format;
 use qtgmc::plane::{Frame, Plane};
 use std::ptr::{null, null_mut};
 use std::slice::{from_raw_parts, from_raw_parts_mut};
@@ -29,7 +30,16 @@ pub struct Layout {
     channels: usize,
 }
 
+/// Ce que reçoit QTGMC : un point de chroma pour deux de luma, comme dans presque toutes les vidéos entrelacées.
+pub const FORMAT: Format = Format { w: 0, h: 0, ssx: 1, ssy: 0, planes: 3 };
+
 impl Layout {
+    /// La forme des images qu'on tire de celles de l'hôte. Une largeur impaire ne se partage pas en deux : on y garde
+    /// toute la chroma.
+    pub fn format(&self) -> Format {
+        Format { ssx: u32::from(self.w.is_multiple_of(2)), ..FORMAT }.with_size(self.w, self.h)
+    }
+
     /// L'hôte range-t-il ses couleurs sur huit bits ?
     pub fn is_byte(&self) -> bool {
         self.depth == Depth::Byte
@@ -121,14 +131,23 @@ impl<'a> Image<'a> {
     }
 
     fn read_as<S: Sample, const N: usize>(&self, matrix: &Matrix) -> Frame {
-        let Layout { w, h, .. } = self.layout;
-        let mut planes = [0; 3].map(|_| vec![0; w * h]);
-        let [y, u, v] = &mut planes;
-        let rows = y.chunks_exact_mut(w).zip(u.chunks_exact_mut(w)).zip(v.chunks_exact_mut(w));
+        let (format, h) = (self.layout.format(), self.layout.h);
+        let (w, chroma_w) = (format.w, format.plane_dims(1).0);
+        let [mut y, mut u, mut v] = [w, chroma_w, chroma_w].map(|w| vec![0; w * h]);
+        let (mut wide_u, mut wide_v) = (vec![0; w], vec![0; w]);
+        let rows = y.chunks_exact_mut(w).zip(u.chunks_exact_mut(chroma_w)).zip(v.chunks_exact_mut(chroma_w));
         for (line, ((y, u), v)) in rows.enumerate() {
-            matrix.read_row::<S, N>(self.row(h - 1 - line), [y, u, v]);
+            let from = self.row(h - 1 - line);
+            if chroma_w == w {
+                matrix.read_row::<S, N>(from, [y, u, v]);
+            } else {
+                matrix.read_row::<S, N>(from, [y, &mut wide_u, &mut wide_v]);
+                halve(&wide_u, u);
+                halve(&wide_v, v);
+            }
         }
-        Frame { planes: planes.into_iter().map(|plane| Plane::from_vec(w, h, plane)).collect() }
+        let planes = [(w, y), (chroma_w, u), (chroma_w, v)];
+        Frame { planes: planes.into_iter().map(|(w, plane)| Plane::from_vec(w, h, plane)).collect() }
     }
 
     fn write_as<S: Sample, const N: usize>(&self, from: &Image, frame: Option<(&Frame, &Matrix)>) {
@@ -138,6 +157,7 @@ impl<'a> Image<'a> {
         let right = (to.left + to.w as i32).min(of.left + of.w as i32).max(left);
         let columns = |layout: &Layout| (left - layout.left) as usize..(right - layout.left) as usize;
         let samples = |layout: &Layout| columns(layout).start * N..columns(layout).end * N;
+        let (mut u, mut v) = (vec![0; of.w], vec![0; of.w]);
         for row in 0..to.h {
             let out = self.row_mut::<S>(row);
             out.fill(S::default());
@@ -149,8 +169,12 @@ impl<'a> Image<'a> {
             out.copy_from_slice(&from.row::<S>(row as usize)[samples(of)]);
             if let Some((frame, matrix)) = frame {
                 let line = of.h - 1 - row as usize;
-                let plane = |i: usize| &frame.planes[i].row(line)[columns(of)];
-                matrix.write_row::<S, N>([plane(0), plane(1), plane(2)], out);
+                for (chroma, wide) in frame.planes[1..].iter().zip([&mut u, &mut v]) {
+                    let from = chroma.row(line);
+                    if from.len() == wide.len() { wide.copy_from_slice(from) } else { widen(from, wide) }
+                }
+                let luma = &frame.planes[0].row(line)[columns(of)];
+                matrix.write_row::<S, N>([luma, &u[columns(of)], &v[columns(of)]], out);
             }
         }
     }

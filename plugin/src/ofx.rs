@@ -9,8 +9,8 @@
 //! - `colour` : et il les veut en rouge, vert et bleu.
 //!
 //! Reste une difficulté : on peut changer quelque chose en amont, l'étalonnage par exemple, sans que l'hôte nous en
-//! prévienne. Or nous gardons en mémoire ce que nous avons calculé des images d'avant. On les compare donc à ce qu'il
-//! montre à présent, et l'on repart de zéro si elles ont changé.
+//! prévienne. Or nous gardons en mémoire ce que nous avons calculé des images d'avant. On retient donc une empreinte de
+//! chacune, on la compare à ce que l'hôte montre à présent, et l'on repart de zéro si elle a changé.
 
 mod api;
 mod colour;
@@ -24,12 +24,13 @@ use api::{
     Props, REPLY_DEFAULT, Status,
 };
 use colour::Matrix;
-use image::{Image, Layout};
-use qtgmc::clip::Format;
+use image::{FORMAT, Image, Layout};
 use qtgmc::hosted::{self, Hosted};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_int};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -55,9 +56,6 @@ pub extern "C" fn OfxGetNumberOfPlugins() -> c_int {
 pub extern "C" fn OfxGetPlugin(n: c_int) -> *const Plugin {
     if n == 0 { &PLUGIN } else { null() }
 }
-
-/// QTGMC reçoit la chroma entière : l'hôte l'a déjà agrandie, et la réduire n'épargnerait que du temps.
-const FORMAT: Format = Format { w: 0, h: 0, ssx: 0, ssy: 0, planes: 3 };
 
 /// Un menu.
 struct Menu {
@@ -241,8 +239,9 @@ fn describe(suites: &Suites, effect: Handle) -> Result<Status, Status> {
     props.set_int(c"OfxImageEffectPropTemporalClipAccess", 1);
     props.set_int(c"OfxImageEffectPropSupportsTiles", 0);
     props.set_int(c"OfxImageEffectPropSupportsMultiResolution", 1);
-    // Un appel à la fois par effet : c'est nous qui occupons les autres cœurs. Et dans l'ordre du film, de préférence.
-    props.set_text(c"OfxImageEffectPluginRenderThreadSafety", 0, c"OfxImageEffectRenderInstanceSafe");
+    // L'hôte peut nous appeler de plusieurs fils à la fois. À nous interdire ce luxe, il ferait autant de copies de
+    // l'effet qu'il a de fils, et aucune ne verrait le film se dérouler. Dans l'ordre, tout de même, de préférence.
+    props.set_text(c"OfxImageEffectPluginRenderThreadSafety", 0, c"OfxImageEffectRenderFullySafe");
     props.set_int(c"OfxImageEffectPluginPropHostFrameThreading", 0);
     props.set_int(c"OfxImageEffectInstancePropSequentialRender", 2);
     Ok(OK)
@@ -372,9 +371,14 @@ struct Made {
     /// La source est entrelacée : elle donne une image par trame, donc deux par image.
     interlaced: bool,
     hosted: Hosted,
-    /// La dernière image rendue.
-    last: Option<usize>,
+    /// L'empreinte de chaque image de la source déjà vue. Si l'une a changé, ce qu'on en a calculé ne vaut plus rien.
+    seen: HashMap<usize, u64>,
+    /// Les dernières images rendues.
+    recent: VecDeque<usize>,
 }
+
+/// Combien on en retient. C'est aussi de combien d'images un hôte à plusieurs fils peut les demander en désordre.
+const RECENT: usize = 64;
 
 impl Instance {
     fn create(suites: Suites, effect: Handle) -> Result<Status, Status> {
@@ -523,7 +527,7 @@ impl Instance {
                 None => self.make(&wish, shown.layout, rate, range, time)?,
             };
             let made = kept.insert(made);
-            if let Some(frame) = self.frame_of(made, rate, time)? {
+            if let Some(frame) = self.frame_of(made, rate, time, shown)? {
                 return Ok((frame, made.matrix));
             }
         }
@@ -545,10 +549,10 @@ impl Instance {
             let order = self.source_props().ok().and_then(|clip| clip.text(c"OfxImageClipPropFieldOrder"));
             p.tff = Some(order.as_deref() != Some("OfxFieldLower"));
         }
-        let format = FORMAT.with_size(layout.w, layout.h);
-        let hosted = Hosted::new(format, (25, 1), timing.count(range.1), &p)?;
+        let hosted = Hosted::new(layout.format(), (25, 1), timing.count(range.1), &p)?;
         let (wish, interlaced) = (wish.clone(), p.interlaced);
-        Ok(Made { wish, layout, range, matrix, timing, sure, interlaced, hosted, last: None })
+        let (seen, recent) = (HashMap::new(), VecDeque::new());
+        Ok(Made { wish, layout, range, matrix, timing, sure, interlaced, hosted, seen, recent })
     }
 
     /// Où se trouve la source dans le temps du montage, d'après sa cadence et trois instants qui se suivent.
@@ -567,8 +571,8 @@ impl Instance {
         if forced { (Timing::new(range.0, true), true) } else { (timing, sure) }
     }
 
-    /// L'image de cet instant, ou rien si la source n'est plus celle qu'on connaissait.
-    fn frame_of(&self, made: &mut Made, rate: f64, time: f64) -> Result<Option<Arc<Frame>>, String> {
+    /// L'image de cet instant, où l'hôte montre `shown` ; ou rien, si la source n'est plus celle qu'on connaissait.
+    fn frame_of(&self, made: &mut Made, rate: f64, time: f64, shown: &Image) -> Result<Option<Arc<Frame>>, String> {
         if !made.sure {
             let (timing, sure) = self.guess(&made.wish, &made.matrix, rate, made.range, time);
             if sure && timing != made.timing {
@@ -577,33 +581,48 @@ impl Instance {
             made.sure = sure;
         }
         let (timing, matrix) = (made.timing, made.matrix);
-        // Au bout du clip, certains hôtes promettent une image de trop : on répète alors la dernière.
-        let fetch = |n: usize| {
-            let mut near = (n.saturating_sub(4)..=n).rev();
-            let found = near.find_map(|n| self.image(self.source, timing.time_of(n)));
-            found.map(|image| image.read(&matrix)).ok_or_else(|| format!("the editor gives no image {n}"))
-        };
         let (image, field) = timing.position(time);
         let n = if made.interlaced && timing.twice { 2 * image + field } else { image };
-        let follows = made.last.is_some_and(|last| last + 1 == n);
         let plan = made.hosted.plan(n);
-        // Si le film se déroule, un coup d'œil à l'image du moment suffit. Sinon, l'hôte revient peut-être parce que
-        // la source a changé : on revoit toutes celles qu'on a en main. Et s'il n'en reste aucune, rien ne garantit
-        // plus ce qu'on en a calculé.
-        let looks = if follows { image..image + 1 } else { plan.sources.clone() };
-        let known: Vec<_> = looks.filter_map(|n| Some((n, made.hosted.source(n)?))).collect();
-        if made.last.is_some() && !follows && known.is_empty() {
-            return Ok(None);
+
+        // Quand le film se déroule, on ne compare que l'image du moment : les autres ont eu ou auront leur tour. Sinon,
+        // l'hôte y revient peut-être parce qu'on a changé quelque chose, et l'on revoit toutes celles qu'on connaît.
+        let near = made.recent.back().is_some_and(|last| last.abs_diff(n) <= RECENT);
+        let looks = if near && !made.recent.contains(&n) { image..image + 1 } else { plan.sources.clone() };
+        let known: Vec<_> = looks.filter(|n| made.seen.contains_key(n)).collect();
+        made.recent.push_back(n);
+        if made.recent.len() > RECENT {
+            made.recent.pop_front();
         }
-        for (n, ours) in known {
-            if *ours != fetch(n)? {
-                return Ok(None);
+
+        let mut changed = false;
+        let mut look = |n: usize| {
+            let frame = if n == image {
+                shown.read(&matrix)
+            } else {
+                // Au bout du clip, certains hôtes promettent une image de trop : on répète alors la dernière.
+                let mut near = (n.saturating_sub(4)..=n).rev();
+                let found = near.find_map(|n| self.image(self.source, timing.time_of(n)));
+                found.ok_or_else(|| format!("the editor gives no image {n}"))?.read(&matrix)
+            };
+            let print = fingerprint(&frame);
+            changed |= *made.seen.entry(n).or_insert(print) != print;
+            if changed { Err("the source has changed".to_string()) } else { Ok(frame) }
+        };
+        let mut looked = BTreeMap::new();
+        let done = known.into_iter().try_for_each(|n| look(n).map(|frame| drop(looked.insert(n, frame))));
+        let done = done.and_then(|()| {
+            if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
+                return Err("stopped".into());
             }
-        }
-        if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
-            return Err("stopped".into());
-        }
-        made.last = Some(n);
-        made.hosted.render(&plan, fetch).map(Some)
+            made.hosted.render(&plan, |n| looked.remove(&n).map_or_else(|| look(n), Ok))
+        });
+        if changed { Ok(None) } else { done.map(Some) }
     }
+}
+
+fn fingerprint(frame: &Frame) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    frame.planes.iter().for_each(|plane| plane.data.hash(&mut hasher));
+    hasher.finish()
 }

@@ -63,15 +63,16 @@ impl Hosted {
 
     /// Ce que demande l'image `n`. L'hôte réunit `sources`, puis appelle [`render`](Self::render).
     ///
-    /// Une image déjà lancée, ou celle qui les suit : l'hôte déroule le film, et l'on entretient l'avance. Toute
-    /// autre est un saut, comme en font les curseurs des logiciels de montage : on ne calcule qu'elle, jusqu'à ce
-    /// que la demande suivante dise si le film reprend.
+    /// Une image déjà lancée, ou celle qui les suit : l'hôte déroule le film, et l'on entretient l'avance. S'il
+    /// travaille à plusieurs fils, ses demandes arrivent un peu en désordre, et l'on ne s'en émeut pas. Toute autre
+    /// est un saut, comme en font les curseurs des logiciels de montage : on ne calcule qu'elle, jusqu'à ce que la
+    /// demande suivante dise si le film reprend.
     pub fn plan(&self, n: usize) -> Plan {
         let len = self.out.len();
         let n = n.min(len - 1);
         let mut next = lock(&self.next);
         let mut launch = n + 1..n + 1;
-        if (n..=n + 1 + self.ahead).contains(&*next) {
+        if (n..=n + 1 + 2 * self.ahead).contains(&*next) {
             // Par petits lots : un fil réemploie ce qu'il vient de calculer pour l'image d'avant.
             let (from, to) = ((*next).max(n + 1), (n + 1 + self.ahead).min(len));
             if to >= from + self.batch() || to == len {
@@ -115,11 +116,6 @@ impl Hosted {
             let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown");
             format!("internal error on frame {}: {text}", plan.n)
         })
-    }
-
-    /// L'image `n` de la source, si on l'a en main.
-    pub fn source(&self, n: usize) -> Option<Arc<Frame>> {
-        lock(&self.shelf.frames).get(&n).map(|kept| kept.frame.clone())
     }
 
     fn batch(&self) -> usize {
@@ -216,8 +212,8 @@ impl Source<Frame> for Watched {
     }
 }
 
-/// Les images de la source que l'on a en main : celles dont un calcul se sert, et celles de la dernière demande,
-/// car la suivante en reprendra presque toutes.
+/// Les images de la source que l'on a en main : celles dont un calcul se sert, et celles de la dernière demande ou
+/// presque, car la suivante en reprendra la plupart.
 struct Shelf {
     format: Format,
     len: usize,
@@ -229,6 +225,9 @@ struct Kept {
     /// Combien de calculs en ont besoin.
     users: usize,
 }
+
+/// De combien d'images deux demandes qui se suivent peuvent arriver en désordre sans qu'on ait à relire la source.
+const NEAR: usize = 8;
 
 impl Shelf {
     /// Réunit les images `range`, et les retient tant que vit l'emprunt.
@@ -242,7 +241,8 @@ impl Shelf {
         {
             // Celles qu'on a sont retenues aussitôt : un autre fil les oublierait pendant qu'on cherche le reste.
             let mut frames = lock(&self.frames);
-            frames.retain(|n, kept| kept.users > 0 || range.contains(n));
+            let near = range.start.saturating_sub(NEAR)..range.end + NEAR;
+            frames.retain(|n, kept| kept.users > 0 || near.contains(n));
             for n in range {
                 match frames.get_mut(&n) {
                     Some(kept) => {

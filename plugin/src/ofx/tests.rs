@@ -5,22 +5,24 @@
 //! que si le greffon l'avait demandée d'avance, et compte celles qu'on ne lui rend pas.
 
 use super::api::*;
-use super::colour::Matrix;
+use super::colour::{Matrix, Sample, halve, widen};
 use super::{OfxGetNumberOfPlugins, OfxGetPlugin};
 use qtgmc::clip::{Clip, Format};
 use qtgmc::plane::{Frame, Plane};
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 
 /// Ce que répond un hôte à qui lui parle d'une chose qu'il ne connaît pas.
 const UNKNOWN: Status = 3;
 const BAD_HANDLE: Status = 9;
 
-const FILM: Format = Format { w: 96, h: 64, ssx: 0, ssy: 0, planes: 3 };
+const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3 };
 
 /// Des motifs qui glissent, un peu plus clairs si l'on veut, assez doux pour qu'on puisse les suivre, et peu colorés :
 /// des couleurs vives ne tiendraient pas dans le rouge, le vert et le bleu d'un hôte sur huit bits.
@@ -30,7 +32,10 @@ fn film(len: usize, light: usize) -> Vec<Arc<Frame>> {
         let bumps = (x % 32 - 16).pow(2) / 3 + (y % 24 - 12).pow(2) / 3;
         if plane == 0 { (50 + light as i32 + bumps) as u8 } else { (120 + bumps / 8) as u8 }
     };
-    let plane = |n, i| Plane::from_rows(96, 64, |y, row| (0..96).for_each(|x| row[x] = pixel(n, i, x, y)));
+    let plane = |n, i| {
+        let (w, h) = FILM.plane_dims(i);
+        Plane::from_rows(w, h, |y, row| (0..w).for_each(|x| row[x] = pixel(n, i, x, y)))
+    };
     (0..len).map(|n| Arc::new(Frame { planes: (0..3).map(|i| plane(n, i)).collect() })).collect()
 }
 
@@ -41,6 +46,29 @@ fn whole(film: &[Arc<Frame>], given: &[(&str, &str)]) -> Vec<Arc<Frame>> {
     let input = Clip::from_shared(FILM, (25, 1), film.to_vec());
     let out = chain(&input, &Inject::default(), &mut Graph::new(resolve(&p).unwrap())).unwrap();
     (0..out.len()).map(|n| out.get(n)).collect()
+}
+
+/// Les lignes d'une image dans les couleurs de l'hôte : il élargit la chroma, et range tout de bas en haut.
+fn show<S: Sample>(matrix: &Matrix, frame: &Frame, pixels: &mut [S]) {
+    for (y, row) in pixels.as_chunks_mut::<{ 96 * 4 }>().0.iter_mut().take(64).enumerate() {
+        let (mut u, mut v) = ([0; 96], [0; 96]);
+        widen(frame.planes[1].row(63 - y), &mut u);
+        widen(frame.planes[2].row(63 - y), &mut v);
+        matrix.write_row::<S, 4>([frame.planes[0].row(63 - y), &u, &v], row);
+    }
+}
+
+/// Le chemin inverse.
+fn read<S: Sample>(matrix: &Matrix, pixels: &[S]) -> Frame {
+    let mut planes = [96, 48, 48].map(|w| vec![0; w * 64]);
+    for (y, row) in pixels.as_chunks::<{ 96 * 4 }>().0.iter().take(64).enumerate() {
+        let (mut u, mut v) = ([0; 96], [0; 96]);
+        let y = 63 - y;
+        matrix.read_row::<S, 4>(row, [&mut planes[0][96 * y..96 * (y + 1)], &mut u, &mut v]);
+        halve(&u, &mut planes[1][48 * y..48 * (y + 1)]);
+        halve(&v, &mut planes[2][48 * y..48 * (y + 1)]);
+    }
+    Frame { planes: planes.into_iter().map(|plane| Plane::from_vec(plane.len() / 64, 64, plane)).collect() }
 }
 
 enum Value {
@@ -159,12 +187,21 @@ struct Editor {
     effect: Set,
     /// Le nom de chaque réglage et de chaque clip, avec ses propriétés. Leur adresse ne change pas.
     named: Mutex<HashMap<String, Box<Named>>>,
-    /// Les instants que le greffon a promis de ne pas dépasser.
-    promised: Mutex<(f64, f64)>,
-    /// La mémoire de l'image à rendre.
-    out: Box<Shown>,
-    lent: AtomicUsize,
     complaint: Mutex<Option<String>>,
+}
+
+/// Ce qu'un fil de l'hôte est en train de rendre.
+struct Job {
+    /// Les instants que le greffon a promis de ne pas dépasser.
+    promised: Cell<(f64, f64)>,
+    /// L'image à remplir.
+    out: Cell<Handle>,
+    /// Combien d'images on lui a prêtées, qu'il n'a pas encore rendues.
+    lent: Cell<usize>,
+}
+
+thread_local! {
+    static JOB: Job = const { Job { promised: Cell::new((0.0, 0.0)), out: Cell::new(null_mut()), lent: Cell::new(0) } };
 }
 
 struct Named {
@@ -175,7 +212,6 @@ struct Named {
 
 /// Une image de l'hôte : ses propriétés, et ses pixels, de bas en haut.
 struct Shown {
-    editor: *const Editor,
     set: Set,
     pixels: Vec<f32>,
 }
@@ -210,9 +246,9 @@ const EFFECT: EffectSuite = EffectSuite {
         unsafe extern "C" fn f(image: Handle) -> Status {
             unsafe {
                 let shown = (*image.cast::<Set>()).pointer("shown").unwrap().cast::<Shown>();
-                let editor = &*(*shown).editor;
-                assert!(editor.lent.fetch_sub(1, Ordering::SeqCst) > 0, "une image rendue deux fois");
-                if !std::ptr::eq(shown, &raw const *editor.out) {
+                let lent = JOB.with(|job| job.lent.replace(job.lent.get() - 1));
+                assert!(lent > 0, "une image rendue deux fois");
+                if image != JOB.with(|job| job.out.get()) {
                     drop(Box::from_raw(shown));
                 }
             }
@@ -254,14 +290,14 @@ unsafe extern "C" fn clip_get_image(clip: Handle, time: f64, _: *const f64, to: 
     let clip = unsafe { &*clip.cast::<Named>() };
     let editor = unsafe { &*clip.editor };
     let set = if clip.name == "Output" {
-        editor.out.set.handle()
+        JOB.with(|job| job.out.get())
     } else {
-        let (from, until) = *editor.promised.lock().unwrap();
+        let (from, until) = JOB.with(|job| job.promised.get());
         assert!((from..=until).contains(&time), "instant {time}, hors de {from}..{until}");
         let Some(shown) = editor.show(time) else { return FAILED };
         unsafe { (*Box::into_raw(shown)).set.handle() }
     };
-    editor.lent.fetch_add(1, Ordering::SeqCst);
+    JOB.with(|job| job.lent.set(job.lent.get() + 1));
     unsafe { *to = set };
     OK
 }
@@ -328,8 +364,7 @@ impl Editor {
     /// Un montage où l'on pose `film`. L'effet s'y présente, puis s'y installe.
     fn new(film: Vec<Arc<Frame>>, twice: usize, cut: usize, bytes: bool) -> Box<Editor> {
         let (first, last) = (0, film.len() * twice - cut - 1);
-        let out = Box::new(Shown { editor: null(), set: Set::default(), pixels: vec![7.0; 96 * 64 * 4] });
-        let mut editor = Box::new(Editor {
+        let editor = Box::new(Editor {
             bytes,
             film: Mutex::new(film),
             cut,
@@ -338,14 +373,8 @@ impl Editor {
             last,
             effect: Set::default(),
             named: Mutex::default(),
-            promised: Mutex::default(),
-            out,
-            lent: AtomicUsize::new(0),
             complaint: Mutex::default(),
         });
-        let address = &raw const *editor;
-        editor.out.editor = address;
-        editor.out.dress(bytes);
 
         static HOST: Mutex<Option<usize>> = Mutex::new(None);
         let host = *HOST.lock().unwrap().get_or_insert_with(|| {
@@ -356,7 +385,7 @@ impl Editor {
         assert_eq!(OfxGetNumberOfPlugins(), 1);
         assert!(OfxGetPlugin(1).is_null());
         unsafe { ((*OfxGetPlugin(0)).set_host)(host as *mut Host) };
-        let (none, effect) = (Set::default(), address.cast_mut().cast());
+        let (none, effect) = (Set::default(), editor.handle());
         let names = [c"OfxActionLoad", c"OfxActionDescribe", c"OfxImageEffectActionDescribeInContext"];
         names.iter().for_each(|name| assert_eq!(act(name, effect, &none, &none), OK, "{name:?}"));
         let range = [first, last].map(|n| Value::Double(n as f64));
@@ -394,17 +423,12 @@ impl Editor {
     fn show(&self, time: f64) -> Option<Box<Shown>> {
         let film = self.film.lock().unwrap();
         let frame = film.get((time as usize + self.cut) / self.twice)?;
-        let mut shown = Box::new(Shown { editor: self, set: Set::default(), pixels: vec![0.25; 96 * 64 * 4] });
-        for y in 0..64 {
-            let rows = [0, 1, 2].map(|i| frame.planes[i].row(63 - y));
-            let row = 96 * 4 * y..96 * 4 * (y + 1);
-            if self.bytes {
-                self.matrix().write_row::<u8, 4>(rows, &mut bytes_of(&mut shown.pixels)[row]);
-            } else {
-                self.matrix().write_row::<f32, 4>(rows, &mut shown.pixels[row]);
-            }
+        let mut shown = Shown::new(self.bytes, 0.25);
+        if self.bytes {
+            show(&self.matrix(), frame, bytes_of(&mut shown.pixels));
+        } else {
+            show(&self.matrix(), frame, &mut shown.pixels);
         }
-        shown.dress(self.bytes);
         Some(shown)
     }
 
@@ -414,7 +438,7 @@ impl Editor {
         let args = args.with("OfxImageEffectPropRenderScale", [Value::Double(1.0), Value::Double(1.0)]);
         let needed = Set::default();
         let answer = act(c"OfxImageEffectActionGetFramesNeeded", self.handle(), &args, &needed);
-        *self.promised.lock().unwrap() = match answer {
+        let promised = match answer {
             OK => {
                 let range = |i| needed.double("OfxImageClipPropFrameRange_Source", i).unwrap();
                 assert!(range(0) >= self.first as f64 && range(1) <= self.last as f64);
@@ -427,8 +451,10 @@ impl Editor {
             }
         };
         assert_eq!(act(c"OfxImageEffectActionIsIdentity", self.handle(), &args, &Set::default()), REPLY_DEFAULT);
+        let mut out = Shown::new(self.bytes, 7.0);
+        JOB.with(|job| (job.promised.set(promised), job.out.set(out.set.handle())));
         let status = act(c"OfxImageEffectActionRender", self.handle(), &args, &Set::default());
-        assert_eq!(self.lent.load(Ordering::SeqCst), 0, "des images ne sont pas rendues");
+        assert_eq!(JOB.with(|job| job.lent.get()), 0, "des images ne sont pas rendues");
         match self.complaint.lock().unwrap().clone() {
             Some(why) => {
                 assert_eq!(status, FAILED);
@@ -436,21 +462,11 @@ impl Editor {
             }
             None => assert_eq!(status, OK, "un échec sans un mot"),
         }
-        let mut planes = [0; 3].map(|_| vec![0; 96 * 64]);
-        let mut pixels = self.out.pixels.clone();
-        for y in 0..64 {
-            let row = 96 * 4 * (63 - y)..96 * 4 * (64 - y);
-            let [a, b, c] = &mut planes;
-            let to = [a, b, c].map(|plane| &mut plane[96 * y..96 * (y + 1)]);
-            if self.bytes {
-                self.matrix().read_row::<u8, 4>(&bytes_of(&mut pixels)[row], to);
-            } else {
-                let mut alphas = pixels[row.clone()].iter().skip(3).step_by(4);
-                assert!(alphas.all(|&alpha| alpha == 0.25), "l'opacité a changé");
-                self.matrix().read_row::<f32, 4>(&pixels[row], to);
-            }
+        if self.bytes {
+            return Ok(read(&self.matrix(), bytes_of(&mut out.pixels)));
         }
-        Ok(Frame { planes: planes.into_iter().map(|plane| Plane::from_vec(96, 64, plane)).collect() })
+        assert!(out.pixels.iter().skip(3).step_by(4).all(|&alpha| alpha == 0.25), "l'opacité a changé");
+        Ok(read(&self.matrix(), &out.pixels))
     }
 }
 
@@ -462,16 +478,18 @@ impl Drop for Editor {
 }
 
 impl Shown {
-    fn dress(&mut self, bytes: bool) {
+    fn new(bytes: bool, value: f32) -> Box<Shown> {
+        let mut shown = Box::new(Shown { set: Set::default(), pixels: vec![value; 96 * 64 * 4] });
         let (depth, size) = if bytes { (c"OfxBitDepthByte", 1) } else { (c"OfxBitDepthFloat", 4) };
-        let itself = Value::Pointer((&raw mut *self).cast());
-        self.set = Set::default()
+        let itself = Value::Pointer((&raw mut *shown).cast());
+        shown.set = Set::default()
             .with("shown", [itself])
-            .with("OfxImagePropData", [Value::Pointer(self.pixels.as_mut_ptr().cast())])
+            .with("OfxImagePropData", [Value::Pointer(shown.pixels.as_mut_ptr().cast())])
             .with("OfxImagePropBounds", [0, 0, 96, 64].map(Value::Int))
             .with("OfxImagePropRowBytes", [Value::Int(96 * 4 * size)])
             .with("OfxImageEffectPropPixelDepth", [Value::Text(depth.into())])
             .with("OfxImageEffectPropComponents", [Value::Text(c"OfxImageComponentRGBA".into())]);
+        shown
     }
 }
 
@@ -523,6 +541,31 @@ fn the_cursor_goes_where_it_likes() {
     }
 }
 
+/// Un hôte qui travaille à quatre fils demande les images un peu en désordre, à un seul et même effet.
+#[test]
+fn several_threads_share_the_effect() {
+    // SAFETY : c'est ce que fait un vrai, et ce que promet le greffon.
+    struct Shared(Box<Editor>);
+    unsafe impl Sync for Shared {}
+    let film = film(24, 0);
+    let expected = whole(&film, &[("Preset", "Faster")]);
+    let editor = Shared(Editor::new(film, 2, 0, false));
+    editor.0.choose("preset", Value::Int(6));
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let editor = &editor;
+                loop {
+                    let time = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(expected) = expected.get(time) else { break };
+                    assert!(editor.0.render(time).unwrap() == **expected, "instant {time}");
+                }
+            });
+        }
+    });
+}
+
 /// Un hôte sur huit bits, l'autre ordre des trames, et des réglages écrits à la main.
 #[test]
 fn the_settings_are_obeyed() {
@@ -533,14 +576,9 @@ fn the_settings_are_obeyed() {
     // Ce que l'hôte montre sur huit bits n'est pas tout à fait le film : on part de ce qu'il montre.
     let matrix = Matrix::new(false, true);
     let shown = |frame: &Arc<Frame>| {
-        let mut planes = [0; 3].map(|_| vec![0; 96 * 64]);
-        for y in 0..64 {
-            let mut row = [0u8; 96 * 4];
-            matrix.write_row::<u8, 4>([0, 1, 2].map(|i| frame.planes[i].row(y)), &mut row);
-            let [a, b, c] = &mut planes;
-            matrix.read_row::<u8, 4>(&row, [a, b, c].map(|plane| &mut plane[96 * y..96 * (y + 1)]));
-        }
-        Arc::new(Frame { planes: planes.into_iter().map(|plane| Plane::from_vec(96, 64, plane)).collect() })
+        let mut pixels = [0u8; 96 * 64 * 4];
+        show(&matrix, frame, &mut pixels);
+        Arc::new(read(&matrix, &pixels))
     };
     let film: Vec<_> = film.iter().map(shown).collect();
     let expected = whole(&film, &[("TFF", "False"), ("TR2", "3"), ("Sharpness", "0.5")]);

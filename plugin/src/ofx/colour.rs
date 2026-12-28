@@ -3,6 +3,10 @@
 //! Un logiciel de montage ne connaît que les premiers ; QTGMC, que les seconds, sur huit bits. La vidéo, elle,
 //! était presque toujours en YUV sur huit bits avant que l'hôte ne la convertisse. En refaisant son calcul à
 //! l'envers, on retombe donc sur les nombres du fichier : un essai le vérifie pour chacun d'eux.
+//!
+//! Elle n'avait aussi qu'un point de chroma pour deux de luma, ou moins : l'hôte a inventé les autres, entre deux
+//! points du fichier. On les laisse donc, et l'on ne garde que ceux des colonnes paires, où étaient les vrais.
+//! QTGMC a un tiers de travail en moins, et ce sont ses propres points qu'on élargit à la fin.
 
 /// Un pixel, tel que l'hôte le range.
 pub trait Sample: Copy + Default {
@@ -52,6 +56,25 @@ pub struct Matrix {
     chroma: f32,
 }
 
+/// Compile une boucle deux fois : pour tout processeur, et pour ceux qui mènent huit nombres d'un coup (AVX2). Le
+/// calcul est le même, et ses arrondis aussi. C'est le `multiversion!` de la bibliothèque, qu'elle garde pour elle.
+macro_rules! twice {
+    ($loop:ident::<$s:ident, $n:ident>($matrix:ident: &Matrix, $($a:ident: $t:ty),*)) => {{
+        #[cfg(target_arch = "x86_64")]
+        {
+            #[target_feature(enable = "avx2")]
+            fn avx2<$s: Sample, const $n: usize>($matrix: &Matrix, $($a: $t),*) {
+                $loop::<$s, $n>($matrix, $($a),*)
+            }
+            if std::is_x86_feature_detected!("avx2") {
+                // SAFETY : AVX2 est présent, on vient de le vérifier.
+                return unsafe { avx2::<$s, $n>($matrix, $($a),*) };
+            }
+        }
+        $loop::<$s, $n>($matrix, $($a),*)
+    }};
+}
+
 impl Matrix {
     /// Celle de la télévision ordinaire (`hd` faux), ou de la haute définition.
     ///
@@ -65,29 +88,80 @@ impl Matrix {
     }
 
     /// Une ligne de l'hôte, de `N` nombres par pixel, en trois lignes à nous.
-    pub fn read_row<S: Sample, const N: usize>(&self, from: &[S], [y, u, v]: [&mut [u8]; 3]) {
-        let green = 1.0 - self.red - self.blue;
-        let (to_u, to_v) = (self.chroma / (2.0 * (1.0 - self.blue)), self.chroma / (2.0 * (1.0 - self.red)));
-        for (((rgb, y), u), v) in from.as_chunks::<N>().0.iter().zip(y).zip(u).zip(v) {
-            let [r, g, b] = [rgb[0].read(), rgb[1].read(), rgb[2].read()];
-            let luma = self.red * r + green * g + self.blue * b;
-            *y = (self.black + self.luma * luma + 0.5) as u8;
-            *u = (128.0 + to_u * (b - luma) + 0.5) as u8;
-            *v = (128.0 + to_v * (r - luma) + 0.5) as u8;
-        }
+    pub fn read_row<S: Sample, const N: usize>(&self, from: &[S], to: [&mut [u8]; 3]) {
+        let matrix = self;
+        twice!(read_row::<S, N>(matrix: &Matrix, from: &[S], to: [&mut [u8]; 3]))
     }
 
     /// Le chemin inverse. Le quatrième nombre de chaque pixel, s'il y en a un, dit son opacité : on n'y touche pas.
-    pub fn write_row<S: Sample, const N: usize>(&self, [y, u, v]: [&[u8]; 3], to: &mut [S]) {
-        let green = 1.0 - self.red - self.blue;
-        let (from_u, from_v) = (2.0 * (1.0 - self.blue) / self.chroma, 2.0 * (1.0 - self.red) / self.chroma);
-        for (((rgb, &y), &u), &v) in to.as_chunks_mut::<N>().0.iter_mut().zip(y).zip(u).zip(v) {
-            let luma = (f32::from(y) - self.black) / self.luma;
-            let (b, r) = (luma + from_u * (f32::from(u) - 128.0), luma + from_v * (f32::from(v) - 128.0));
-            let g = (luma - self.red * r - self.blue * b) / green;
-            (rgb[0], rgb[1], rgb[2]) = (S::written(r), S::written(g), S::written(b));
-        }
+    pub fn write_row<S: Sample, const N: usize>(&self, from: [&[u8]; 3], to: &mut [S]) {
+        let matrix = self;
+        twice!(write_row::<S, N>(matrix: &Matrix, from: [&[u8]; 3], to: &mut [S]))
     }
+}
+
+#[inline(always)]
+fn read_row<S: Sample, const N: usize>(matrix: &Matrix, from: &[S], [y, u, v]: [&mut [u8]; 3]) {
+    let Matrix { red, blue, black, luma: white, chroma } = *matrix;
+    let green = 1.0 - red - blue;
+    let (to_u, to_v) = (chroma / (2.0 * (1.0 - blue)), chroma / (2.0 * (1.0 - red)));
+    // Par petits paquets : d'abord ranger ensemble les rouges, les verts et les bleus, puis calculer sur chaque
+    // rangée. Le compilateur sait alors mener plusieurs pixels de front.
+    const BLOCK: usize = 32;
+    let mut done = [[0u8; BLOCK]; 3];
+    for (block, pixels) in from.as_chunks::<N>().0.chunks(BLOCK).enumerate() {
+        let [mut r, mut g, mut b] = [[0f32; BLOCK]; 3];
+        for (i, rgb) in pixels.iter().enumerate() {
+            (r[i], g[i], b[i]) = (rgb[0].read(), rgb[1].read(), rgb[2].read());
+        }
+        for i in 0..BLOCK {
+            let luma = red * r[i] + green * g[i] + blue * b[i];
+            done[0][i] = level(black + white * luma);
+            done[1][i] = level(128.0 + to_u * (b[i] - luma));
+            done[2][i] = level(128.0 + to_v * (r[i] - luma));
+        }
+        let at = block * BLOCK..block * BLOCK + pixels.len();
+        y[at.clone()].copy_from_slice(&done[0][..pixels.len()]);
+        u[at.clone()].copy_from_slice(&done[1][..pixels.len()]);
+        v[at].copy_from_slice(&done[2][..pixels.len()]);
+    }
+}
+
+/// Le niveau le plus proche, de 0 à 255.
+#[inline(always)]
+#[allow(clippy::manual_clamp)] // `clamp` laisserait passer ce qui n'est pas un nombre.
+fn level(value: f32) -> u8 {
+    let value = (value + 0.5).max(0.0).min(255.0);
+    // SAFETY : entre 0 et 255, et `max` a écarté ce qui n'est pas un nombre. Laisser Rust le revérifier double le temps
+    // de la lecture.
+    unsafe { value.to_int_unchecked::<i32>() as u8 }
+}
+
+#[inline(always)]
+fn write_row<S: Sample, const N: usize>(matrix: &Matrix, [y, u, v]: [&[u8]; 3], to: &mut [S]) {
+    let Matrix { red, blue, black, luma: white, chroma } = *matrix;
+    let green = 1.0 - red - blue;
+    let (from_u, from_v) = (2.0 * (1.0 - blue) / chroma, 2.0 * (1.0 - red) / chroma);
+    for (((rgb, &y), &u), &v) in to.as_chunks_mut::<N>().0.iter_mut().zip(y).zip(u).zip(v) {
+        let luma = (f32::from(y) - black) / white;
+        let (b, r) = (luma + from_u * (f32::from(u) - 128.0), luma + from_v * (f32::from(v) - 128.0));
+        let g = (luma - red * r - blue * b) / green;
+        (rgb[0], rgb[1], rgb[2]) = (S::written(r), S::written(g), S::written(b));
+    }
+}
+
+/// Une ligne de chroma, à la largeur de la luma : entre deux points, leur moyenne.
+pub fn widen(half: &[u8], wide: &mut [u8]) {
+    let (pairs, Some(&last)) = (wide.as_chunks_mut::<2>().0, half.last()) else { return };
+    for (pair, &[a, b]) in pairs.iter_mut().zip(half.array_windows::<2>()) {
+        *pair = [a, (u16::from(a) + u16::from(b)).div_ceil(2) as u8];
+    }
+    pairs[half.len() - 1] = [last; 2];
+}
+
+/// Une colonne de chroma sur deux, à partir de la première.
+pub fn halve(wide: &[u8], half: &mut [u8]) {
+    half.iter_mut().zip(wide.as_chunks::<2>().0).for_each(|(out, pair)| *out = pair[0]);
 }
 
 #[cfg(test)]
@@ -136,5 +210,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Élargie puis réduite, une ligne de chroma est la même.
+    #[test]
+    fn chroma_keeps_its_own_points() {
+        let mut wide = [0; 8];
+        widen(&[10, 20, 255, 0], &mut wide);
+        assert_eq!(wide, [10, 15, 20, 138, 255, 128, 0, 0]);
+        let mut half = [9; 4];
+        halve(&wide, &mut half);
+        assert_eq!(half, [10, 20, 255, 0]);
     }
 }
