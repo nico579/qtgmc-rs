@@ -212,9 +212,17 @@ Avec l'encodeur de la puce, la commande va plus de deux fois plus vite :
 Les deux se demandent pourtant à part. `opencl=True` promet de ne rien changer aux images ;
 l'encodeur de la puce, lui, écrit un autre fichier, ici plus gros d'un cinquième. Et chaque
 fabricant a le sien, qui se règle à sa façon : `h264_qsv` chez Intel, `h264_nvenc` chez NVIDIA,
-`h264_amf` chez AMD, `h264_videotoolbox` chez Apple. Nous n'avons essayé que le premier. On
+`h264_amf` chez AMD, `h264_videotoolbox` chez Apple. Nous n'avons mesuré que le premier. On
 conseille souvent de le régler par `-global_quality` ; avec notre ffmpeg, de septembre 2026, cette
 option reste sans effet, et c'est `-q:v` qu'il faut employer.
+
+La station de travail s'en sert aussi, car son processeur loge une puce d'Intel. Vers un mp4, elle
+va à 69 images par seconde avec x264, et à 80 quand la Quadro aide QTGMC ; avec `h264_qsv`, à 111,
+et à 115 si la Quadro s'en mêle. L'encodeur de la Quadro, lui, a refusé de démarrer. Beaucoup de
+ffmpeg compilés depuis l'été 2026 demandent à NVIDIA [un pilote 610 au
+moins](https://github.com/FFmpeg/nv-codec-headers), et ceux des cartes de cette génération et des
+précédentes, GTX 10 comprises, [s'arrêtent à la série
+580](https://bugzilla.redhat.com/show_bug.cgi?id=2521662). Un ffmpeg plus ancien s'en contente.
 
 ## Ce qui n'a rien donné
 
@@ -301,8 +309,11 @@ HolyWu l'a supprimée de la même façon, et avant nous :
 [nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk), paru en juillet 2026, trie d'abord les
 pixels, puis ne devine que les difficiles. C'est lui qu'appelle
 [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack), la réécriture qui remplace
-havsfunc, quand on lui demande la carte. Il lui faut une carte et un pilote qui parlent Vulkan 1.4,
-ce que la puce du petit portable n'offre pas : nous ne l'avons donc pas mesuré.
+havsfunc, quand on lui demande la carte. Il lui faut une carte et un pilote qui parlent Vulkan 1.4 :
+la puce du petit portable ne sait pas, la Quadro sait. Nous l'y avons essayé une fois, sur un film
+court. Ses pixels y sont, à un centième de niveau près en moyenne, ceux du processeur ; mais QTGMC
+n'y a pas gagné de temps, 61 images par seconde sous havsfunc et 79 avec vs-jetpack, contre 66 et 92
+avec sneedif, dont voici l'histoire.
 
 NNEDI3CL diffère du nôtre sur deux autres points. Les images y passent l'une après l'autre, plan par
 plan, et le fil qui attend la puce ne dort pas : il tourne à vide, et prend au processeur ce qu'elle
@@ -313,26 +324,32 @@ perde.
 
 Sur le petit portable, cette étape demande à la puce, démarrage compris, 5 millièmes de seconde par
 image avec notre version, 22 avec le NNEDI3CL d'Asd-g, 24 avec sneedif, 25 avec celui de HolyWu ; le
-processeur seul en met 8. QTGMC tout entier s'en ressent, au meilleur réglage que nous ayons trouvé
-pour chacun :
+processeur seul en met 8. QTGMC tout entier s'en ressent. Voici le match, aux réglages ordinaires,
+avec les greffons de décembre 2026, et pour chacun la meilleure façon que nous ayons trouvée de
+partager le travail ; vs-jetpack, qui a les siens, reçoit nos réglages [traduits par l'un de ses
+auteurs](https://github.com/emotion3459/qtgmc-convert).
 
-| Réglages ordinaires, en images/s | Processeur seul | Avec la puce |
-|---|---|---|
-| qtgmc | 51 | 65 |
-| QTGMC sous AviSynth+, avec NNEDI3CL | 27 | 21 |
-| havsfunc sous VapourSynth, avec NNEDI3CL | 27 | 22 |
-| havsfunc sous VapourSynth, avec sneedif à la place | 27 | 20 |
-| vs-jetpack | 38 | non mesuré |
+| En images par seconde | Petit portable | avec sa puce | Station de travail | avec la Quadro |
+|---|---|---|---|---|
+| qtgmc | 53 | 66 | 127 | 147 |
+| vs-jetpack, avec sneedif | 34 | 26 | 88 | 92 |
+| havsfunc, avec sneedif | 27 | 19 | 65 | 60 |
+| QTGMC sous AviSynth+, avec NNEDI3CL | 27 | 21 | 56 | 51 |
 
-Cette puce-là est bien modeste, et ce n'est pas pour elle qu'ils ont écrit. Une forte carte, à côté
-d'un processeur lent, leur rend sans doute de vrais services ; nous ne l'avons pas mesuré.
+Ce sont des passages d'une dizaine de secondes, et chaque machine a eu sa séance : ces nombres se
+comparent entre eux, mieux qu'à ceux d'en haut. La puce du petit portable ralentit les trois
+autres ; elle est bien modeste, et ce n'est pas pour elle qu'ils ont écrit. Mais la Quadro n'apporte
+guère davantage : 16 % à notre programme, 4 % à vs-jetpack, rien aux deux derniers. C'est toujours
+la même raison : NNEDI3 n'est qu'une étape, et le processeur garde les autres. Une forte carte, à
+côté d'un processeur lent, leur rendrait sans doute de vrais services ; nous n'avons pas cette
+machine-là.
 
 ## Ceux qui en font davantage
 
 D'autres ont mis QTGMC tout entier sur la carte.
 [emcodem](https://forum.doom9.org/showthread.php?t=187172) l'a fait pour AviSynth : chacune de ses
 fonctions rend les octets de l'original, et une autre recherche du mouvement, qui s'en écarte à
-dessein, lui donne, sur une grosse carte, des vitesses que le nôtre n'atteint pas. Les encodeurs de
+dessein, lui donne, sur une carte récente, des vitesses que le nôtre n'atteint pas. Les encodeurs de
 [rigaya](https://github.com/rigaya/NVEnc) ont leur propre QTGMC, assoupli pour convenir à la carte.
 Notre ambition est plus modeste : ne rien changer aux images, ne rien faire installer, et rendre
 service même à un petit portable.

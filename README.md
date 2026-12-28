@@ -47,23 +47,29 @@ another picture. Since [its version R80](https://github.com/vapoursynth/vapoursy
 of September 2026, VapourSynth no longer loads the plugins made for its old interface. This file
 depends on neither, and will give in ten years what it gives today.
 
-**It is faster than either.** On a small laptop of 2018 (Intel i3-8130U, two cores), with the
-ordinary settings, it makes 52 frames a second out of a 704 by 576 video, where QTGMC makes 30 under
-AviSynth+ and 29 under VapourSynth, with havsfunc. With `Preset=Faster`, it is 166 against 94 for
-both. The processor does about half the work. If the video is 4:2:2, as many digitised tapes are, it
-makes 43, against 25 and 15. This was [measured](docs/verification.md#la-vitesse) on a public clip,
-and anyone can do it again.
+**It is faster than either.** Here is how many frames a second each of them makes, with the ordinary
+settings, out of a 704 by 576 video. The small laptop is of 2018 (Intel i3-8130U, two cores), the
+workstation of 2017 (Xeon E3-1505M v6, four cores):
+
+| | Small laptop | Workstation |
+|---|---|---|
+| **qtgmc** | **51** | **127** |
+| vs-jetpack, under VapourSynth | 36 | 88 |
+| havsfunc, under VapourSynth | 29 | 65 |
+| QTGMC under AviSynth+ | 30 | 56 |
+
+`Preset=Faster` is three times as fast, and qtgmc stays ahead. This was
+[measured](docs/verification.md#la-vitesse) on a public clip, and anyone can do it again.
 
 **It can also share the work with the graphics card**, and the frames are still the same, byte for
-byte. Add `opencl=True`: even the modest chip of that little laptop takes it from 52 frames a second
-to 72. That is without the encoding; for an mp4, [the chip can take care of it
-too](#an-mp4-twice-as-fast). A larger card does not bring more: on a workstation with a Xeon and a
-Quadro P4000, it goes from 135 to 157, because more than half of the work stays with the processor.
-Before trusting it with the film, the program puts the card through an examination: it has to give
-the pixels of the processor, and quickly enough to help it. Otherwise the program does without it,
-and says so. [One page](docs/carte-graphique.md), in French, tells what the card is given to do, how
-we know that it does it right, and what holds it back. We have tried two Intel chips and one NVIDIA
-card.
+byte. Add `opencl=True`: even the modest chip of the small laptop makes it a third faster. That is
+without the encoding; for an mp4, [the chip can take care of it too](#an-mp4-twice-as-fast). A
+larger card does not bring more: the Quadro P4000 of the workstation gains it only a sixth, because
+more than half of the work stays with the processor. Before trusting it with the film, the program
+puts the card through an examination: it has to give the pixels of the processor, and quickly enough
+to help it. Otherwise the program does without it, and says so. [One page](docs/carte-graphique.md),
+in French, tells what the card is given to do, how we know that it does it right, and what holds it
+back. We have tried two Intel chips and one NVIDIA card.
 
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
@@ -177,8 +183,20 @@ qtgmc 00001.MTS 00001-50p.mp4 Preset=Faster
 There are five times as many pixels, hence five times as much to compute; and, as -Vit- said
 himself, HD gains little from the slowest presets.
 
-**A video that is already progressive but shimmers**, because it was badly deinterlaced long ago,
-or shrunk without care:
+**A video you are going to edit**, in DaVinci Resolve for instance:
+
+```
+qtgmc video.mpg video-50p.mov -- -c:v ffv1 -level 3 -g 1 -c:a pcm_s16le
+```
+
+Picture and sound are kept intact, and [Resolve can read
+FFV1](https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_21_Supported_Codec_List.pdf).
+If your editing program cannot, put `prores_ks -profile:v 3`, that is ProRes, in place of
+`ffv1 -level 3 -g 1`: the loss cannot be seen. Allow some fifty gigabytes an hour. The project is
+then set to 50 frames a second; if it has to stay at 25, add `FPSDivisor=2` before the two dashes.
+
+**A video that is already progressive but shimmers**, because it was badly deinterlaced long ago, or
+shrunk without care:
 
 ```
 qtgmc film.mkv film-qtgmc.mkv InputType=1
@@ -220,11 +238,12 @@ qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
 ```
 
 When you write an mp4, x264, the encoder, takes as much work as QTGMC. Graphics chips have one ready
-made, which ffmpeg can use. With it and `opencl=True`, the little laptop goes from 27 frames a
-second to 62; for the same quality, the file is a fifth larger. `h264_qsv` is the one from Intel,
-the only one we have tried. NVIDIA's is called `h264_nvenc`, AMD's `h264_amf`, Apple's
+made, which ffmpeg can use. With it and `opencl=True`, the small laptop goes from 27 frames a second
+to 62; for the same quality, the file is a fifth larger. `h264_qsv` is the one from Intel, the only
+one we have measured. NVIDIA's is called `h264_nvenc`, AMD's `h264_amf`, Apple's
 `h264_videotoolbox`, and each sets the quality in its own way: `ffmpeg -h encoder=h264_nvenc`, for
-instance, tells which.
+instance, tells which. If `h264_nvenc` asks for driver 610 and your card is a GTX 10 or an older
+one, which will never have it, take an ffmpeg from before the summer of 2026.
 
 ### Try before you launch
 
