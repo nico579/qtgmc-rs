@@ -1,7 +1,7 @@
 name: Release
 
-# Compile le programme pour chaque système, l'éprouve, puis le publie. Un programme se compile le plus
-# sûrement sur le système qui le fera tourner, et GitHub prête les cinq machines qu'il faut.
+# Compile le programme et le greffon pour chaque système, les éprouve, puis les publie. Un programme se
+# compile le plus sûrement sur le système qui le fera tourner, et GitHub prête les cinq machines qu'il faut.
 #
 # Déclenchement :
 #   - l'envoi d'une étiquette vX.Y.Z
@@ -13,6 +13,11 @@ name: Release
 #   qtgmc-linux-arm64.tar.gz
 #   qtgmc-macos-arm64.zip
 #   qtgmc-macos-x86_64.zip
+# et, pour les logiciels de montage, AviSynth+ et VapourSynth :
+#   qtgmc-plugins-windows-x86_64.zip
+#   qtgmc-plugins-linux-x86_64.tar.gz
+#   qtgmc-plugins-linux-arm64.tar.gz
+#   qtgmc-plugins-macos.zip
 #
 # winget et Homebrew ont besoin de ces empreintes : une fois la release publiée, tools/packages.py écrit la
 # fiche de l'un et la formule de l'autre.
@@ -100,11 +105,12 @@ jobs:
       run:
         shell: bash
     steps:
-      # Le conteneur arrive nu. Rust a besoin de gcc, qui assemble le programme final.
+      # Le conteneur arrive nu. Rust a besoin de gcc, qui assemble le programme final, et l'essai du greffon
+      # de Python.
       - name: Équiper le conteneur
         if: matrix.conteneur
         run: |
-          dnf install -y -q gcc tar gzip
+          dnf install -y -q gcc tar gzip python3.12 python3.12-pip
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
             sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -152,9 +158,103 @@ jobs:
           path: ${{ matrix.asset }}.${{ matrix.archive }}
           if-no-files-found: error
 
+      # Un même fichier pour tous les hôtes (docs/greffons.md) : sous son nom pour AviSynth+ et VapourSynth, et
+      # dans le dossier que veut la norme OpenFX pour les logiciels de montage. Sur Mac, elle n'en veut qu'un pour
+      # les deux sortes de puces : cette machine n'en fait que la moitié, et le travail suivant les réunit.
+      - name: Compiler et ranger le greffon
+        run: |
+          cargo build --release --locked -p qtgmc-plugin
+          mkdir greffon
+          case "$ASSET" in
+            *windows*) from=qtgmc_plugin.dll to=qtgmc_rs.dll system=Win64 ;;
+            *linux-x86_64) from=libqtgmc_plugin.so to=libqtgmc_rs.so system=Linux-x86-64 ;;
+            *linux-arm64) from=libqtgmc_plugin.so to=libqtgmc_rs.so system=Linux-aarch64 ;;
+            *macos*)
+              cp target/release/libqtgmc_plugin.dylib "greffon/$ASSET.dylib"
+              echo "PLUGIN=greffon/$ASSET.dylib" >> "$GITHUB_ENV"
+              exit ;;
+          esac
+          folder="qtgmc-plugins-${ASSET#qtgmc-}"
+          mkdir -p "$folder/QTGMC.ofx.bundle/Contents/$system"
+          cp "target/release/$from" "$folder/$to"
+          cp "target/release/$from" "$folder/QTGMC.ofx.bundle/Contents/$system/QTGMC.ofx"
+          cp README.md README.fr.md LICENSE CREDITS.md THIRD-PARTY-LICENSES.txt "$folder"
+          case "$RUNNER_OS" in
+            Linux) tar czf "greffon/$folder.tar.gz" "$folder" ;;
+            Windows) 7z a -tzip "greffon/$folder.zip" "$folder" ;;
+          esac
+          echo "PLUGIN=$folder/$to" >> "$GITHUB_ENV"
+
+      # Le conteneur a déjà le sien.
+      - name: Installer Python
+        if: "!matrix.conteneur"
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      # Dans un vrai VapourSynth, il doit rendre les images du programme, qu'on vient de juger.
+      - name: Éprouver le greffon
+        run: |
+          python=$(command -v python || command -v python3.12)
+          "$python" -m pip install --quiet vapoursynth==83
+          "$python" tools/check_plugin.py "$PLUGIN" "./$ASSET/$EXE" target/tmp/images-*.y4m
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ startsWith(matrix.os, 'macos') && 'moitie' || 'qtgmc-plugins' }}-${{ matrix.asset }}
+          path: greffon
+          if-no-files-found: error
+
+  # Le greffon du Mac, en un seul fichier : lipo, l'outil d'Apple, réunit les deux moitiés, que leurs machines
+  # viennent d'éprouver.
+  greffon-mac:
+    name: qtgmc-plugins-macos
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 15
+    env:
+      ASSET: qtgmc-plugins-macos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: moities
+          pattern: moitie-*
+          merge-multiple: true
+
+      - name: Réunir et empaqueter
+        run: |
+          bundle="$ASSET/QTGMC.ofx.bundle/Contents"
+          mkdir -p "$bundle/MacOS"
+          lipo -create moities/*.dylib -output "$ASSET/libqtgmc_rs.dylib"
+          lipo -info "$ASSET/libqtgmc_rs.dylib" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp "$ASSET/libqtgmc_rs.dylib" "$bundle/MacOS/QTGMC.ofx"
+          sed "s/VERSION/${TAG#v}/" plugin/Info.plist > "$bundle/Info.plist"
+          plutil -lint "$bundle/Info.plist"
+          cp README.md README.fr.md LICENSE CREDITS.md THIRD-PARTY-LICENSES.txt "$ASSET"
+          zip -qr "$ASSET.zip" "$ASSET"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Éprouver
+        run: |
+          pip install --quiet vapoursynth==83
+          python tools/check_plugin.py "$ASSET/QTGMC.ofx.bundle/Contents/MacOS/QTGMC.ofx"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}.zip
+          if-no-files-found: error
+
   publish:
     name: publier la release
-    needs: build
+    needs: [build, greffon-mac]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

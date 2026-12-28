@@ -10,7 +10,9 @@ been the tool of people who restore their footage with care.
 Didée found the method, -Vit- made it into QTGMC for AviSynth, and HolyWu carried it over to
 VapourSynth in havsfunc. Until now you had to install one of these two frameworks, half a dozen
 plugins and a script. Here is the same tool as a single program, rewritten in Rust, for Windows,
-Linux and macOS: one file to drop beside ffmpeg, and the frames of havsfunc r33, byte for byte.
+Linux and macOS: one file to drop beside ffmpeg, and the frames of havsfunc r33, byte for byte. It
+is also a plugin, for [video editors, AviSynth+ and
+VapourSynth](#in-your-editor-avisynth-or-vapoursynth).
 
 ![Combing: every other line shows the object at another moment](docs/img/en/peigne.svg)
 
@@ -68,17 +70,18 @@ gave: it stops, and one sentence tells you what to change. The [guide](docs/unde
 tells every step to someone who knows nothing about it, and [one page](docs/ecarts.md), in French,
 lists everything the port lacks or does differently.
 
-Keep AviSynth or VapourSynth if your video has more than 8 bits per component; if QTGMC is only
-one step of a longer restoration, made of other filters you tune while watching the picture in a
-preview window; or if your setup works and you are happy with it. If you would rather have buttons
-than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, and
+If QTGMC is only one step of a longer restoration, made of other filters you tune while watching the
+picture in a preview window, stay in AviSynth or VapourSynth: qtgmc [goes there
+too](#in-your-editor-avisynth-or-vapoursynth). Keep the original script if your video has more than
+8 bits per component, or if your setup works and you are happy with it. If you would rather have
+buttons than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, and
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), on Windows, macOS and Linux, run QTGMC
 for you. And if you have a powerful graphics card, would like it to do everything, and can do
-without QTGMC's exact frames, look at rigaya's encoders,
-[NVEncC](https://github.com/rigaya/NVEnc) for Nvidia, [QSVEncC](https://github.com/rigaya/QSVEnc)
-for Intel and [VCEEncC](https://github.com/rigaya/VCEEnc) for AMD: they read the video, deinterlace
-it and encode it by themselves, and since the spring of 2026 their `--vpp-rtgmc` filter is a QTGMC
-of their own, relaxed to suit the card.
+without QTGMC's exact frames, look at rigaya's encoders, [NVEncC](https://github.com/rigaya/NVEnc)
+for Nvidia, [QSVEncC](https://github.com/rigaya/QSVEnc) for Intel and
+[VCEEncC](https://github.com/rigaya/VCEEnc) for AMD: they read the video, deinterlace it and encode
+it by themselves, and since the spring of 2026 their `--vpp-rtgmc` filter is a QTGMC of their own,
+relaxed to suit the card.
 
 ## Install
 
@@ -109,6 +112,9 @@ will do.
 
 On macOS, the system refuses downloaded programs it does not know, and the command in the table
 lifts that refusal. On Linux, a distribution from 2019 or later will do.
+
+Inside a video editor, AviSynth+ or VapourSynth, it is [the
+plugin](#in-your-editor-avisynth-or-vapoursynth) you need.
 
 ## Examples
 
@@ -271,9 +277,71 @@ hence the `TFF`. And on Windows, type these two commands in the Command Prompt (
 the one Windows usually opens, damages the frames that pass from one program to the next. PowerShell
 7.4 and later leave them alone.
 
+## In your editor, AviSynth+ or VapourSynth
+
+qtgmc also comes as a **plugin**, for those who work in another program. It is the same engine
+behind other doors, and all in one file again: neither ffmpeg nor any other plugin beside it. In the
+[releases](../../releases), take the `qtgmc-plugins` archive of your system: `windows-x86_64`,
+`linux-x86_64`, `linux-arm64`, or `macos` for both kinds of Mac.
+
+**In VapourSynth**, load `qtgmc_rs.dll` (`libqtgmc_rs.so` on Linux, `libqtgmc_rs.dylib` on macOS),
+or put it in the folder of plugins, which are loaded by themselves:
+
+```
+core.std.LoadPlugin("C:/plugins/qtgmc_rs.dll")
+clip = core.qtgmc.QTGMC(clip, Preset="Slower", TFF=True)
+```
+
+The settings are those of havsfunc. A script written for it only has to change the name it calls: it
+gets the same frames, byte for byte, in a little over half the time.
+
+**In AviSynth+**, on Windows, from version 3.7.1 on, put `qtgmc_rs.dll` in `plugins64+`:
+
+```
+AviSource("vhs.avi").AssumeTFF()
+QTGMC_rs(Preset="Slower")
+```
+
+The function is called `QTGMC_rs` so that it can live beside the original script. The sound goes
+through untouched, and `Prefetch` is not needed: the work is already shared between the cores.
+
+**In a video editor** that takes OpenFX effects, put the folder `QTGMC.ofx.bundle` where the editor
+looks for them:
+
+| System | Folder |
+|---|---|
+| Windows | `C:\Program Files\Common Files\OFX\Plugins` |
+| macOS | `/Library/OFX/Plugins`, then `sudo xattr -dr com.apple.quarantine QTGMC.ofx.bundle` there |
+| Linux | `/usr/OFX/Plugins` |
+
+QTGMC is then among the effects, in the group Deinterlace. For it to work well:
+
+- set the timeline to **twice the frame rate of the video**, 50 for 25, 59.94 for 29.97. The editor
+  then shows each frame twice, and the effect puts in their place the two moments it held. At the
+  rate of the video, it can give only one of the two;
+- put QTGMC **first**, before whatever resizes, moves or recolours the picture;
+- have the editor itself **deinterlace nothing**. DaVinci Resolve does it unasked to any clip it
+  knows to be interlaced: declare the clip progressive (*Clip Attributes > Video > Field Dominance:
+  Progressive*), and give the timeline the size of the video, because Resolve brings the clip to
+  that size before the effect. In VEGAS Pro, choose *Deinterlace method: None* and *Resample mode:
+  Disable*;
+- if motion jerks back and forth, the fields are taken in the wrong order: choose the other one in
+  the menu *Field order*. A DV tape needs *Bottom field first* when the editor says nothing of it.
+
+We have tried it in [Natron](https://github.com/NatronGitHub/Natron) 2.5 and
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4, but not yet in DaVinci Resolve or VEGAS Pro:
+if you use one of them, [tell us](../../issues) how it goes. Kdenlive and Shotcut cannot take it in,
+because the engine they share shows an effect one frame at a time, and QTGMC needs the neighbouring
+ones. For them, deinterlace the file first.
+
+[One page](docs/greffons.md), in French, tells how the plugin works in each of these programs, how
+fast it is, and how we know that its frames are right.
+
 ## What it does not do
 
-- **More than 8 bits per component.** It stops, and gives the option that has ffmpeg convert the video.
+- **More than 8 bits per component.** The program stops, and gives the option that has ffmpeg
+  convert the video. AviSynth+ and VapourSynth have to convert the clip first; in an editor, the
+  plugin does it by itself.
 - **Two of the settings for noise**: `Denoiser=knlmeanscl`, a denoiser made for graphics cards, and
   `NoiseDeint=generate`, which draws random noise, so that the original itself never gives the same
   twice.
@@ -293,6 +361,8 @@ drawn at random, video and settings alike. Wherever the original has an answer, 
 same one. The tools are in [`tools/`](tools), for anyone who would like to
 [repeat the experiment](docs/verification.md). And for those without VapourSynth, `cargo test` draws
 two small films, deinterlaces them in fifty ways, and checks the fingerprints of havsfunc's frames.
+The plugin goes through the same fifty ways inside a real VapourSynth, on each of the five kinds of
+machines we publish for.
 
 One qualification: some of the original's plugins round differently from one family of processors
 to another. The port follows their AVX2 computation, that of nearly every PC, and keeps to it
@@ -307,8 +377,8 @@ cargo test --release
 cargo build --release
 ```
 
-The program is in `target/release`. It finds out by itself what the processor can do: no
-compilation option is needed.
+The program is in `target/release`. It finds out by itself what the processor can do: no compilation
+option is needed. The plugin is built apart, with `cargo build --release -p qtgmc-plugin`.
 
 ## Documents
 
@@ -329,6 +399,8 @@ In French:
   and how it was made fast.
 - [`docs/carte-graphique.md`](docs/carte-graphique.md): what `opencl=True` gives the graphics card to
   do, and why the frames do not change.
+- [`docs/greffons.md`](docs/greffons.md): the plugin, how it fits into an editor, AviSynth+ and
+  VapourSynth, and how fast it is there.
 - [`docs/znedi3-port.md`](docs/znedi3-port.md), [`docs/eedi3-port.md`](docs/eedi3-port.md),
   [`docs/debruiteurs.md`](docs/debruiteurs.md) and [`docs/arm.md`](docs/arm.md): the arithmetic of
   each plugin, and the port to Apple's chips.

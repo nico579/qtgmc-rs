@@ -27,6 +27,12 @@ struct Launched {
     frame: Receiver<Computed>,
 }
 
+/// Combien d'images calculer à la fois, quand on n'en dit rien : deux par fil, mais 24 au plus. Avec davantage,
+/// les étapes oublieraient des résultats qu'on va leur redemander (`KEPT`, dans `node`).
+pub fn usual_requests() -> usize {
+    (2 * rayon::current_num_threads()).min(24)
+}
+
 impl Clip {
     /// Calcule toutes les images, et les remet à `sink` dans l'ordre, jusqu'à ce qu'il échoue.
     pub fn render<E>(&self, requests: usize, mut sink: impl FnMut(&Frame) -> Result<(), E>) -> Result<(), E> {

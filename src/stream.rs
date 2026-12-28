@@ -231,39 +231,11 @@ fn uneven(out: &Clip, input: &Clip) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plane::Plane;
-    use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
+    use crate::qtgmc::Params;
+    use crate::test_film::{FILM, film, qtgmc, settings, whole};
     use crate::y4m::{Header, Writer};
     use std::collections::BTreeSet;
-    use std::convert::Infallible;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    const FORMAT: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3 };
-
-    fn params(given: &[(&str, &str)]) -> Params {
-        let mut p = Params { tff: Some(true), ..Params::default() };
-        given.iter().for_each(|(key, value)| p.set(key, value).unwrap());
-        p
-    }
-
-    fn qtgmc(p: &Params) -> impl Fn(&Clip) -> Result<Clip, String> {
-        |clip: &Clip| chain(clip, &Inject::default(), &mut Graph::new(resolve(p)?))
-    }
-
-    /// Des motifs qui glissent d'un pixel par image, assez doux pour qu'on puisse les suivre, et un
-    /// changement de plan au milieu, où l'image s'inverse.
-    fn film(len: usize) -> Vec<Frame> {
-        let pixel = |n: usize, plane: usize, x: usize, y: usize| {
-            let (x, y) = ((x + n) as i64, y as i64);
-            let v = 40 + (x % 32 - 16).pow(2) / 3 + (y % 24 - 12).pow(2) / 3 + (7 * x + 3 * y + plane as i64) % 3;
-            (if n < len / 2 { v } else { 200 - v }) as u8
-        };
-        let plane = |n, i| {
-            let (w, h) = FORMAT.plane_dims(i);
-            Plane::from_rows(w, h, |y, row| (0..).zip(row).for_each(|(x, out)| *out = pixel(n, i, x, y)))
-        };
-        (0..len).map(|n| Frame { planes: (0..3).map(|i| plane(n, i)).collect() }).collect()
-    }
 
     fn y4m(frames: &[Frame]) -> Vec<u8> {
         let header = Header::parse("YUV4MPEG2 W96 H64 F25:1 It C422").unwrap();
@@ -296,16 +268,6 @@ mod tests {
         out
     }
 
-    fn whole(frames: &[Frame], p: &Params) -> Vec<Frame> {
-        let clip = qtgmc(p)(&Clip::from_frames(FORMAT, (25, 1), frames.to_vec())).unwrap();
-        let mut out = Vec::new();
-        let Ok(()) = clip.render(4, |frame| {
-            out.push(frame.clone());
-            Ok::<_, Infallible>(())
-        });
-        out
-    }
-
     fn assert_same(one: &[Frame], other: &[Frame]) {
         assert_eq!(one.len(), other.len());
         let differing: Vec<usize> = (0..one.len()).filter(|&n| one[n] != other[n]).collect();
@@ -317,7 +279,7 @@ mod tests {
     /// Sans marge, le corps demande des images qu'on n'a pas : l'essai sait échouer.
     #[test]
     fn a_stream_gives_the_frames_of_the_file() {
-        let (film, p) = (film(28), params(&[]));
+        let (film, p) = (film(28), settings(&[]));
         assert_same(&whole(&film, &p), &streamed(&film, &p, 4));
         let without = catch_unwind(AssertUnwindSafe(|| streamed(&film, &p, 0)));
         assert!(without.is_err(), "sans marge, le corps devrait sortir de la fenêtre");
@@ -327,7 +289,7 @@ mod tests {
     /// plus qu'il n'en reçoit : le flux aussi.
     #[test]
     fn so_does_an_odd_progressive_film() {
-        let (film, p) = (film(61), params(&[("InputType", "2"), ("ProgSADMask", "0")]));
+        let (film, p) = (film(61), settings(&[("InputType", "2"), ("ProgSADMask", "0")]));
         let expected = whole(&film, &p);
         assert_eq!(expected.len(), 62);
         assert_same(&expected, &streamed(&film, &p, margin(2)));
@@ -336,7 +298,7 @@ mod tests {
     /// Un flux plus court que la marge n'a pas de corps.
     #[test]
     fn so_does_a_film_shorter_than_the_margin() {
-        let (film, p) = (film(5), params(&[]));
+        let (film, p) = (film(5), settings(&[]));
         assert_same(&whole(&film, &p), &streamed(&film, &p, 6));
     }
 
@@ -380,14 +342,14 @@ mod tests {
 
         fn get(&self, n: usize) -> Arc<Frame> {
             self.0.lock().unwrap().insert(n);
-            Arc::new(FORMAT.blank(128))
+            Arc::new(FILM.blank(128))
         }
     }
 
     /// Combien d'images séparent, au plus, une image d'entrée de celles dont dépend sa sortie.
     fn radius(p: &Params) -> usize {
         let watched = Arc::new(Watched::default());
-        let out = qtgmc(p)(&Clip { fmt: FORMAT, fps: (25, 1), node: watched.clone() }).unwrap();
+        let out = qtgmc(p)(&Clip { fmt: FILM, fps: (25, 1), node: watched.clone() }).unwrap();
         let (middle, rate) = (watched.len() / 2, out.len() / watched.len());
         (middle * rate..(middle + 1) * rate).for_each(|n| drop(out.get(n)));
         let seen = watched.0.lock().unwrap();
@@ -420,8 +382,8 @@ mod tests {
             (2, &[("InputType", "2")], 6, 16),
         ];
         for (input_type, kind, slower, most) in kinds {
-            assert_eq!(radius(&params(kind)), slower, "InputType {input_type}, Slower");
-            assert_eq!(radius(&params(&[&heavy, kind].concat())), most, "InputType {input_type}");
+            assert_eq!(radius(&settings(kind)), slower, "InputType {input_type}, Slower");
+            assert_eq!(radius(&settings(&[&heavy, kind].concat())), most, "InputType {input_type}");
             assert!(margin(input_type) >= 2 * most, "InputType {input_type} : marge trop courte");
         }
     }

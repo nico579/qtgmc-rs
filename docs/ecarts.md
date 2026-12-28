@@ -52,10 +52,10 @@ tiré à part sur 250 cas, n'en montre pas davantage.
 
 Restait la vérification la plus simple, celle des noms. La fonction de havsfunc r33 a 89
 paramètres ; le port les connaît tous, et s'arrête sur un nom qu'il ne connaît pas. Le script
-d'AviSynth en a quelques-uns de plus : `EdiThreads`, le nombre de fils de l'interpolateur ;
-`GlobalNames` et `PrevGlobals`, par quoi plusieurs appels d'un même script se partagent leurs
-vecteurs ; cinq anciens noms, qui ne font que donner le nouveau ; et ceux qu'on y a ajoutés
-depuis, dont on parle à la fin.
+d'AviSynth en a quelques-uns de plus : `EdiThreads` et `DftThreads`, des nombres de fils, que le
+port accepte et laisse de côté ; `GlobalNames` et `PrevGlobals`, par quoi plusieurs appels d'un même
+script se partagent leurs vecteurs ; cinq anciens noms, qui ne font que donner le nouveau ; et ceux
+qu'on y a ajoutés depuis, dont on parle à la fin.
 
 ## Ce qui n'est pas porté
 
@@ -114,6 +114,11 @@ NNEDI3CL et EEDI3CL y remplacent znedi3 et EEDI3m, et rien ne dit que leurs octe
 mêmes. Le port, lui, ne change que d'exécutant. La carte y refait les calculs de znedi3 au bit
 près, et la sortie est celle qu'on aurait eue sans elle ; EEDI3 reste au processeur. Le travail
 est raconté dans [`carte-graphique.md`](carte-graphique.md).
+
+La dernière ne concerne que [le greffon](greffons.md), dans VapourSynth et AviSynth+, où chaque
+image porte sa durée. QTGMC en rend d'ordinaire deux pour une, et havsfunc, comme le script
+d'AviSynth, leur laisse celle de la source ; le greffon la partage entre elles. Cela ne compte que
+pour une vidéo à cadence variable.
 
 ## Ce que havsfunc avait déjà changé
 

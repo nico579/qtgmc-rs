@@ -31,6 +31,12 @@ impl ChromaLoc {
         })
     }
 
+    /// Celui que désigne `_ChromaLocation`, un nombre, dans VapourSynth et dans AviSynth+.
+    pub fn from_property(value: i64) -> Option<ChromaLoc> {
+        use ChromaLoc::*;
+        [Left, Center, TopLeft, Top, BottomLeft, Bottom].get(usize::try_from(value).ok()?).copied()
+    }
+
     /// L'emplacement que donne la colorimétrie d'un en-tête Y4M, quand elle en donne un : 420jpeg (ou
     /// 420) au centre, 420mpeg2 à gauche, 420paldv en haut à gauche. 422 et 444 n'en disent rien.
     pub fn from_y4m(colorspace: &str) -> Option<ChromaLoc> {
