@@ -11,9 +11,12 @@
 
 use super::image::Layout;
 use super::{Wish, lock, looks_like};
-use qtgmc::hosted::Hosted;
+use qtgmc::hosted::{Hosted, Loan};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Deref;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -31,13 +34,60 @@ pub struct Purpose {
     pub len: usize,
 }
 
-struct Chain {
+/// Une chaîne, et ce qu'on lui a montré du film.
+pub struct Chain {
+    hosted: Hosted,
+    /// L'empreinte de chaque image de la source qu'elle a reçue. Elle ne garde en main que les dernières ; mais ce
+    /// qu'elle a tiré des autres lui sert encore, et ne vaut plus rien si l'une d'elles a changé.
+    prints: Mutex<HashMap<usize, u64>>,
+}
+
+impl Deref for Chain {
+    type Target = Hosted;
+
+    fn deref(&self) -> &Hosted {
+        &self.hosted
+    }
+}
+
+impl Chain {
+    /// Lui montre l'image `n` de la source, et la range dans `loan` si elle ne l'a pas. Est-ce, à un arrondi près,
+    /// celle qu'elle connaît ? Si elle ne la connaît pas, c'est oui.
+    pub fn recognises(&self, loan: &mut Loan, n: usize, frame: &Frame) -> Result<bool, String> {
+        if let Some(theirs) = loan.get(n) {
+            return Ok(looks_like(theirs, frame));
+        }
+        let print = fingerprint(frame);
+        let mut prints = lock(&self.prints);
+        // D'une image qu'elle a rendue, il ne reste que l'empreinte.
+        if prints.get(&n).is_some_and(|known| *known != print) && self.held(n).is_none() {
+            return Ok(false);
+        }
+        prints.entry(n).or_insert(print);
+        Ok(looks_like(loan.bring(n, frame.clone())?, frame))
+    }
+
+    /// L'image `n` est-elle en tout point celle d'avant, ou celle d'après ?
+    pub fn repeats(&self, n: usize) -> bool {
+        let prints = lock(&self.prints);
+        let same = |other: usize| prints.contains_key(&n) && prints.get(&other) == prints.get(&n);
+        same(n + 1) || (n > 0 && same(n - 1))
+    }
+}
+
+fn fingerprint(frame: &Frame) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    frame.planes.iter().for_each(|plane| plane.data.hash(&mut hasher));
+    hasher.finish()
+}
+
+struct Entry {
     purpose: Purpose,
-    hosted: Arc<Hosted>,
+    chain: Arc<Chain>,
     used: Instant,
 }
 
-static CHAINS: Mutex<Vec<Chain>> = Mutex::new(Vec::new());
+static CHAINS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
 /// On rend une chaîne dont personne ne s'est servi depuis ce temps-là. Y revenir ne coûte que de la remonter.
 const IDLE: Duration = Duration::from_secs(10);
@@ -46,43 +96,47 @@ const IDLE: Duration = Duration::from_secs(10);
 ///
 /// Ceux qui se la partagent doivent en être au même endroit du film. Celui qui s'en va au loin en prend une autre : il
 /// ferait oublier aux premiers ce qu'ils viennent de calculer.
-pub fn again(chain: &Weak<Hosted>, n: usize) -> Option<Arc<Hosted>> {
+pub fn again(chain: &Weak<Chain>, n: usize) -> Option<Arc<Chain>> {
     let mut chains = lock(&CHAINS);
-    let ours = chains.iter_mut().find(|known| Arc::as_ptr(&known.hosted) == chain.as_ptr())?;
-    if Arc::weak_count(&ours.hosted) > 1 && !ours.hosted.is_near(n) {
+    let ours = chains.iter_mut().find(|known| Arc::as_ptr(&known.chain) == chain.as_ptr())?;
+    if Arc::weak_count(&ours.chain) > 1 && !ours.chain.is_near(n) {
         return None;
     }
     ours.used = Instant::now();
-    let hosted = ours.hosted.clone();
+    let chain = ours.chain.clone();
     sweep(&mut chains);
-    Some(hosted)
+    Some(chain)
 }
 
 /// De quoi rendre l'image `n`, quand la source montre `now`, sa `image`-ième image : la chaîne d'une autre copie de
-/// l'effet, si elle en est là et n'a rien vu de différent ; à défaut, ou si l'on tient à ce qu'elle soit neuve
-/// (`fresh`), une chaîne neuve.
+/// l'effet, si elle en est là et n'a rien vu de différent ; à défaut, une chaîne neuve. Jamais l'une de celles qu'on a
+/// déjà prises en défaut (`refused`).
 pub fn open(
     purpose: &Purpose,
     params: &Params,
     n: usize,
     (image, now): (usize, &Frame),
-    fresh: bool,
-) -> Result<Arc<Hosted>, String> {
+    refused: &[Arc<Chain>],
+) -> Result<Arc<Chain>, String> {
     // Le registre reste fermé jusqu'au bout : deux copies qui commencent en même temps monteraient chacune la sienne.
     let mut chains = lock(&CHAINS);
     sweep(&mut chains);
-    let shows = |known: &Chain| known.hosted.held(image).map(|theirs| looks_like(&theirs, now));
-    let fits = |known: &Chain| known.purpose == *purpose && known.hosted.is_near(n) && shows(known) != Some(false);
-    let shared = chains.iter_mut().filter(|known| !fresh && fits(known)).max_by_key(|known| shows(known));
+    let shows = |known: &Entry| known.chain.held(image).map(|theirs| looks_like(&theirs, now));
+    let fits = |known: &Entry| {
+        let refused = refused.iter().any(|chain| Arc::ptr_eq(chain, &known.chain));
+        !refused && known.purpose == *purpose && known.chain.is_near(n) && shows(known) != Some(false)
+    };
+    let shared = chains.iter_mut().filter(|known| fits(known)).max_by_key(|known| shows(known));
     if let Some(known) = shared {
         known.used = Instant::now();
-        return Ok(known.hosted.clone());
+        return Ok(known.chain.clone());
     }
-    let hosted = Arc::new(Hosted::new(purpose.layout.format(), (25, 1), purpose.len, params)?);
+    let hosted = Hosted::new(purpose.layout.format(), (25, 1), purpose.len, params)?;
+    let chain = Arc::new(Chain { hosted, prints: Mutex::default() });
     // Elle a dès à présent une image : c'est à cela que l'autre copie reconnaîtra son film.
-    hosted.lend(image..image + 1).bring(image, now.clone())?;
-    chains.push(Chain { purpose: purpose.clone(), hosted: hosted.clone(), used: Instant::now() });
-    Ok(hosted)
+    chain.recognises(&mut chain.lend(image..image + 1), image, now)?;
+    chains.push(Entry { purpose: purpose.clone(), chain: chain.clone(), used: Instant::now() });
+    Ok(chain)
 }
 
 /// Rend les chaînes qui ne servent plus.
@@ -91,10 +145,10 @@ pub fn tidy() {
 }
 
 /// Celles dont l'effet n'est plus là, et celles où il n'est pas revenu.
-fn sweep(chains: &mut Vec<Chain>) {
+fn sweep(chains: &mut Vec<Entry>) {
     chains.retain(|known| {
-        let rendering = Arc::strong_count(&known.hosted) > 1;
-        rendering || (Arc::weak_count(&known.hosted) > 0 && known.used.elapsed() < IDLE)
+        let rendering = Arc::strong_count(&known.chain) > 1;
+        rendering || (Arc::weak_count(&known.chain) > 0 && known.used.elapsed() < IDLE)
     });
 }
 

@@ -24,15 +24,14 @@ use api::{
     EffectSuite, FAILED, Handle, Host, MISSING_HOST_FEATURE, MessageSuite, OK, ParameterSuite, Plugin, PropertySuite,
     Props, REPLY_DEFAULT, Status,
 };
-use chains::Purpose;
+use chains::{Chain, Purpose};
 use colour::Matrix;
 use image::{FORMAT, Image, Layout};
-use qtgmc::hosted::{self, Hosted};
+use qtgmc::hosted;
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, c_char, c_int};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -393,16 +392,15 @@ struct Made {
     sure: AtomicBool,
     /// La source est entrelacée : elle donne une image par trame, donc deux par image.
     interlaced: bool,
-    chain: Weak<Hosted>,
+    chain: Weak<Chain>,
     past: Mutex<Past>,
 }
 
 /// Ce qu'on a vu passer.
 #[derive(Default)]
 struct Past {
-    /// L'empreinte de chaque image de la source déjà vue. Si l'une a changé, ce qu'on en a calculé ne vaut plus rien.
-    /// Elle ne sert que pour celles qu'on n'a plus en main : les autres, on les compare elles-mêmes.
-    seen: HashMap<usize, u64>,
+    /// Les images de la source qu'on a comparées à celles de la chaîne, et qu'on tient pour les bonnes.
+    checked: HashSet<usize>,
     /// Les dernières images rendues.
     recent: VecDeque<usize>,
 }
@@ -430,6 +428,9 @@ impl Past {
 
 /// Combien on en retient. C'est aussi de combien d'images un hôte à plusieurs fils peut les demander en désordre.
 const RECENT: usize = 64;
+
+/// Combien de chaînes on essaie pour une image, avant de renoncer.
+const TRIES: usize = 8;
 
 impl Instance {
     fn create(suites: Suites, effect: Handle) -> Result<Status, Status> {
@@ -650,21 +651,27 @@ impl Instance {
     fn frame_at(&self, moment: &Moment) -> Result<Arc<Frame>, String> {
         // On reprend la chaîne d'avant, tant que rien n'a changé.
         let kept = lock(&self.state).made.clone();
+        let mut refused = Vec::new();
         if let Some(made) = kept
             && self.suits(&made, moment)
             && let Some(chain) = chains::again(&made.chain, made.position(moment.time).1)
-            && let Some(frame) = self.frame_of(&made, &chain, moment)?
         {
-            return Ok(frame);
+            if let Some(frame) = self.frame_of(&made, &chain, moment)? {
+                return Ok(frame);
+            }
+            refused.push(chain);
         }
-        for fresh in [false, true] {
+        // Sinon on en prend une autre, et jamais celle qu'on vient de prendre en défaut : ce qu'elle a calculé d'avance
+        // vient peut-être de l'image qui n'était pas la bonne.
+        for _ in 0..TRIES {
             let (mut made, params) = self.make(moment)?;
             let (image, n) = made.position(moment.time);
-            let chain = chains::open(&made.purpose, &params, n, (image, &moment.now), fresh)?;
+            let chain = chains::open(&made.purpose, &params, n, (image, &moment.now), &refused)?;
             made.chain = Arc::downgrade(&chain);
             if let Some(frame) = self.frame_of(&self.keep(made), &chain, moment)? {
                 return Ok(frame);
             }
+            refused.push(chain);
         }
         Err("the source changes at every look".into())
     }
@@ -745,7 +752,7 @@ impl Instance {
     }
 
     /// L'image de cet instant ; ou rien, si la source n'est pas celle que connaît cette chaîne.
-    fn frame_of(&self, made: &Made, chain: &Hosted, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
+    fn frame_of(&self, made: &Made, chain: &Chain, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
         let (image, n) = made.position(moment.time);
         let plan = chain.plan(n);
         let mut loan = chain.lend(plan.sources.clone());
@@ -756,26 +763,18 @@ impl Instance {
 
         for i in plan.sources.clone() {
             // Celles qu'apporte une autre copie de l'effet, on les regarde une fois aussi : voit-elle le même film ?
-            let seen = lock(&made.past).seen.get(&i).copied();
-            if loan.get(i).is_some() && seen.is_some() && unrolls && i != image {
+            if loan.get(i).is_some() && unrolls && i != image && lock(&made.past).checked.contains(&i) {
                 continue;
             }
             let ours = if i == image { moment.now.clone() } else { self.source_image(made.timing, moment, i)? };
-            let same = match loan.get(i) {
-                Some(theirs) => looks_like(theirs, &ours),
-                None => {
-                    let as_before = seen.is_none_or(|print| print == fingerprint(&ours));
-                    looks_like(loan.bring(i, ours.clone())?, &ours) && as_before
-                }
-            };
-            if !same {
+            if !chain.recognises(&mut loan, i, &ours)? {
                 return Ok(None);
             }
-            if seen.is_none() {
-                let print = fingerprint(&ours);
-                lock(&made.past).seen.insert(i, print);
-            }
         }
+        // Quand DaVinci Resolve prépare un aperçu, et n'a pas l'image qu'on lui demande, il redonne sans le dire la
+        // dernière qu'il a. Celles qui se répètent, on les redemandera donc, jusqu'à ce qu'il les montre lui-même.
+        let sure = plan.sources.clone().filter(|&i| i == image || !chain.repeats(i));
+        lock(&made.past).checked.extend(sure);
         if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
             return Err("stopped".into());
         }
@@ -801,10 +800,4 @@ fn looks_like(a: &Frame, b: &Frame) -> bool {
         let alike = || a.data.chunks(4096).zip(b.data.chunks(4096)).all(near);
         (a.w, a.h) == (b.w, b.h) && (Arc::ptr_eq(&a.data, &b.data) || alike())
     })
-}
-
-fn fingerprint(frame: &Frame) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    frame.planes.iter().for_each(|plane| plane.data.hash(&mut hasher));
-    hasher.finish()
 }

@@ -7,7 +7,7 @@
 use super::api::*;
 use super::chains::{count, forget};
 use super::colour::{Matrix, Sample, halve, widen};
-use super::{OfxGetNumberOfPlugins, OfxGetPlugin};
+use super::{OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
 use qtgmc::clip::{Clip, Format};
 use qtgmc::plane::{Frame, Plane};
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
@@ -196,6 +196,9 @@ struct Editor {
     /// Comme DaVinci Resolve, il dit le rang de l'image qu'il montre, à compter de celui-ci. Et quand on lui demande
     /// une voisine, il compte en images de la source, et non en instants du montage.
     rank: Option<c_int>,
+    /// Pour ses aperçus, il ne prépare que les images qu'il montrera, dont voici la dernière. Si on lui demande une
+    /// voisine d'après, il redonne celle-là, sans le dire.
+    stock: Option<usize>,
     film: Mutex<Vec<Arc<Frame>>>,
     /// De quelle moitié d'image part le clip : 1 si on l'a coupé au milieu de la première.
     cut: usize,
@@ -409,6 +412,7 @@ impl Editor {
             linear: false,
             crossed: None,
             rank: None,
+            stock: None,
             film: Mutex::new(film),
             cut,
             twice,
@@ -472,10 +476,11 @@ impl Editor {
     fn show(&self, time: f64) -> Option<Box<Shown>> {
         let film = self.film.lock().unwrap();
         let now = JOB.with(|job| job.now.get());
-        let mut frame = film.get(match self.rank {
+        let image = match self.rank {
             Some(_) => (self.image_at(now) as f64 + time - now) as usize,
             None => self.image_at(time),
-        })?;
+        };
+        let mut frame = film.get(self.stock.map_or(image, |last| image.min(last)))?;
         let rounded = roughened(frame);
         if self.rough && time == now {
             frame = &rounded;
@@ -762,6 +767,29 @@ fn a_host_that_counts_in_images_may_be_slow() {
         for time in 0..=editor.last {
             assert!(editor.render(time).unwrap() == *expected[time / twice], "instant {time}");
         }
+    }
+}
+
+/// Avant l'export, DaVinci Resolve fait un aperçu : un instant sur deux, à rebours, avec de fausses voisines au bout.
+/// Rien n'en reste ensuite, même si l'on est demeuré longtemps sur la première image.
+#[test]
+fn a_preview_leaves_no_trace() {
+    let film = film(26, 0);
+    let expected = whole(&film, &[]);
+    let back = |last: usize| (2..=last).rev().step_by(2).collect::<Vec<_>>();
+    let long = RECENT + 6;
+    // La dernière image préparée, les instants montrés, et combien de fois on revient au premier.
+    for (stock, shown, stay) in [(11, back(22), 1), (6, back(12), long), (6, vec![12], long), (15, back(30), long)] {
+        let mut editor = Editor::new(film.clone(), 2, 0, false);
+        editor.rank = Some(0);
+        editor.stock = Some(stock);
+        for time in [vec![0], shown, vec![0; stay]].concat() {
+            editor.render(time).unwrap();
+        }
+        editor.stock = None;
+        let right = |time: &usize| editor.render(*time).unwrap() == *expected[*time];
+        let wrong: Vec<usize> = (0..expected.len()).filter(|time| !right(time)).collect();
+        assert!(wrong.is_empty(), "après un aperçu jusqu'à l'image {stock} : faux aux instants {wrong:?}");
     }
 }
 
