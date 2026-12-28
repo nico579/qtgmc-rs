@@ -1,0 +1,14 @@
+[package]
+name = "qtgmc-plugin"
+# Le greffon se présente sous la version de qtgmc (`qtgmc::VERSION`). Celle-ci ne sert qu'à Cargo, qui en exige une.
+version = "0.0.0"
+edition = "2024"
+license = "GPL-2.0-only"
+description = "qtgmc inside video editors (OpenFX), AviSynth+ and VapourSynth"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+qtgmc = { path = ".." }

@@ -50,6 +50,21 @@ float sum8(float8 v) {
     return fours.even + fours.odd;
 }
 
+// Le quotient arrondi au plus proche, celui du processeur. Une puce n'y est pas tenue : la norme lui laisse deux
+// unités et demie du dernier chiffre, et bien des puces d'Intel n'en promettent pas davantage. On ajoute donc au
+// quotient ce qui lui manque, le reste divisé par b. Le bon est alors celui-là, ou l'un de ses deux voisins :
+// celui qui laisse le plus petit reste, et `fma` les donne sans erreur.
+float divide(float a, float b) {
+    float q = a / b;
+    q += fma(-b, q, a) / b;
+    float best = q;
+    for (int side = -1; side <= 1; side += 2) {
+        float next = as_float(as_int(q) + side);
+        if (fabs(fma(-b, next, a)) < fabs(fma(-b, best, a))) best = next;
+    }
+    return best;
+}
+
 // Le trieur, et la courbe cubique partout. Il inscrit dans `hard` les pixels qu'il faudra deviner ; counts[0]
 // les compte. Dans `lines`, la ligne absente y a pour voisines les lignes y à y + 5, et son pixel x est à la
 // colonne MARGIN + x.
@@ -113,7 +128,7 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
         s2 += v * v;
     }
     uint n = COLUMNS * ROWS * s2 - s * s;
-    float mean = convert_float(s) / (float)(COLUMNS * ROWS), variance = variance_of(n);
+    float mean = divide(s, COLUMNS * ROWS), variance = variance_of(n);
     float inverse = inverse_root(variance, estimates), contrast = inverse * variance;
     if (n == 0) inverse = contrast = 0.0f;
 
@@ -144,7 +159,7 @@ kernel void predict(global const uchar *lines, global const uint *hard, global c
             totals = (totals + credits.lo) + credits.hi;
         }
         float total = sum8(totals);
-        value += total > 1e-10f ? fma(contrast, sum8(sums) * 5.0f / total, mean) : mean;
+        value += total > 1e-10f ? fma(contrast, divide(sum8(sums) * 5.0f, total), mean) : mean;
     }
     if (NETWORKS == 2) value *= 0.5f;
     out[y * pitch + x] = convert_uchar_sat_rte(value);

@@ -1,0 +1,247 @@
+# qtgmc dans un autre programme
+
+Le programme `qtgmc` se suffit : il prend une vidéo et en rend une autre. Mais on travaille souvent
+ailleurs, dans un logiciel de montage ou dans un script, et l'on voudrait y trouver QTGMC sans
+fabriquer d'abord un gros fichier intermédiaire. C'est le rôle d'un **greffon** : une bibliothèque
+qu'un autre programme, son **hôte**, charge dans sa propre mémoire et appelle quand il en a besoin.
+
+Le nôtre est un seul fichier. Il s'appelle `QTGMC.ofx` pour les logiciels de montage, `qtgmc_rs.dll`
+(`.so` sous Linux, `.dylib` sous macOS) pour AviSynth+ et VapourSynth, mais on peut comparer les
+deux : ce sont les mêmes octets. Il a une porte par famille d'hôtes, et chacun cherche la sienne par
+son nom, sans voir les autres. Derrière, il n'y a qu'un moteur, celui du programme. Où ranger ce
+fichier et comment l'appeler, le [README](../README.fr.md) le dit ; voici comment il travaille, ce
+qui le gêne, et comment on sait que ses images sont justes.
+
+## Qui mène le film
+
+Le programme mène son film lui-même. Il sait ce qui vient, lit la source d'avance, et partage le
+travail entre les cœurs du processeur. Chez un hôte, les rôles s'inversent. C'est lui qui demande
+l'image 1 200, puis la 1 201, ou bien la 37 si l'on a cliqué ailleurs sur la barre de temps ; et
+c'est à lui qu'il faut demander celles de la source. Deux difficultés en découlent, que règle le
+moteur commun ([`src/hosted.rs`](../src/hosted.rs)).
+
+La première est qu'une image de QTGMC ne vient pas d'une seule image de la source : il en regarde
+plusieurs, avant et après. Les hôtes veulent savoir d'avance lesquelles, et cela dépend des réglages
+de bien des façons. Plutôt que de le calculer, on regarde faire : la chaîne est montée une fois sur
+de minuscules images grises, et l'on note celles qu'elle va lire. Avec les réglages ordinaires, elle
+regarde trois images de part et d'autre.
+
+La seconde est qu'une image se calcule tout entière sur un seul cœur. Un hôte qui attend une réponse
+avant de poser la question suivante laisserait dormir les autres. Alors, dès que deux demandes se
+suivent, on parie que la troisième suivra aussi, et l'on prend de l'avance. Si l'hôte saute
+ailleurs, le pari est perdu : ce qui était lancé s'arrête, et l'avance ne reprend que lorsque le
+film se remet à défiler. Quel que soit l'ordre des demandes, les images sont les mêmes ; seul le
+temps change.
+
+## AviSynth+ et VapourSynth
+
+QTGMC est né chez le premier, et le second l'a adopté. La traduction y est presque mot à mot.
+
+    QTGMC_rs(Preset="Slower")                                   # AviSynth+
+    clip = core.qtgmc.QTGMC(clip, Preset="Slower", TFF=True)    # VapourSynth
+
+Les réglages ont les noms et le sens de ceux de havsfunc, qui sont presque tous ceux de -Vit-. Un
+script écrit pour l'un ou pour l'autre n'a qu'un nom de fonction à changer. `EdiThreads` et
+`DftThreads`, par quoi l'on disait à chaque greffon d'AviSynth combien de fils prendre, sont
+acceptés et restent sans effet : le partage se fait tout seul, et `Prefetch` est inutile.
+
+Le clip dit lui-même quelle trame vient en premier, et l'on suit ce qu'il dit, sauf si `TFF` dit le
+contraire. Sous VapourSynth, c'est la propriété `_FieldBased` ; si elle manque, le greffon s'arrête
+et demande. Sous AviSynth, un clip a toujours un ordre, même quand personne ne le lui a donné :
+mieux vaut l'écrire (`AssumeTFF()`). Chaque image rendue garde les propriétés de celle dont elle
+vient, à deux près : elle n'est plus entrelacée, et dure deux fois moins longtemps. Cette seconde
+correction, havsfunc et QTGMC l'oublient ; elle ne compte que pour les vidéos à cadence variable. Le
+son, enfin, traverse AviSynth sans qu'on y touche.
+
+La porte d'AviSynth n'existe que sous Windows, et demande au moins AviSynth+ 3.7.1. Celle de
+VapourSynth est ouverte partout.
+
+## Les logiciels de montage
+
+Pendant longtemps, chaque logiciel eut sa propre façon d'accueillir des effets, et leurs auteurs
+devaient tout réécrire pour chacun. Au début des années 2000, Bruno Nicoletti, de The Foundry, mena
+l'effort d'où sortit une norme commune, **OpenFX**, que DaVinci Resolve, Nuke, VEGAS Pro, Fusion et
+Natron suivent aujourd'hui. C'est la troisième porte, et la plus délicate, car un désentrelaceur
+demande deux choses qu'un effet n'a guère l'habitude de demander : changer la cadence, et regarder
+les images voisines.
+
+### Le temps
+
+QTGMC rend deux images pour une ; or, dans un montage, un effet n'a pas le droit de changer la
+cadence. L'hôte demande une image par instant du montage, et n'en veut pas d'autres.
+
+Mais posez une vidéo de 25 images par seconde dans un montage qui en a 50. Le logiciel montre
+chacune deux fois de suite, et appelle l'effet à chaque fois. Cela suffit : au premier appel, on
+rend l'image de la première trame, au second celle de la seconde.
+
+```text
+le montage à 50   |  0  |  1  |  2  |  3  |  4  |  5  |
+la source         |  image 0  |  image 1  |  image 2  |
+ce qu'on rend     |  0a |  0b |  1a |  1b |  2a |  2b |
+```
+
+Voilà pourquoi le montage doit aller au double de la vidéo. S'il va à la même cadence, il n'y a
+qu'un appel par image, et l'une des deux trames est perdue pour le mouvement, comme avec
+`FPSDivisor=2`.
+
+Il y a un piège. Si l'on a coupé le clip au milieu d'une image, le premier instant en montre la
+seconde moitié, et tout est décalé d'un cran. Le greffon regarde donc où l'image de la source
+change : c'est là qu'une paire commence. Et une vidéo qui a vraiment cinquante images différentes
+par seconde se reconnaît au même signe.
+
+Natron fait exception. Il laisse un effet doubler la cadence : avec *One per field*, dans le menu
+*Images*, le greffon s'en charge lui-même.
+
+### Les couleurs
+
+Une vidéo range ses images en une luma, la clarté, et deux chromas, la couleur, sur huit bits
+d'ordinaire. Un logiciel de montage les change en rouge, vert et bleu, avec des nombres à virgule.
+QTGMC ne connaît que les premières. Le greffon refait donc à l'envers le calcul de l'hôte, et
+retombe sur les nombres du fichier, tous : un essai le vérifie pour chacun d'eux. Il faut seulement
+savoir comment la vidéo était codée, ce que l'hôte ne dit pas. Le menu *Colour matrix* prend Rec.
+601 jusqu'à 576 lignes, Rec. 709 au-delà, et l'on peut en décider autrement.
+
+La vidéo n'avait aussi qu'un point de chroma pour deux de luma, ou moins. L'hôte a inventé les
+autres. On les laisse, et l'on n'emploie que ceux du fichier : il y a un tiers de points en moins à
+calculer.
+
+Reste la **lumière linéaire**. Les nombres d'une vidéo ne comptent pas la lumière, mais ce qu'en
+voit l'œil, qui distingue bien mieux deux gris sombres que deux gris clairs. Un logiciel de trucage,
+lui, préfère compter la lumière, pour que deux lampes en vaillent deux. Rangés tels quels sur huit
+bits, ses gris sombres se confondraient. Chez Natron et chez Nuke, qui comptent ainsi d'ordinaire,
+le greffon repasse donc par la courbe de la vidéo. Ailleurs, le menu *Light* permet de le demander,
+si le projet est réglé en lumière linéaire.
+
+### Ce qui change en amont
+
+On retouche l'étalonnage du clip, placé avant l'effet, et l'hôte ne nous en prévient pas. Nous
+gardons pourtant en mémoire ce que nous avons calculé des images d'avant. Le greffon compare donc
+chaque image qu'on lui montre à ce qu'il en avait vu, et repart de zéro si elle a changé.
+
+Cette prudence nous a joué un tour. Dans BananaV, l'image du moment et celle qu'on demande d'avance
+ne suivent pas le même chemin, et un point sur cent mille y est arrondi autrement. Le greffon
+croyait à chaque image que tout avait changé, et recommençait. Un niveau de plus ou de moins ne
+compte plus.
+
+### Les copies
+
+Un logiciel fait volontiers plusieurs copies d'un même effet, une par fil. Quand BananaV écrit un
+fichier, il en a deux, et l'une reçoit les images paires, l'autre les impaires. Chacune ayant sa
+chaîne, presque tout était calculé deux fois. Les chaînes appartiennent maintenant au greffon, et
+les copies qui regardent le même endroit du même film s'en partagent une. On rend celles qui n'ont
+pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient un
+demi-gigaoctet, et cinq fois plus en 1080i.
+
+### Dans quels logiciels
+
+| Logiciel | |
+|---|---|
+| Natron 2.5.0 | essayé |
+| BananaV 0.4.0 | essayé |
+| DaVinci Resolve, VEGAS Pro, Nuke, Fusion | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
+| Kdenlive, Shotcut | impossible : leur moteur commun, MLT, ne donne à un effet que l'image du moment |
+
+Si vous vous servez de l'un des autres, [dites-nous](https://github.com/nico579/qtgmc-rs/issues) ce
+qu'il en est.
+
+Deux précautions valent partout. L'effet doit venir en premier, avant tout ce qui agrandit ou
+déplace l'image : une fois l'image étirée, ses lignes ne sont plus celles des trames, et rien ne les
+retrouvera. Pour la même raison, le montage doit avoir la taille de la vidéo quand le logiciel met
+le clip à cette taille avant d'appliquer les effets, comme le fait DaVinci Resolve. Et le logiciel
+ne doit pas désentrelacer de son côté.
+
+Or DaVinci Resolve et VEGAS Pro le font d'office. Le premier, depuis sa version 17, [désentrelace de
+lui-même][resolve17] tout clip entrelacé qu'on pose dans un montage progressif. On l'en empêche en
+déclarant le clip progressif (*Clip Attributes*, *Video*, *Field Dominance: Progressive*) : l'effet
+reçoit alors les deux trames, mais plus rien ne lui dit laquelle vient la première. Il prend celle
+du haut ; pour une cassette DV, choisissez l'autre (*Field order: Bottom field first*). VEGAS Pro,
+lui, mêle les deux trames (*Deinterlace method: Blend Fields*) : il faut choisir *None*, et
+désactiver le rééchantillonnage (*Resample mode: Disable*).
+
+[resolve17]: https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_17_New_Features_Guide.pdf
+
+## La vitesse
+
+Voici combien d'images chacun rend par seconde, sur le petit portable de nos autres mesures (Intel
+i3-8130U, deux cœurs), à partir du match de football public de
+[`verification.md`](verification.md#la-vitesse), de 704 pixels sur 576, en 4:2:2. Chaque commande
+est chronométrée tout entière, trois fois, sur 300 images qui en donnent 600 ; on garde la médiane.
+
+| | `Slower` | `Medium` | `Faster` |
+|---|---|---|---|
+| le programme | 48 | 88 | 170 |
+| VapourSynth, le greffon | 43 | 86 | 152 |
+| VapourSynth, havsfunc r33 | 21 | 55 | 87 |
+| AviSynth+, le greffon | 48 | 90 | 161 |
+| AviSynth+, QTGMC 3.396s | 25 | 51 | 75 |
+| OpenFX, le greffon | 42 | 84 | 131 |
+
+Le même film en 4:2:0 :
+
+| | `Slower` | `Medium` | `Faster` |
+|---|---|---|---|
+| le programme | 58 | 98 | 186 |
+| VapourSynth, le greffon | 56 | 98 | 174 |
+| VapourSynth, havsfunc r33 | 31 | 64 | 110 |
+| AviSynth+, le greffon | 56 | 103 | 184 |
+| AviSynth+, QTGMC 3.396s | 31 | 60 | 98 |
+
+Dans AviSynth+ et dans VapourSynth, le greffon va donc comme le programme, à quelques images près.
+En OpenFX, il perd un peu de temps à changer les couleurs dans un sens, puis dans l'autre ; cela se
+voit surtout quand QTGMC va vite. L'hôte de cette mesure est le plus simple qui soit, écrit pour
+elle : il garde le film en mémoire et n'affiche rien. Les vrais ajoutent leur propre travail, qui
+domine : pour écrire un fichier, BananaV et Natron prennent déjà de 75 à 90 millisecondes par image
+quand ils n'ont rien à désentrelacer. QTGMC y ajoute de 8 à 32 millisecondes avec `Slower`, et une
+dizaine au plus avec `Faster`.
+
+En 1080i, avec `Faster`, le programme rend 31 images par seconde, le greffon 28 dans AviSynth+ comme
+dans VapourSynth, et 25 en OpenFX.
+
+Les greffons de VapourSynth étaient ceux de décembre 2026 (R82, MVTools 29), et AviSynth+ avait les
+réglages qui lui vont le mieux sur cette machine, `Prefetch(6)` et `EdiThreads=1`.
+
+## Comment on sait que les images sont justes
+
+**Dans VapourSynth**, havsfunc et le greffon tournent dans le même script, et l'on compare leurs
+images octet par octet : les préréglages, le débruitage, `SourceMatch`, `ShutterBlur`, les quatre
+formats de chroma, les images demandées à l'envers, au hasard ou par vingt filtres à la fois. Aucune
+ne diffère. [`tools/check_plugin.py`](../tools/check_plugin.py) refait ensuite, sur les cinq sortes
+de machines pour lesquelles nous publions, les cinquante cas dont `cargo test` connaît les
+empreintes.
+
+**Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
+`Prefetch`, dans l'ordre et dans le désordre. Aucune ne diffère.
+
+**En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
+programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
+déjà à 55 décibels de sa source ; avec nous, il est à 49,5 décibels des images du programme en
+`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. Les essais de `cargo test -p qtgmc-plugin`
+jouent eux-mêmes le logiciel de montage : ils coupent un clip au milieu d'une image, changent la
+source en cours de route, demandent un réglage impossible, font deux copies de l'effet.
+
+## Ce qu'il ne fait pas
+
+- **Plus de 8 bits par composante.** AviSynth+ et VapourSynth doivent d'abord convertir le clip, et
+  le message le dit. Un logiciel de montage donne des nombres à virgule, et c'est le greffon qui les
+  range sur huit bits.
+- **`EdiExt`**, qui désigne un fichier pour le programme et un clip chez havsfunc.
+- **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth et Natron. Dans un logiciel de
+  montage, `FPSDivisor` est donc refusé : c'est le menu *Images* qui décide.
+
+## Le compiler
+
+    cargo build --release -p qtgmc-plugin
+
+La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+ et
+VapourSynth, il suffit de la renommer. Pour les logiciels de montage, la norme veut un dossier qui
+dise à quel système elle est destinée :
+
+```text
+QTGMC.ofx.bundle/Contents/Win64/QTGMC.ofx
+QTGMC.ofx.bundle/Contents/Linux-x86-64/QTGMC.ofx
+QTGMC.ofx.bundle/Contents/Linux-aarch64/QTGMC.ofx
+QTGMC.ofx.bundle/Contents/MacOS/QTGMC.ofx          et QTGMC.ofx.bundle/Contents/Info.plist
+```
+
+Sur Mac, un seul fichier sert aux deux sortes de puces : on compile pour chacune, et `lipo` réunit
+les deux.

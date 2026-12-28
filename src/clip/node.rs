@@ -54,12 +54,20 @@ type Place<T> = Arc<OnceLock<Arc<T>>>;
 
 impl<T, F> Computed<T, F> {
     /// La place du résultat `n`, prise au besoin sur les plus anciens : le rendu avance dans le temps,
-    /// et ne revient guère en arrière.
+    /// et ne revient guère en arrière. Sauf chez un hôte qui joue le film à l'envers : `n` est alors le
+    /// plus ancien, et c'est par l'autre bout qu'on oublie, avec un peu de retard.
     fn place(&self, n: usize) -> Place<T> {
         let mut kept = self.kept.lock().unwrap();
-        let place = kept.entry(n).or_default().clone();
+        if let Some(place) = kept.get(&n) {
+            return place.clone();
+        }
+        let place = Place::default();
+        kept.insert(n, place.clone());
         while kept.len() > KEPT && kept.first_key_value().is_some_and(|(&first, _)| first != n) {
             kept.pop_first();
+        }
+        while kept.len() > 2 * KEPT {
+            kept.pop_last();
         }
         place
     }
@@ -117,5 +125,19 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), KEPT + 2, "le troisième résultat est encore là");
         double.get(0);
         assert_eq!(calls.load(Ordering::SeqCst), KEPT + 3, "le premier a été oublié");
+    }
+
+    /// Joué à l'envers, un film n'emplit pas la mémoire, et l'étape n'en calcule pas davantage.
+    #[test]
+    fn a_step_also_forgets_when_the_film_runs_backwards() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let compute = move |n: usize| (counter.fetch_add(1, Ordering::SeqCst), n).1;
+        let step = Computed { len: 500, compute, kept: Mutex::default(), site: Location::caller() };
+        for n in (0..500).rev() {
+            assert_eq!([*step.get(n), *step.get(n + 1)], [n, (n + 1).min(499)]);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 500);
+        assert!(step.kept.lock().unwrap().len() <= 2 * KEPT);
     }
 }

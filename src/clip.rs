@@ -15,7 +15,7 @@ pub mod profile;
 mod render;
 
 pub use node::{Node, Source, Stored, node};
-pub use render::render_jobs;
+pub use render::{render_jobs, usual_requests};
 
 use crate::plane::{Frame, Plane};
 use std::sync::Arc;

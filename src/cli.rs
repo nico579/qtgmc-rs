@@ -2,6 +2,7 @@
 
 use crate::ffmpeg::ENCODING;
 use clap::Parser;
+use qtgmc::clip::usual_requests;
 use qtgmc::qtgmc::Params;
 use qtgmc::y4m::Header;
 use qtgmc::zimg::ChromaLoc;
@@ -136,10 +137,9 @@ impl Cli {
         Ok(p)
     }
 
-    /// Combien d'images calculer à la fois : deux par fil, mais 24 au plus. Avec davantage, les étapes
-    /// oublieraient des résultats qu'on va leur redemander (`KEPT`, dans `clip::node`).
+    /// Combien d'images calculer à la fois.
     pub fn requests(&self) -> usize {
-        self.requests.unwrap_or_else(|| (2 * rayon::current_num_threads()).min(24)).max(1)
+        self.requests.unwrap_or_else(usual_requests).max(1)
     }
 }
 

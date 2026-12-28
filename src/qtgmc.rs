@@ -31,7 +31,7 @@ mod sharpen;
 mod smooth;
 mod source_match;
 
-pub use params::Params;
+pub use params::{Kind, Params, SETTINGS};
 pub use settings::{EdiSettings, Settings, resolve};
 
 use crate::clip::Clip;

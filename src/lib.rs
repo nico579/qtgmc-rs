@@ -11,7 +11,7 @@
 //!   dans [`vs`] pour un plan. [`fused`] en fait plusieurs d'un coup, quand QTGMC les enchaîne.
 //! - Dessous, l'ossature : [`plane`], un plan ou une image ; [`clip`], une suite d'images, qu'on ne
 //!   calcule que si on les demande ; [`y4m`], pour les lire et les écrire ; [`stream`], pour le faire
-//!   sans en connaître la fin.
+//!   sans en connaître la fin ; [`hosted`], pour travailler chez un autre programme, qui mène le film.
 //! - Enfin les outils du calcul : `simd` et `fma`, qui s'adaptent au processeur, et [`fftw`], la
 //!   transformée de Fourier.
 //!
@@ -28,6 +28,7 @@ pub mod fmtc;
 pub mod font;
 pub mod fused;
 pub mod havs;
+pub mod hosted;
 pub mod mvtools;
 pub mod nnedi3;
 mod opencl;
@@ -36,8 +37,13 @@ pub mod qtgmc;
 pub mod simd;
 pub mod stream;
 #[cfg(test)]
+mod test_film;
+#[cfg(test)]
 mod test_util;
 pub mod text;
 pub mod vs;
 pub mod y4m;
 pub mod zimg;
+
+/// La version du programme, celle que disent aussi les greffons.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
