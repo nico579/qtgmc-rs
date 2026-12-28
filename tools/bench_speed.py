@@ -1,4 +1,4 @@
-"""Speed of the port against the QTGMC of havsfunc r33, run by vspipe, and that of AviSynth+ on request.
+"""Speed of the port against the QTGMC of havsfunc r33, run by vspipe; on request, vs-jetpack and AviSynth+ too.
 
 The programs read the same frames and throw their output away. The port and havsfunc keep their default
 parallelism: as many threads as the processor offers. Every case runs on SHORT then LONG input frames, RUNS
@@ -9,20 +9,23 @@ set of the process are read at LONG.
 
 Before a case is timed, a warm-up run of SHORT frames writes the outputs. Those of the port and of havsfunc
 must be identical: the two programs do the same work, and the caches (BestSource's index, the file) are warm.
-That of AviSynth+, whose script and plugins have a history of their own, comes close without being identical:
-its PSNR against the port says how close.
+Those of vs-jetpack, a rewrite, and of AviSynth+, whose script and plugins have a history of their own, come close
+without being identical: their PSNR against the port says how close.
 
-It needs the reference environment (VapourSynth R76, havsfunc r33 and its plugins, BestSource) and the port
-built with --release. Windows only: CPU time and memory are read through the Win32 API once the process has
-ended. VSPIPE must be the real program, site-packages/vapoursynth/vspipe.exe, not the launcher that pip puts
-in Scripts: it would be the one measured.
+It needs VapourSynth, havsfunc r33 and its plugins, BestSource, and the port built with --release. Take the plugins
+of the day: MVTools v29 is faster than v24, that of the reference environment, for the same frames. Windows only:
+CPU time and memory are read through the Win32 API once the process has ended. VSPIPE must be the real program,
+site-packages/vapoursynth/vspipe.exe, not the launcher that pip puts in Scripts: it would be the one measured.
 
 Usage: python -I tools/bench_speed.py INPUT.y4m HAVSFUNC_DIR VSPIPE \\
            target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR [CASES]
-           [--short 20] [--long 200] [--runs 3]
+           [--short 20] [--long 200] [--runs 3] [--jetpack CONVERT_DIR]
            [--avisynth LOADER.avs --ffmpeg FFMPEG --prefetch 6 --edithreads 1]
 
 CASES has the format of tools/cases; without it, the presets are measured.
+
+CONVERT_DIR holds qtgmc_convert.py, with which one of the authors of vs-jetpack translates the settings of QTGMC
+into its own (https://github.com/emotion3459/qtgmc-convert).
 
 LOADER.avs is an AviSynth script that loads masktools2, mvtools2, RgTools and nnedi3, then imports
 Zs_RF_Shared.avsi and QTGMC.avsi. FFMPEG runs it, and finds AviSynth.dll in its own folder or in System32.
@@ -108,6 +111,7 @@ def main():
     ap.add_argument("--short", type=int, default=20)
     ap.add_argument("--long", type=int, default=200)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--jetpack", metavar="CONVERT_DIR")
     ap.add_argument("--avisynth", metavar="LOADER.avs")
     ap.add_argument("--ffmpeg", default="ffmpeg")
     ap.add_argument("--prefetch", type=int, default=6)
@@ -123,9 +127,12 @@ def main():
     def port(args, n, out):
         return [exe, a.source, out, "-y", "TFF=True", *args, "--frames", str(n)]
 
-    def havs(args, n, out):
-        return [a.vspipe, "-c", "y4m", "-a", f"src={a.source}", "-a", f"n={n}", "-a", f"havs={a.havs}",
+    def havs(args, n, out, script=f"havs={a.havs}"):
+        return [a.vspipe, "-c", "y4m", "-a", f"src={a.source}", "-a", f"n={n}", "-a", script,
                 "-a", "args=" + " ".join(shlex.quote(x) for x in args), VPY, out]
+
+    def jetpack(args, n, out):
+        return havs(args, n, out, f"jetpack={a.jetpack}")
 
     avi = os.path.join(tmp, "speed.avi")
     with open(a.source, "rb") as f:
@@ -148,6 +155,8 @@ def main():
         return [a.ffmpeg, "-v", "error", "-i", path, "-map", "0:v", *sink]
 
     programs = {"port": port, "havsfunc": havs}
+    if a.jetpack:
+        programs["vs-jetpack"] = jetpack
     if a.avisynth:
         programs["AviSynth+"] = avisynth
         pixels = ["-pix_fmt", "yuyv422", "-vtag", "YUY2"] if packed else ["-pix_fmt", "yuv420p", "-vtag", "I420"]
@@ -169,8 +178,8 @@ def main():
             continue
         verdict = subprocess.run([diff, outs["havsfunc"], outs["port"]], capture_output=True, text=True).stdout.strip()
         verdict = verdict.splitlines()[-1] if verdict else "?"
-        if a.avisynth:
-            verdict += f"; AviSynth+ against the port: PSNR {psnr(a.ffmpeg, outs['port'], outs['AviSynth+'])} dB"
+        for other in names[2:]:
+            verdict += f"; {other} against the port: PSNR {psnr(a.ffmpeg, outs['port'], outs[other])} dB"
         ratio = frames_in(outs["port"]) / a.short  # 2 au double débit, 1 avec FPSDivisor=2
         res = {(name, n): [] for name in names for n in (a.short, a.long)}
         for turn in range(a.runs):
@@ -185,7 +194,7 @@ def main():
             walls, cpus, peaks = zip(*res[name, a.long])
             wall = statistics.median(walls)
             rates[name] = rate = ratio * (a.long - a.short) / (wall - short)
-            print(f"    {name + ':':10} {rate:6.1f} fps (port x{rates['port'] / rate:.2f}); "
+            print(f"    {name + ':':11} {rate:6.1f} fps (port x{rates['port'] / rate:.2f}); "
                   f"start-up {short - ratio * a.short / rate:.2f} s; "
                   f"{int(ratio * a.long)} frames in {wall:.2f} s (±{(max(walls) - min(walls)) / 2:.2f}); "
                   f"CPU for 100 frames {statistics.median(cpus) / (ratio * a.long) * 100:.1f} s; "

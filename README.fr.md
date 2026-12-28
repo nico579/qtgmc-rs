@@ -50,22 +50,29 @@ autre image. Depuis [sa version R80](https://github.com/vapoursynth/vapoursynth/
 de septembre 2026, VapourSynth ne charge plus les greffons faits pour son ancienne interface. Ce
 fichier-ci ne dépend ni de l'un ni de l'autre, et donnera dans dix ans ce qu'il donne aujourd'hui.
 
-**Il va plus vite que l'un et l'autre.** Sur un petit portable de 2018 (Intel i3-8130U, deux
-cœurs), avec les réglages ordinaires, il rend 52 images par seconde d'une vidéo de 704 pixels sur
-576, quand QTGMC en rend 30 sous AviSynth+ et 29 sous VapourSynth, avec havsfunc. Avec
-`Preset=Faster`, c'est 166 contre 94 pour les deux. Le processeur y travaille environ moitié moins.
-Si la vidéo est en 4:2:2, comme beaucoup de cassettes numérisées, il en rend 43, contre 25 et 15. La
+**Il va plus vite que l'un et l'autre.** Voici combien d'images chacun rend par seconde, avec les
+réglages ordinaires, d'une vidéo de 704 pixels sur 576. Le petit portable est de 2018 (Intel
+i3-8130U, deux cœurs), la station de travail de 2017 (Xeon E3-1505M v6, quatre cœurs) :
+
+| | Petit portable | Station de travail |
+|---|---|---|
+| **qtgmc** | **51** | **127** |
+| vs-jetpack, sous VapourSynth | 36 | 88 |
+| havsfunc, sous VapourSynth | 29 | 65 |
+| QTGMC sous AviSynth+ | 30 | 56 |
+
+`Preset=Faster` va trois fois plus vite, et qtgmc y reste en tête. La
 [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la refaire.
 
 **Il sait aussi partager le travail avec la carte graphique**, et les images restent les mêmes, à
-l'octet près. Ajoutez `opencl=True` : même la puce modeste de ce petit portable le fait passer de 52
-à 72 images par seconde. C'est sans compter l'encodage ; pour un mp4, [elle peut s'en charger
-aussi](#un-mp4-deux-fois-plus-vite). Une carte plus grosse n'apporte pas davantage : sur une station
-de travail qui a un Xeon et une Quadro P4000, il passe de 135 à 157, car plus de la moitié du
-travail reste au processeur. Avant de lui confier le film, le programme fait passer un examen à la
-carte : elle doit rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe,
-et le dit. [Une page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle
-le fait bien, et ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
+l'octet près. Ajoutez `opencl=True` : même la puce modeste du petit portable le fait aller un tiers
+plus vite. C'est sans compter l'encodage ; pour un mp4, [elle peut s'en charger
+aussi](#un-mp4-deux-fois-plus-vite). Une carte plus grosse n'apporte pas davantage : la Quadro P4000
+de la station de travail ne lui fait gagner qu'un sixième, car plus de la moitié du travail reste au
+processeur. Avant de lui confier le film, le programme fait passer un examen à la carte : elle doit
+rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe, et le dit. [Une
+page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle le fait bien, et
+ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
@@ -176,6 +183,19 @@ qtgmc 00001.MTS 00001-50p.mp4 Preset=Faster
 Il y a cinq fois plus de pixels, donc cinq fois plus de calcul ; et, -Vit- le disait lui-même,
 la HD gagne peu aux préréglages les plus lents.
 
+**Une vidéo qu'on va monter**, dans DaVinci Resolve par exemple :
+
+```
+qtgmc video.mpg video-50p.mov -- -c:v ffv1 -level 3 -g 1 -c:a pcm_s16le
+```
+
+L'image et le son y restent intacts, et [Resolve sait lire
+FFV1](https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_21_Supported_Codec_List.pdf).
+Si votre logiciel de montage ne le lit pas, mettez `prores_ks -profile:v 3`, c'est-à-dire ProRes, à
+la place de `ffv1 -level 3 -g 1` : la perte ne se voit pas. Comptez une cinquantaine de gigaoctets
+par heure. Le projet se règle alors sur 50 images par seconde ; s'il doit rester à 25, ajoutez
+`FPSDivisor=2` avant les deux tirets.
+
 **Une vidéo déjà progressive qui scintille**, parce qu'on l'a mal désentrelacée autrefois, ou
 réduite sans soin :
 
@@ -221,9 +241,11 @@ qtgmc video.mpg video-50p.mp4 opencl=True -- -c:v h264_qsv -q:v 22 -c:a aac
 Quand on écrit un mp4, x264, l'encodeur, demande autant de travail que QTGMC. Les puces graphiques
 en ont un tout fait, que ffmpeg sait employer. Avec lui et `opencl=True`, le petit portable passe de
 27 à 62 images par seconde ; à qualité égale, le fichier est plus gros d'un cinquième. `h264_qsv`
-est celui d'Intel, le seul que nous ayons essayé. Chez NVIDIA il s'appelle `h264_nvenc`, chez AMD
+est celui d'Intel, le seul que nous ayons mesuré. Chez NVIDIA il s'appelle `h264_nvenc`, chez AMD
 `h264_amf`, chez Apple `h264_videotoolbox`, et chacun règle la qualité à sa façon :
-`ffmpeg -h encoder=h264_nvenc`, par exemple, dit laquelle.
+`ffmpeg -h encoder=h264_nvenc`, par exemple, dit laquelle. Si `h264_nvenc` réclame un pilote 610 et
+que votre carte est une GTX 10 ou une plus ancienne, qui ne l'aura jamais, prenez un ffmpeg d'avant
+l'été 2026.
 
 ### Essayer avant de lancer
 

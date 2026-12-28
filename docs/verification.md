@@ -106,15 +106,27 @@ havsfunc.
 
 ## Refaire les comparaisons
 
-Il y faut un Python avec VapourSynth R76, havsfunc r33 et ses greffons (MVTools v24, znedi3,
-EEDI3m, fmtconv, RemoveGrain, MiscFilters, dfttest, FFT3DFilter, BestSource). Un VapourSynth plus
-récent ne convient pas : depuis R80, il ne charge plus les greffons de l'ancienne interface, dont
-MVTools v24 et dfttest. havsfunc r33 y demande une retouche de trois arguments. Il passe à MVTools `_lambda` et `_global` : sous l'API 3 de
-VapourSynth, le soulignement initial était retiré, ce qui permettait de nommer un argument
-comme un mot réservé de Python. VapourSynth R76 ne le retire plus, et MAnalyse comme
-MRecalculate refusent l'appel. Les outils supposent ces arguments réécrits en
-`**{'lambda': ...}` et `**{'global': ...}` (lignes 1212, 1213 et 1514 de `havsfunc.py`), sans
-rien changer d'autre :
+Il y faut un Python avec VapourSynth, havsfunc r33 et ses greffons : MVTools, znedi3, EEDI3m,
+fmtconv, RemoveGrain et MiscFilters, dfttest et FFT3DFilter pour le débruitage, BestSource enfin
+pour lire la vidéo. Nos vérifications ont été faites avec VapourSynth R76 et MVTools v24. L'atelier
+d'aujourd'hui, VapourSynth R82 et MVTools v29, donne les mêmes octets sur les 402 cas que nous lui
+avons repassés, tous sans débruitage. Il n'a plus dfttest : la dernière version de ce greffon est de
+2020, et depuis R80 VapourSynth ne charge plus ceux qui parlent son ancienne interface.
+
+havsfunc r33 demande une retouche de trois arguments. Il passe à MVTools `_lambda` et `_global` :
+sous l'API 3 de VapourSynth, le soulignement initial était retiré, ce qui permettait de nommer un
+argument comme un mot réservé de Python. VapourSynth ne le retire plus, et MAnalyse comme
+MRecalculate refusent l'appel. Les outils supposent ces arguments réécrits en `**{'lambda': ...}` et
+`**{'global': ...}` (lignes 1212, 1213 et 1514 de `havsfunc.py`), sans rien changer d'autre.
+
+Quant à la vidéo, le match dont on se sert [plus bas](#la-vitesse) convient, à deux retouches près.
+Il porte la marque d'une vidéo entrelacée, et VapourSynth croit cette marque plutôt que le réglage
+`TFF`, si bien qu'un essai en `TFF=False` n'aurait pas de sens ; et sa largeur est un multiple de
+32, sur quoi `mv.Mask` lit une mémoire que personne n'a écrite
+([`ecarts.md`](ecarts.md#ce-que-le-port-fait-autrement-exprès) parle de l'un et de l'autre). On ôte
+donc la marque, et l'on recadre :
+
+    ffmpeg -i soccer_i.y4m -vf crop=688:560:8:8,setfield=prog -f yuv4mpegpipe SOURCE
 
     python -I tools/compare_havsfunc.py SOURCE 20 HAVSFUNC_DIR \
         target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR [CASES]
@@ -214,50 +226,65 @@ deux :
 
     python -I tools/bench_speed.py soccer_i.y4m HAVSFUNC_DIR VSPIPE \
         target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR \
-        --avisynth LOADER.avs --ffmpeg FFMPEG
+        --jetpack CONVERT_DIR --avisynth LOADER.avs --ffmpeg FFMPEG
 
-Trois programmes reçoivent les mêmes images et jettent leur sortie : le port, QTGMC sous AviSynth+,
-et havsfunc r33 sous VapourSynth. Ils passent chacun à leur tour, trois fois sur 20 images et trois
-fois sur 200, et mènent à tour de rôle, car un processeur va plus vite quand il est frais ; on garde
-les médianes, et l'écart entre les deux longueurs donne la cadence, sans le temps du démarrage.
-Voici ce qu'on obtient sur un portable à processeur Intel i3-8130U, de 2018 (deux cœurs, quatre
-fils), que rien d'autre n'occupait. Les deux dernières colonnes disent ce qu'il en coûte de temps de
-processeur pour 100 images, et de mémoire, aux trois programmes dans le même ordre.
+Quatre programmes reçoivent les mêmes images et jettent leur sortie : le port ; vs-jetpack, et
+havsfunc r33 qu'il remplace, tous deux sous VapourSynth ; QTGMC enfin, sous AviSynth+. Ils passent
+chacun à leur tour, trois fois sur 20 images et trois fois sur 200, et mènent à tour de rôle, car un
+processeur va plus vite quand il est frais ; on garde les médianes, et l'écart entre les deux
+longueurs donne la cadence, sans le temps du démarrage. Voici ce qu'on obtient, en images par
+seconde, sur un portable à processeur Intel i3-8130U, de 2018 (deux cœurs, quatre fils), que rien
+d'autre n'occupait. Les deux dernières colonnes disent ce qu'il en coûte de temps de processeur pour
+100 images, et de mémoire, aux quatre programmes dans le même ordre.
 
-| Réglages | Port (images/s) | AviSynth+ | havsfunc r33 | Processeur (s) | Mémoire (Mo) |
-|---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 52,5 | 30,4 | 29,4 | 6,2 / 13,2 / 13,6 | 507 / 507 / 425 |
-| `Preset=Slow` | 65,9 | 47,3 | 43,3 | 4,3 / 8,8 / 9,2 | 398 / 408 / 412 |
-| `Preset=Medium` | 87,9 | 56,8 | 55,2 | 3,3 / 7,3 / 7,2 | 272 / 313 / 276 |
-| `Preset=Fast` | 127,6 | 67,4 | 68,6 | 2,7 / 6,1 / 5,8 | 241 / 255 / 244 |
-| `Preset=Faster` | 166,4 | 94,5 | 93,6 | 2,1 / 4,3 / 4,3 | 231 / 209 / 263 |
-| `Preset="Very Fast"` | 176,0 | 109,7 | 105,8 | 2,0 / 3,7 / 3,8 | 231 / 219 / 266 |
-| `Preset="Super Fast"` | 198,8 | 139,2 | 149,4 | 2,0 / 2,9 / 2,7 | 180 / 164 / 251 |
-| `Preset="Ultra Fast"` | 198,3 | 142,7 | 150,6 | 2,0 / 2,8 / 2,7 | 179 / 162 / 251 |
-| `Preset=Draft` | 887 | 581 | 417 | 0,4 / 0,6 / 0,9 | 107 / 96 / 235 |
+| Réglages | Port | vs-jetpack | havsfunc r33 | AviSynth+ | Processeur (s) | Mémoire (Mo) |
+|---|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 51,2 | 35,6 | 29,3 | 30,0 | 6,4 / 11,1 / 13,7 / 13,3 | 507 / 501 / 515 / 414 |
+| `Preset=Slow` | 66,2 | 52,4 | 44,7 | 46,2 | 4,3 / 7,7 / 9,0 / 8,9 | 398 / 452 / 504 / 397 |
+| `Preset=Medium` | 87,8 | 69,3 | 60,0 | 55,9 | 3,2 / 5,8 / 6,7 / 7,4 | 271 / 339 / 375 / 329 |
+| `Preset=Fast` | 127,0 | 89,1 | 74,4 | 62,3 | 2,7 / 4,6 / 5,4 / 6,4 | 242 / 316 / 342 / 250 |
+| `Preset=Faster` | 161,7 | 129,4 | 105,1 | 91,6 | 2,1 / 3,2 / 3,8 / 4,4 | 232 / 305 / 334 / 207 |
+| `Preset="Very Fast"` | 172,9 | 146,5 | 119,3 | 104,8 | 2,0 / 2,9 / 3,4 / 3,8 | 231 / 305 / 333 / 208 |
+| `Preset="Super Fast"` | 196,9 | 165,6 | 160,6 | 139,6 | 2,1 / 2,6 / 2,5 / 2,9 | 179 / 302 / 288 / 157 |
+| `Preset="Ultra Fast"` | 195,1 | 163,4 | 161,7 | 136,8 | 2,0 / 2,6 / 2,5 / 2,9 | 180 / 301 / 288 / 161 |
+| `Preset=Draft` | 841 | 608 | 468 | 560 | 0,5 / 0,8 / 0,9 / 0,7 | 107 / 251 / 236 / 97 |
 
 La même vidéo en 4:2:2, le format de beaucoup de cassettes numérisées :
 
-| Réglages | Port (images/s) | AviSynth+ | havsfunc r33 | Processeur (s) | Mémoire (Mo) |
-|---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 43,5 | 24,9 | 14,6 | 7,8 / 16,1 / 27,0 | 670 / 595 / 552 |
-| `ThSCD1=300 ChromaMotion=False` | 51,4 | 31,3 | 30,5 | 6,2 / 12,5 / 13,1 | 564 / 549 / 532 |
-| `Preset=Faster` | 143,2 | 76,8 | 75,7 | 2,5 / 5,3 / 5,3 | 288 / 252 / 324 |
+| Réglages | Port | vs-jetpack | havsfunc r33 | AviSynth+ | Processeur (s) | Mémoire (Mo) |
+|---|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 43,3 | 29,0 | 20,9 | 24,6 | 7,8 / 13,8 / 18,9 / 16,1 | 668 / 618 / 623 / 600 |
+| `ThSCD1=300 ChromaMotion=False` | 51,5 | 36,5 | 30,5 | 30,9 | 6,3 / 11,0 / 13,1 / 12,5 | 565 / 542 / 612 / 570 |
+| `Preset=Faster` | 134,8 | 106,6 | 83,3 | 76,7 | 2,5 / 3,8 / 4,8 / 5,3 | 287 / 332 / 377 / 261 |
 
-Le port va donc de 1,4 à 1,9 fois plus vite que QTGMC sous AviSynth+, et de 1,3 à 3 fois plus vite que
-havsfunc. L'écart avec havsfunc se creuse en 4:2:2 quand la chroma prend part à la recherche du
-mouvement : ses blocs y ont 8 pixels sur 16, une taille que MVTools v24, celui de VapourSynth, ne sait
-comparer, sur un PC, qu'un pixel après l'autre. Le MVTools d'AviSynth n'a pas cette faiblesse.
+Le port va donc de 1,2 à 1,5 fois plus vite que vs-jetpack, de 1,2 à 2,1 fois plus vite que
+havsfunc, et de 1,4 à 2,0 fois plus vite que QTGMC sous AviSynth+. L'écart avec havsfunc se creuse
+en 4:2:2 quand la chroma prend part à la recherche du mouvement : ses blocs y ont 8 pixels sur 16,
+une taille pour laquelle le MVTools de VapourSynth n'a pas de fonction vectorielle toute prête,
+quand celui d'AviSynth en a une. Avec l'ancien MVTools v24, il serait plus grand encore : havsfunc
+n'y rendait que 15 images par seconde.
 
-Le port et havsfunc rendent les mêmes octets, et l'outil s'en assure avant chaque mesure. AviSynth+,
-non : ses greffons n'arrondissent pas comme ceux de VapourSynth, et ses images s'écartent des nôtres,
-en moyenne, d'un peu moins d'un niveau sur 255 ([`ecarts.md`](ecarts.md#loriginal-exécuté) dit d'où
-cela vient). Mais c'est bien le même travail, à deux réglages près. Son préréglage Ultra Fast part de Yadif : on lui a demandé
-`EdiMode=NNEDI3`, comme aux deux autres. Et il nous laisse le soin de partager le calcul entre les
-cœurs : on a essayé une vingtaine de réglages, et gardé celui qui lui allait le mieux sur cette
-machine, `Prefetch(6)` à la fin du script et `EdiThreads=1` dans QTGMC. C'était l'atelier de décembre
-2026 : AviSynth+ 3.7.6, MVTools 2.7.50, MaskTools 2.3, RgTools 1.3, NNEDI3 0.9.4.70, et le QTGMC 3.396s
-qu'entretient real.finder.
+Le port et havsfunc rendent les mêmes octets, et l'outil s'en assure avant chaque mesure. Les deux
+autres, non. vs-jetpack est une réécriture, et ses réglages ne sont pas ceux de QTGMC ; l'un de ses
+auteurs publie [de quoi les traduire](https://github.com/emotion3459/qtgmc-convert), en prévenant
+que l'image différera, et c'est ainsi qu'on l'a mesuré. Avec les réglages qu'il prend de lui-même,
+il fait appel à un réseau de neurones bien plus gros, et ne rend que 4 images par seconde sur ce
+portable. Quant aux greffons d'AviSynth+, ils n'arrondissent pas comme ceux de VapourSynth, et leurs
+images s'écartent des nôtres, en moyenne, d'un peu moins d'un niveau sur 255
+([`ecarts.md`](ecarts.md#loriginal-exécuté) dit d'où cela vient).
+
+C'est pourtant bien le même travail, à deux réglages près. Le préréglage Ultra Fast d'AviSynth part
+de Yadif : on lui a demandé `EdiMode=NNEDI3`, comme aux autres. Et AviSynth+ nous laisse le soin de
+partager le calcul entre les cœurs : on a essayé une vingtaine de réglages, et gardé celui qui lui
+allait le mieux sur cette machine, `Prefetch(6)` à la fin du script et `EdiThreads=1` dans QTGMC.
+C'étaient les ateliers de décembre 2026 : d'un côté VapourSynth R82, MVTools 29 et vs-jetpack
+3.0.0 ; de l'autre AviSynth+ 3.7.6, MVTools 2.7.50, MaskTools 2.3, RgTools 1.3, NNEDI3 0.9.4.70, et
+le QTGMC 3.396s qu'entretient real.finder.
+
+Les mêmes programmes ont fait le même match sur une station de travail de 2017, dont le processeur a
+quatre cœurs et huit fils (Xeon E3-1505M v6). Le port y rend 127 images par seconde avec les
+réglages ordinaires, vs-jetpack 88, havsfunc 65 et AviSynth+ 56 ; avec `Preset=Faster`, 379, 277,
+174 et 140.
 
 Ces nombres ne valent que pour cette vidéo et cette machine. Une image floue ou bruitée ménage NNEDI3
 et change les proportions ; un processeur qui a plus de cœurs aussi. Ce portable lui-même change
