@@ -1,0 +1,399 @@
+//! QTGMC chez un hôte : un logiciel de montage, AviSynth ou VapourSynth.
+//!
+//! Le programme `qtgmc` mène son film lui-même, du début à la fin. Chez un hôte, les rôles s'inversent :
+//! c'est lui qui demande une image, puis une autre, dans l'ordre qui lui plaît, et parfois de plusieurs
+//! fils à la fois. C'est à lui aussi qu'il faut demander celles de la source, au moment et dans le fil où
+//! il veut bien les donner. [`Hosted`] se tient entre les deux :
+//!
+//! - il dit d'avance quelles images de la source il lui faudra ([`Hosted::plan`]), car VapourSynth et les
+//!   logiciels de montage ne les donnent qu'à cette condition ;
+//! - quand les demandes se suivent, il prend de l'avance ([`Hosted::render`]) : une image se calcule tout
+//!   entière sur un seul cœur, et un hôte qui les demande une par une laisserait dormir les autres.
+//!
+//! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
+
+use crate::clip::{Clip, Format, Source, usual_requests};
+use crate::plane::Frame;
+use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
+use crate::stream;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// La chaîne de QTGMC, posée sur les images d'un hôte.
+pub struct Hosted {
+    out: Clip,
+    shelf: Arc<Shelf>,
+    reach: Reach,
+    /// Combien d'images de sortie calculer d'avance.
+    ahead: usize,
+    /// La première image de sortie que personne n'a encore lancée, tant que les demandes se suivent. Au début, aucune
+    /// ne suit rien.
+    next: Mutex<usize>,
+    /// Combien de fois l'hôte a sauté ailleurs. Ce qu'on avait lancé avant un saut ne servira plus.
+    jumps: Arc<AtomicUsize>,
+}
+
+/// Ce qu'il faut pour rendre une image : les images de la source à réunir, et ce qu'on lancera d'avance.
+pub struct Plan {
+    n: usize,
+    launch: Range<usize>,
+    jumps: usize,
+    pub sources: Range<usize>,
+}
+
+impl Hosted {
+    /// La chaîne que règle `p`, sur une source de `len` images.
+    pub fn new(format: Format, fps: (u64, u64), len: usize, p: &Params) -> Result<Hosted, String> {
+        if len == 0 {
+            return Err("the clip has no frames".into());
+        }
+        let shelf = Arc::new(Shelf { format, len, frames: Mutex::default() });
+        let out = build(&Clip { fmt: format, fps, node: shelf.clone() }, p)?;
+        let reach = Reach::measure(format, len, p)?;
+        Ok(Hosted { out, shelf, reach, ahead: usual_requests(), next: Mutex::new(usize::MAX), jumps: Arc::default() })
+    }
+
+    /// La forme, la cadence et la longueur de ce que rend la chaîne.
+    pub fn clip(&self) -> &Clip {
+        &self.out
+    }
+
+    /// Ce que demande l'image `n`. L'hôte réunit `sources`, puis appelle [`render`](Self::render).
+    ///
+    /// Une image déjà lancée, ou celle qui les suit : l'hôte déroule le film, et l'on entretient l'avance. Toute
+    /// autre est un saut, comme en font les curseurs des logiciels de montage : on ne calcule qu'elle, jusqu'à ce
+    /// que la demande suivante dise si le film reprend.
+    pub fn plan(&self, n: usize) -> Plan {
+        let len = self.out.len();
+        let n = n.min(len - 1);
+        let mut next = lock(&self.next);
+        let mut launch = n + 1..n + 1;
+        if (n..=n + 1 + self.ahead).contains(&*next) {
+            // Par petits lots : un fil réemploie ce qu'il vient de calculer pour l'image d'avant.
+            let (from, to) = ((*next).max(n + 1), (n + 1 + self.ahead).min(len));
+            if to >= from + self.batch() || to == len {
+                launch = from.min(to)..to;
+            }
+            *next = (*next).max(n + 1).max(launch.end);
+        } else {
+            *next = n + 1;
+            self.jumps.fetch_add(1, Ordering::Relaxed);
+        }
+        let jumps = self.jumps.load(Ordering::Relaxed);
+        Plan { n, sources: self.reach.sources(n..launch.end.max(n + 1)), launch, jumps }
+    }
+
+    /// L'image promise par `plan`. `fetch` donne celles de la source, d'après leur rang ; on ne lui demande que
+    /// celles de `plan.sources`, une fois chacune, et seulement celles qu'on n'a pas déjà.
+    pub fn render(
+        &self,
+        plan: &Plan,
+        fetch: impl FnMut(usize) -> Result<Frame, String>,
+    ) -> Result<Arc<Frame>, String> {
+        let borrowed = Arc::new(self.shelf.borrow(plan.sources.clone(), fetch)?);
+        for from in plan.launch.clone().step_by(self.batch()) {
+            let batch = from..(from + self.batch()).min(plan.launch.end);
+            let (out, borrowed) = (self.out.clone(), borrowed.clone());
+            let (jumps, before) = (self.jumps.clone(), plan.jumps);
+            rayon::spawn(move || {
+                for n in batch {
+                    // Une panique attendra : si l'hôte demande cette image, elle se reproduira dans son fil.
+                    let there = jumps.load(Ordering::Relaxed) == before;
+                    if !there || catch_unwind(AssertUnwindSafe(|| out.get(n))).is_err() {
+                        break;
+                    }
+                }
+                drop(borrowed);
+            });
+        }
+        // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
+        catch_unwind(AssertUnwindSafe(|| self.out.get(plan.n))).map_err(|panic| {
+            let text = panic.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown");
+            format!("internal error on frame {}: {text}", plan.n)
+        })
+    }
+
+    /// L'image `n` de la source, si on l'a en main.
+    pub fn source(&self, n: usize) -> Option<Arc<Frame>> {
+        lock(&self.shelf.frames).get(&n).map(|kept| kept.frame.clone())
+    }
+
+    fn batch(&self) -> usize {
+        (self.ahead / rayon::current_num_threads()).max(1)
+    }
+}
+
+/// Combien d'images de la source un hôte aura au plus à donner pour en rendre une, avant et après celle dont elle
+/// vient, avance comprise. Cela ne dépend que des réglages : on peut le demander avant d'avoir vu la moindre image.
+pub fn reach(format: Format, p: &Params) -> Result<(usize, usize), String> {
+    let reach = Reach::measure(format, 1, p)?;
+    Ok((reach.before, reach.after + (usual_requests() * reach.mul).div_ceil(reach.div)))
+}
+
+fn build(input: &Clip, p: &Params) -> Result<Clip, String> {
+    if p.edi_ext.is_some() {
+        return Err("EdiExt names a file, and works only with the qtgmc program".into());
+    }
+    chain(input, &Inject::default(), &mut Graph::new(resolve(p)?))
+}
+
+/// Un fil qui a paniqué ne laisse rien ici à moitié fait.
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Quelles images de la source décident d'une image de sortie.
+struct Reach {
+    /// L'image `n` de la sortie vient de l'image `n * mul / div` de la source, et de ses voisines.
+    mul: usize,
+    div: usize,
+    before: usize,
+    after: usize,
+    len: usize,
+}
+
+impl Reach {
+    /// On ne le déduit pas des réglages : on regarde faire la chaîne. Montée sur des images grises et minuscules,
+    /// elle dit elle-même lesquelles elle a lues. Grises, donc toutes pareilles : aucune ne passe pour un
+    /// changement de plan, où elle regarderait moins loin.
+    fn measure(format: Format, len: usize, p: &Params) -> Result<Reach, String> {
+        let s = resolve(p)?;
+        let (mul, div) = (s.fps_divisor.max(1) as usize, if s.input_type == 0 { 2 } else { 1 });
+        let reach = |before, after| Reach { mul, div, before, after, len };
+        let format = format.with_size(96, 64);
+        let quiet = Params { opencl: false, show_settings: false, ..p.clone() };
+        // Quatre images de suite : une trame de chaque parité, dans une image paire et dans une impaire. À chacune sa
+        // chaîne, car les étapes gardent leurs résultats : la deuxième ne redemanderait pas ce qu'a lu la première.
+        let (mut before, mut after) = (0, 0);
+        let first = WATCHED / 2 * div / mul;
+        for n in first..first + 4 {
+            let watched = Arc::new(Watched { format, seen: Mutex::new(None) });
+            let Ok(out) = build(&Clip { fmt: format, fps: (25, 1), node: watched.clone() }, &quiet) else {
+                // Des blocs trop grands pour ces images-là : on prend la marge des flux, le double de ce qu'il faut.
+                let margin = stream::margin(s.input_type);
+                return Ok(reach(margin, margin));
+            };
+            out.get(n);
+            if let Some((least, most)) = *lock(&watched.seen) {
+                before = before.max((n * mul / div).saturating_sub(least));
+                after = after.max(most.saturating_sub(n * mul / div));
+            }
+        }
+        Ok(reach(before, after))
+    }
+
+    /// Ce qu'il faut réunir pour calculer les images `outputs`.
+    fn sources(&self, outputs: Range<usize>) -> Range<usize> {
+        // havsfunc rend parfois une image de plus qu'il n'en reçoit (InputType 2 et 3) : elle vient de la dernière.
+        let middle = |n: usize| (n * self.mul / self.div).min(self.len - 1);
+        let (from, to) = (middle(outputs.start), middle(outputs.end - 1));
+        from.saturating_sub(self.before)..(to + self.after + 1).min(self.len)
+    }
+}
+
+/// Combien d'images compte l'entrée qu'on regarde lire. Celles du milieu sont loin des deux bouts.
+const WATCHED: usize = 128;
+
+/// Une entrée toute grise, qui note la première et la dernière image qu'on lui a demandées.
+struct Watched {
+    format: Format,
+    seen: Mutex<Option<(usize, usize)>>,
+}
+
+impl Source<Frame> for Watched {
+    fn len(&self) -> usize {
+        WATCHED
+    }
+
+    fn get(&self, n: usize) -> Arc<Frame> {
+        let mut seen = lock(&self.seen);
+        *seen = Some(seen.map_or((n, n), |(least, most)| (least.min(n), most.max(n))));
+        Arc::new(self.format.blank(128))
+    }
+}
+
+/// Les images de la source que l'on a en main : celles dont un calcul se sert, et celles de la dernière demande,
+/// car la suivante en reprendra presque toutes.
+struct Shelf {
+    format: Format,
+    len: usize,
+    frames: Mutex<BTreeMap<usize, Kept>>,
+}
+
+struct Kept {
+    frame: Arc<Frame>,
+    /// Combien de calculs en ont besoin.
+    users: usize,
+}
+
+impl Shelf {
+    /// Réunit les images `range`, et les retient tant que vit l'emprunt.
+    fn borrow(
+        self: &Arc<Self>,
+        range: Range<usize>,
+        mut fetch: impl FnMut(usize) -> Result<Frame, String>,
+    ) -> Result<Borrowed, String> {
+        let mut borrowed = Borrowed { shelf: self.clone(), held: Vec::with_capacity(range.len()) };
+        let mut missing = Vec::new();
+        {
+            // Celles qu'on a sont retenues aussitôt : un autre fil les oublierait pendant qu'on cherche le reste.
+            let mut frames = lock(&self.frames);
+            frames.retain(|n, kept| kept.users > 0 || range.contains(n));
+            for n in range {
+                match frames.get_mut(&n) {
+                    Some(kept) => {
+                        kept.users += 1;
+                        borrowed.held.push(n);
+                    }
+                    None => missing.push(n),
+                }
+            }
+        }
+        for n in missing {
+            let frame = fetch(n)?;
+            let sizes = frame.planes.iter().map(|plane| (plane.w, plane.h));
+            if !sizes.eq((0..self.format.planes).map(|i| self.format.plane_dims(i))) {
+                return Err(format!("source frame {n} is not the size of the clip"));
+            }
+            // Si un autre fil l'a apportée entre-temps, la sienne vaut la nôtre.
+            let kept = || Kept { frame: Arc::new(frame), users: 0 };
+            lock(&self.frames).entry(n).or_insert_with(kept).users += 1;
+            borrowed.held.push(n);
+        }
+        Ok(borrowed)
+    }
+}
+
+impl Source<Frame> for Shelf {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn get(&self, n: usize) -> Arc<Frame> {
+        let n = n.min(self.len - 1);
+        let frame = lock(&self.frames).get(&n).map(|kept| kept.frame.clone());
+        // La chaîne regarde plus loin qu'on ne l'avait mesuré : c'est un bogue.
+        frame.unwrap_or_else(|| panic!("source frame {n} was not planned"))
+    }
+}
+
+/// Des images retenues, et rendues quand plus personne n'en a l'usage.
+struct Borrowed {
+    shelf: Arc<Shelf>,
+    held: Vec<usize>,
+}
+
+impl Drop for Borrowed {
+    fn drop(&mut self) {
+        let mut frames = lock(&self.shelf.frames);
+        for n in &self.held {
+            if let Some(kept) = frames.get_mut(n) {
+                kept.users -= 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_film::{FILM, film, settings, whole};
+    use crate::test_util::Lcg;
+    use std::thread;
+
+    /// Un hôte, qui ne donne que les images promises.
+    fn ask(hosted: &Hosted, film: &[Frame], n: usize) -> Arc<Frame> {
+        let plan = hosted.plan(n);
+        let promised = plan.sources.clone();
+        let fetch = |i: usize| {
+            assert!(promised.contains(&i), "image {i}, hors de {promised:?}");
+            Ok(film[i].clone())
+        };
+        hosted.render(&plan, fetch).unwrap()
+    }
+
+    fn hosted(film: &[Frame], given: &[(&str, &str)]) -> Hosted {
+        Hosted::new(FILM, (25, 1), film.len(), &settings(given)).unwrap()
+    }
+
+    /// Le film dans l'ordre, à l'envers, au hasard, puis de quatre fils à la fois : ce sont toujours les images du
+    /// programme. Les réglages n'ont ni la même cadence ni la même portée.
+    #[test]
+    fn a_host_gets_the_frames_of_the_file() {
+        let film = film(28);
+        let kinds: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("Preset", "Faster"), ("FPSDivisor", "2")],
+            &[("Preset", "Draft"), ("FPSDivisor", "3")],
+            &[("InputType", "2"), ("ProgSADMask", "0")],
+        ];
+        for given in kinds {
+            let expected = whole(&film, &settings(given));
+            let same = |hosted: &Hosted, n: usize| {
+                assert!(*ask(hosted, &film, n) == expected[n], "{given:?}, image {n}");
+            };
+            let count = expected.len();
+            let in_order = hosted(&film, given);
+            assert_eq!(in_order.clip().len(), count, "{given:?}");
+            (0..count).for_each(|n| same(&in_order, n));
+            (0..count).rev().for_each(|n| same(&in_order, n));
+            let mut dice = Lcg(1);
+            (0..count).for_each(|_| same(&in_order, dice.below(count as u64) as usize));
+            let shared = hosted(&film, given);
+            thread::scope(|threads| {
+                for first in 0..4 {
+                    let (shared, same) = (&shared, &same);
+                    threads.spawn(move || (first..count).step_by(4).for_each(|n| same(shared, n)));
+                }
+            });
+        }
+    }
+
+    /// Slower lit trois images de part et d'autre, comme `stream` le sait déjà ; les réglages lourds, davantage.
+    #[test]
+    fn the_reach_is_what_the_chain_reads() {
+        let reach = |given: &[(&str, &str)]| {
+            let reach = Reach::measure(FILM, 1000, &settings(given)).unwrap();
+            (reach.before, reach.after)
+        };
+        assert_eq!(reach(&[]), (3, 3));
+        assert_eq!(reach(&[("InputType", "1")]), (5, 5));
+        assert_eq!(reach(&[("Preset", "Draft")]), (1, 1));
+        let heavy = [("TR2", "3"), ("SourceMatch", "3"), ("MatchTR2", "2"), ("NoiseProcess", "1"), ("NoiseTR", "2")];
+        assert!(reach(&heavy).0 > 5);
+    }
+
+    /// Quand les demandes se suivent, les images d'après partent d'avance, et leurs sources avec. Un saut n'en
+    /// lance aucune : on n'a pas payé pour un film que personne ne regarde.
+    #[test]
+    fn the_film_is_read_ahead_of_the_host() {
+        let film = film(60);
+        let hosted = hosted(&film, &[("Preset", "Draft")]);
+        assert_eq!(hosted.plan(0).launch.len(), 0);
+        let plan = hosted.plan(1);
+        assert_eq!((plan.launch.start, plan.launch.len()), (2, hosted.ahead));
+        assert!(plan.sources.end > (2 + hosted.ahead) / 2);
+        assert_eq!(hosted.plan(80).launch.len(), 0);
+        assert_eq!(hosted.plan(81).launch.start, 82);
+        // Au bout du film, l'avance s'arrête avec lui.
+        hosted.plan(118);
+        assert_eq!(hosted.plan(119).launch.len(), 0);
+    }
+
+    /// L'hôte n'a pas pu donner une image : il le sait, et la redonne quand on la lui redemande.
+    #[test]
+    fn a_missing_frame_is_an_error_and_nothing_more() {
+        let film = film(12);
+        let hosted = hosted(&film, &[("Preset", "Draft")]);
+        let refused = hosted.render(&hosted.plan(6), |i| if i == 4 { Err("gone".into()) } else { Ok(film[i].clone()) });
+        assert_eq!(refused.unwrap_err(), "gone");
+        assert!(*ask(&hosted, &film, 6) == whole(&film, &settings(&[("Preset", "Draft")]))[6]);
+        let small = hosted.render(&hosted.plan(2), |_| Ok(FILM.with_size(48, 64).blank(0)));
+        assert!(small.unwrap_err().contains("not the size"));
+        assert!(Hosted::new(FILM, (25, 1), 0, &settings(&[])).is_err());
+    }
+}
