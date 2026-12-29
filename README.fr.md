@@ -126,7 +126,7 @@ que qtgmc. Toute version depuis la 4.4, de 2021, convient.
 Sous macOS, le système refuse les programmes téléchargés qu'il ne connaît pas, et la commande du
 tableau lève ce refus. Sous Linux, une distribution de 2019 ou plus récente convient.
 
-Dans un logiciel de montage, VirtualDub2, AviSynth+ ou VapourSynth, c'est [le
+Dans un logiciel de montage, VirtualDub, AviSynth+ ou VapourSynth, c'est [le
 greffon](#dans-votre-logiciel-de-montage-avisynth-ou-vapoursynth) qu'il vous faut.
 
 ## Exemples
@@ -346,11 +346,12 @@ QTGMC_rs(Preset="Slower")
 La fonction s'appelle `QTGMC_rs` pour pouvoir voisiner avec le script d'origine. Le son passe sans
 qu'on y touche, et `Prefetch` est inutile : le travail est déjà réparti entre les cœurs.
 
-**Dans VirtualDub2**, sous Windows, rangez `qtgmc.vdf` dans `plugins64`, à côté de
-`VirtualDub64.exe`. QTGMC est alors dans la liste des filtres (*Video > Filters > Add*). Mettez-le
-en premier, avant tout ce qui recadre ou agrandit l'image. Il double de lui-même la cadence ; son
-dialogue a les réglages courants, et une ligne où écrire les autres. Un VirtualDub de 32 bits ne
-peut pas l'accueillir : désentrelacez alors la capture avec le programme, et ouvrez-y le résultat.
+**Dans VirtualDub**, sous Windows, rangez `qtgmc.vdf` dans le dossier `plugins64`, à côté du
+programme. Cela vaut pour VirtualDub2 et pour l'original, VirtualDub 1.10.4, l'un et l'autre en 64
+bits. QTGMC est alors dans la liste des filtres (*Video > Filters > Add*). Mettez-le en premier,
+avant tout ce qui recadre ou agrandit l'image. Il double de lui-même la cadence ; son dialogue a les
+réglages courants, et une ligne où écrire les autres. Un VirtualDub de 32 bits ne peut pas
+l'accueillir : désentrelacez alors la capture avec le programme, et ouvrez-y le résultat.
 
 **Dans un logiciel de montage** qui accepte les effets OpenFX, rangez le dossier `QTGMC.ofx.bundle`
 là où il les cherche :

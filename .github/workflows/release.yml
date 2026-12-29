@@ -13,7 +13,7 @@ name: Release
 #   qtgmc-linux-arm64.tar.gz
 #   qtgmc-macos-arm64.zip
 #   qtgmc-macos-x86_64.zip
-# et, pour les logiciels de montage, AviSynth+, VapourSynth et VirtualDub2 :
+# et, pour les logiciels de montage, AviSynth+, VapourSynth et VirtualDub :
 #   qtgmc-plugins-windows-x86_64.zip
 #   qtgmc-plugins-linux-x86_64.tar.gz
 #   qtgmc-plugins-linux-arm64.tar.gz
@@ -159,7 +159,7 @@ jobs:
           if-no-files-found: error
 
       # Un même fichier pour tous les hôtes (docs/greffons.md) : sous son nom pour AviSynth+ et VapourSynth, sous
-      # celui de qtgmc.vdf pour VirtualDub2, qui n'existe que sous Windows, et dans le dossier que veut la norme
+      # celui de qtgmc.vdf pour VirtualDub, qui n'existe que sous Windows, et dans le dossier que veut la norme
       # OpenFX pour les logiciels de montage. Sur Mac, elle n'en veut qu'un pour les deux sortes de puces : cette
       # machine n'en fait que la moitié, et le travail suivant les réunit.
       - name: Compiler et ranger le greffon

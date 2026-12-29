@@ -6,7 +6,7 @@ fabriquer d'abord un gros fichier intermédiaire. C'est le rôle d'un **greffon*
 qu'un autre programme, son **hôte**, charge dans sa propre mémoire et appelle quand il en a besoin.
 
 Le nôtre est un seul fichier. Il s'appelle `QTGMC.ofx` pour les logiciels de montage, `qtgmc_rs.dll`
-(`.so` sous Linux, `.dylib` sous macOS) pour AviSynth+ et VapourSynth, `qtgmc.vdf` pour VirtualDub2,
+(`.so` sous Linux, `.dylib` sous macOS) pour AviSynth+ et VapourSynth, `qtgmc.vdf` pour VirtualDub,
 mais on peut comparer les trois : ce sont les mêmes octets. Il a une porte par famille d'hôtes, et
 chacun cherche la sienne par son nom, sans voir les autres. Derrière, il n'y a qu'un moteur, celui
 du programme. Où ranger ce fichier et comment l'appeler, le [README](../README.fr.md) le dit ; voici
@@ -56,12 +56,13 @@ son, enfin, traverse AviSynth sans qu'on y touche.
 La porte d'AviSynth n'existe que sous Windows, et demande au moins AviSynth+ 3.7.1. Celle de
 VapourSynth est ouverte partout.
 
-## VirtualDub2
+## VirtualDub
 
 Avery Lee publia VirtualDub en 2000, et bien des cassettes ont été capturées puis nettoyées avec
-lui. [VirtualDub2](https://github.com/shekh/VirtualDub2), de shekh, en est la suite. Un filtre y
-trouve ce qu'il faut à QTGMC : VirtualDub lui donne plusieurs images de la source à la fois, et le
-laisse changer la cadence. *Bob doubler*, un filtre livré avec le programme, la double déjà.
+lui. [VirtualDub2](https://github.com/shekh/VirtualDub2), de shekh, en est la suite, et le même
+fichier sert à l'un et à l'autre. Un filtre y trouve ce qu'il faut à QTGMC : VirtualDub lui donne
+plusieurs images de la source à la fois, et le laisse changer la cadence. *Bob doubler*, un filtre
+livré avec le programme, la double déjà.
 
 On pose QTGMC dans la liste des filtres. Son dialogue a les réglages courants, et une ligne où
 écrire les autres comme pour le programme. Un script le règle de même :
@@ -73,8 +74,15 @@ On pose QTGMC dans la liste des filtres. Son dialogue a les réglages courants, 
     VirtualDub.video.filters.EndUpdate();
     VirtualDub.video.SetRange();
 
-`BeginUpdate`, `EndUpdate` et `SetRange` n'y sont pas pour l'ornement : sans eux, VirtualDub ne voit
-pas que le film a doublé, et s'arrête au milieu.
+`BeginUpdate`, `EndUpdate` et `SetRange` n'y sont pas pour l'ornement : sans eux, VirtualDub2 ne
+voit pas que le film a doublé, et s'arrête au milieu. Le VirtualDub d'origine ne connaît pas les
+deux premiers. À la place des trois, on lui dit la nouvelle longueur, 500 images pour un film qui en
+avait 250 :
+
+    VirtualDub.subset.Clear();
+    VirtualDub.subset.AddRange(0, 500);
+
+Dans la fenêtre du programme, il n'y a rien de tel à faire.
 
 Avant chaque image, VirtualDub demande lesquelles de la source il y faudra, les apporte toutes
 ensemble, et attend la nôtre. Pour que tous les cœurs travaillent, le greffon lui fait donc apporter
@@ -90,9 +98,12 @@ toujours le cas. Le greffon n'y reconnut rien, crut avoir affaire à 16 bits, et
 10 bits qu'on lui donna, pas une image n'était juste. Le VirtualDub que jouent nos essais se
 trompait comme nous ; il dit maintenant ce que dit le vrai.
 
-La porte n'existe que sous Windows, et en 64 bits, car les noyaux du port ne sont écrits que pour
-ces processeurs. Le VirtualDub d'origine, depuis sa version 1.10, trouverait aussi la sienne dans ce
-fichier, pour les vidéos de 8 bits ; nous ne l'y avons pas encore essayé.
+Le VirtualDub d'origine entre par une porte plus ancienne, que connaît sa version 1.10. Il ne donne
+à ses filtres que des images de 8 bits : une capture de 10 bits y est réduite avant de nous arriver.
+Pour elle, mieux vaut VirtualDub2.
+
+L'une et l'autre n'existent que sous Windows, et en 64 bits, car les noyaux du port ne sont écrits
+que pour ces processeurs.
 
 ## Les logiciels de montage
 
@@ -301,7 +312,8 @@ YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et d
 VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux ordres de trames, et
 plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. On a rogné l'image, exporté un
 morceau du film, mis deux QTGMC à la file, et fait passer les filtres sur plusieurs fils, ce que les
-préférences de VirtualDub permettent. Pas un pixel ne diffère.
+préférences de VirtualDub permettent. Pas un pixel ne diffère. Le VirtualDub d'origine, dans sa
+version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le
@@ -309,8 +321,14 @@ projet compte en lumière linéaire, un point sur douze s'écarte, de deux nivea
 BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est déjà à 55 décibels de sa
 source ; avec nous, il est à 49,5 décibels des images du programme en `Slower`, à 54,5 en `Faster`,
 ce que l'œil ne voit pas. DaVinci Resolve compte en nombres à virgule, mais il éclaircit l'image de
-trois millièmes avant de nous la donner : un film exporté de là est à 51 décibels de celui du
-programme.
+trois millièmes avant de nous la donner : un film de 8 bits exporté de là est à 51 décibels de celui
+du programme.
+
+On a refait l'essai dans Resolve sur un film de 10 bits, non compressé (`v210`). Avec la case *16
+bits*, l'export emploie tous les niveaux d'une vidéo de 10 bits ; sans elle, un sur quatre à peu
+près. Il reste pourtant à 52 décibels des images du programme : en lisant notre fichier, cette
+version de Resolve lui avait ôté ses deux derniers bits. Donnons au programme le film ainsi réduit,
+et l'on remonte à 59.
 
 Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
 clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
@@ -324,7 +342,7 @@ proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
   pour les autres, le message dit quoi faire. Un logiciel de montage ne donne guère que des nombres
   à virgule : le greffon les range sur huit bits, ou sur seize si l'on a coché *16 bits*.
 - **`EdiExt`**, qui désigne un fichier pour le programme et un clip chez havsfunc.
-- **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth, VirtualDub2 et Natron. Dans un
+- **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth, VirtualDub et Natron. Dans un
   logiciel de montage, `FPSDivisor` est donc refusé : c'est le menu *Images* qui décide.
 
 ## Le compiler
@@ -332,7 +350,7 @@ proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
     cargo build --release -p qtgmc-plugin
 
 La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+,
-VapourSynth et VirtualDub2, il suffit de la renommer. Pour les logiciels de montage, la norme veut
+VapourSynth et VirtualDub, il suffit de la renommer. Pour les logiciels de montage, la norme veut
 un dossier qui dise à quel système elle est destinée :
 
 ```text

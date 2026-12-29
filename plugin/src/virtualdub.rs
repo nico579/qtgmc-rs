@@ -1,7 +1,8 @@
-//! La porte de VirtualDub2 : un filtre de plus dans sa liste, *QTGMC*.
+//! La porte de VirtualDub : un filtre de plus dans sa liste, *QTGMC*.
 //!
-//! VirtualDub charge les greffons de son dossier `plugins64`, appelle [`FilterModModuleInit`], et retient le filtre que
-//! nous lui décrivons. Posé sur une vidéo, ce filtre reçoit ensuite trois sortes de questions :
+//! VirtualDub charge les greffons de son dossier `plugins64`. VirtualDub2 appelle [`FilterModModuleInit`], l'original
+//! [`VirtualdubFilterModuleInit2`], et l'un comme l'autre retient le filtre que nous lui décrivons. Posé sur une vidéo,
+//! ce filtre reçoit ensuite trois sortes de questions :
 //!
 //! - `param` : sais-tu lire ce format d'image ? VirtualDub en propose plusieurs, jusqu'à ce qu'un convienne, et
 //!   convertit la vidéo s'il le faut. Nous disons en retour la taille, la cadence et la longueur de ce qui sortira ;
@@ -274,8 +275,8 @@ fn progressive(format: i32) -> i32 {
     INTERLACED.iter().position(|&n| n == format).map_or(format, |i| P420[i])
 }
 
-/// Combien de bits comptent, dans des pixels qui en ont seize. VirtualDub2 le dit par la valeur du blanc : pour 10 bits,
-/// 1023 si la vidéo emploie toute l'échelle, et 1020, quatre fois 255, si elle suit les niveaux de la télévision.
+/// Combien de bits comptent, dans des pixels qui en ont seize. VirtualDub2 le dit par la valeur du blanc : pour 10
+/// bits, 1023 si la vidéo emploie toute l'échelle, et 1020, quatre fois 255, si elle suit les niveaux de la télévision.
 ///
 /// # Safety
 /// Une image de plus de 8 bits, donc chez VirtualDub2.
@@ -440,8 +441,8 @@ unsafe fn instance<'a>(fa: *const Activation) -> &'a Instance {
 }
 
 impl Instance {
-    /// Ce qu'on fera de cette vidéo. VirtualDub nous la représente sans cesse : on ne recommence que si elle a changé, ou
-    /// nos réglages.
+    /// Ce qu'on fera de cette vidéo. VirtualDub nous la représente sans cesse : on ne recommence que si elle a changé,
+    /// ou nos réglages.
     fn decide(&self, film: Film) -> Arc<Made> {
         let choices = lock(&self.choices).clone();
         let mut made = lock(&self.made);
