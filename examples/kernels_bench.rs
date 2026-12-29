@@ -8,6 +8,8 @@
 //!     qtgmc SOURCE.y4m edi.y4m TFF=True [Clé=Valeur ...] --stage edi
 //!     cargo run --release --example kernels_bench -- SOURCE.y4m dlr.y4m edi.y4m
 //!
+//! Une source de plus de 8 bits donne les temps des noyaux faits pour elle.
+//!
 //! Chaque passe refait les mêmes appels, dans le même ordre. On garde, pour chaque appel, son meilleur
 //! temps sur toutes les passes, puis on en fait la somme : un appel que le reste de la machine a
 //! troublé ne compte pas, pourvu qu'une passe l'ait épargné.
@@ -17,11 +19,12 @@ use qtgmc::clip::{Clip, Format};
 use qtgmc::fmtc::GaussBlur;
 use qtgmc::mvtools::{self, AnalyseParams, SubPixel, Super, VectorField};
 use qtgmc::nnedi3::{Nnedi3, Params};
+use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
-use qtgmc::y4m;
+use qtgmc::y4m::Film;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hint::black_box;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -82,7 +85,15 @@ const KERNELS: [(Kernel, &str, &[Kernel]); 9] = [
 
 fn main() {
     let cli = Cli::parse();
-    let mut bench = Bench::new(&cli);
+    if open(&cli.source).header.format.depth == Depth::EIGHT { measure::<u8>(&cli) } else { measure::<u16>(&cli) }
+}
+
+fn open(path: &Path) -> Film {
+    Film::open(path).unwrap_or_else(|e| panic!("{} : {e}", path.display()))
+}
+
+fn measure<P: Pixel>(cli: &Cli) {
+    let mut bench = Bench::<P>::new(cli);
     let mut best = Times::new();
     for _ in 0..cli.passes {
         bench.pass();
@@ -91,8 +102,13 @@ fn main() {
             best.iter_mut().zip(times).for_each(|(best, ms)| *best = best.min(ms));
         }
     }
-    let Format { w, h, .. } = bench.format;
-    println!("{w}x{h}, {} images, {} passes, somme des meilleurs appels :", bench.edi.len(), cli.passes);
+    let Format { w, h, depth, .. } = bench.format;
+    println!(
+        "{w}x{h}, {} bits, {} images, {} passes, somme des meilleurs appels :",
+        depth.bits(),
+        bench.edi.len(),
+        cli.passes
+    );
     for (kernel, name, _) in KERNELS {
         if let Some(times) = best.get(&kernel) {
             println!("  {name:<17} {:8.1} ms", times.iter().sum::<f64>());
@@ -103,11 +119,11 @@ fn main() {
 /// Le temps de chaque appel d'un noyau, en millisecondes, dans l'ordre d'une passe.
 type Times = BTreeMap<Kernel, Vec<f64>>;
 
-struct Bench {
+struct Bench<P: Pixel> {
     wanted: BTreeSet<Kernel>,
-    source: Vec<Arc<Frame>>,
-    dlr: Vec<Arc<Frame>>,
-    edi: Vec<Arc<Frame>>,
+    source: Vec<Arc<Frame<P>>>,
+    dlr: Vec<Arc<Frame<P>>>,
+    edi: Vec<Arc<Frame<P>>>,
     format: Format,
     pel: usize,
     analyse: AnalyseParams,
@@ -116,8 +132,8 @@ struct Bench {
     /// Chacun remplace celui de la passe précédente, dont la mémoire resservira aussitôt, comme dans
     /// le cache de la chaîne. Si on les libérait tous d'un coup, le système la reprendrait, et chaque
     /// passe paierait pour en obtenir de la neuve.
-    search_supers: Vec<Option<Super>>,
-    edi_supers: Vec<Option<Arc<Super>>>,
+    search_supers: Vec<Option<Super<P>>>,
+    edi_supers: Vec<Option<Arc<Super<P>>>>,
     times: Times,
 }
 
@@ -126,10 +142,10 @@ const BLOCK: usize = 16;
 const OVERLAP: usize = 8;
 const PAD: usize = 16;
 
-impl Bench {
-    fn new(cli: &Cli) -> Bench {
-        let read = |path: &PathBuf, n: usize| -> (Clip, Vec<Arc<Frame>>) {
-            let (_, clip) = y4m::open(path).unwrap_or_else(|e| panic!("{} : {e}", path.display()));
+impl<P: Pixel> Bench<P> {
+    fn new(cli: &Cli) -> Self {
+        let read = |path: &Path, n: usize| -> (Clip<P>, Vec<Arc<Frame<P>>>) {
+            let clip = open(path).clip();
             let frames = (0..n.min(clip.len())).map(|i| clip.get(i)).collect();
             (clip, frames)
         };
@@ -155,7 +171,7 @@ impl Bench {
             format: clip.fmt,
             pel: cli.pel,
             analyse: AnalyseParams::qtgmc(BLOCK, OVERLAP, 2, cli.pel as i32, cli.chroma),
-            nnedi3: Nnedi3::new(&nnedi3).expect("NNEDI3"),
+            nnedi3: Nnedi3::new(&nnedi3, clip.fmt.depth).expect("NNEDI3"),
             search_supers: (0..n).map(|_| None).collect(),
             edi_supers: vec![None; n],
             times: Times::new(),
@@ -214,22 +230,23 @@ impl Bench {
 
     /// Le super clip de recherche, avec tous ses niveaux.
     fn super_clips_of_search(&mut self) {
-        let Format { w, h, ssx, ssy, planes } = self.format;
+        let Format { w, h, ssx, ssy, planes, depth } = self.format;
         let levels = mvtools::analyse_levels(w, h, BLOCK, OVERLAP);
         let planes = if self.analyse.chroma { planes } else { 1 };
+        let (sub_pixel, chroma) = (SubPixel::wiener(self.pel), (1 << ssx, 1 << ssy));
         for (frame, kept) in self.dlr.iter().zip(&mut self.search_supers) {
             *kept = Some(Self::time(&mut self.times, SearchSuper, || {
-                Super::new(&frame.planes[..planes], SubPixel::wiener(self.pel), levels, PAD, (1 << ssx, 1 << ssy))
+                Super::new(&frame.planes[..planes], sub_pixel, levels, PAD, chroma, depth)
             }));
         }
     }
 
     /// Celui de l'interpolation, dont on ne prend que le niveau le plus fin.
     fn super_clips_of_edi(&mut self) {
-        let Format { ssx, ssy, .. } = self.format;
+        let Format { ssx, ssy, depth, .. } = self.format;
         for (frame, kept) in self.edi.iter().zip(&mut self.edi_supers) {
             *kept = Some(Arc::new(Self::time(&mut self.times, EdiSuper, || {
-                Super::new(&frame.planes, SubPixel::wiener(self.pel), 1, PAD, (1 << ssx, 1 << ssy))
+                Super::new(&frame.planes, SubPixel::wiener(self.pel), 1, PAD, (1 << ssx, 1 << ssy), depth)
             })));
         }
     }
@@ -237,7 +254,7 @@ impl Bench {
     /// Les vecteurs vers l'image d'après et vers celle d'avant, à `distance`, de toutes les images qui
     /// ont l'une et l'autre.
     fn analyse(&mut self, kernel: Kernel, distance: usize) -> Vec<(VectorField, VectorField)> {
-        let supers: Vec<&Super> = self.search_supers.iter().flatten().collect();
+        let supers: Vec<&Super<P>> = self.search_supers.iter().flatten().collect();
         let mut search = |n: usize, other: usize| {
             Self::time(&mut self.times, kernel, || mvtools::analyse(supers[n], supers[other], &self.analyse))
         };
@@ -271,6 +288,6 @@ impl Bench {
 }
 
 /// Le super clip de l'image `n`, que cette passe a déjà calculé.
-fn kept(supers: &[Option<Arc<Super>>], n: usize) -> &Arc<Super> {
+fn kept<P: Pixel>(supers: &[Option<Arc<Super<P>>>], n: usize) -> &Arc<Super<P>> {
     supers[n].as_ref().expect("calculé avant")
 }

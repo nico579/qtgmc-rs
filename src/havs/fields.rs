@@ -7,6 +7,7 @@
 
 use crate::clip::{Clip, scale_fps};
 use crate::fmtc;
+use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
 use crate::vs;
 
@@ -16,15 +17,16 @@ fn parities(tff: bool) -> (usize, usize) {
 }
 
 /// Une image faite de la première trame `first` et de la seconde `second`.
-fn weave_in_order(first: &Plane, second: &Plane, tff: bool) -> Plane {
+fn weave_in_order<P: Pixel>(first: &Plane<P>, second: &Plane<P>, tff: bool) -> Plane<P> {
     if tff { vs::weave(first, second) } else { vs::weave(second, first) }
 }
 
 /// havsfunc.Bob(clip, 0, c, tff) : une image par trame, ses autres lignes devinées d'après les
 /// siennes.
 #[track_caller]
-pub fn bob(clip: &Clip, c: f64, tff: bool) -> Clip {
-    clip.per_field(tff, move |_, image, parity| image.map_planes(|_, p| fmtc::bob_field(p, parity, c)))
+pub fn bob<P: Pixel>(clip: &Clip<P>, c: f64, tff: bool) -> Clip<P> {
+    let depth = clip.fmt.depth;
+    clip.per_field(tff, move |_, image, parity| image.map_planes(|_, p| fmtc::bob_field(p, parity, c, depth)))
 }
 
 /// Weave(clip.std.SeparateFields(tff).std.SelectEvery(4, [0, 3]), tff) : une vidéo à pleine cadence,
@@ -34,7 +36,7 @@ pub fn bob(clip: &Clip, c: f64, tff: bool) -> Clip {
 /// Un nombre impair d'images laisse une trame seule : elle se tisse avec elle-même, chaque ligne
 /// doublée.
 #[track_caller]
-pub fn reweave_progressive(c: &Clip, tff: bool) -> Clip {
+pub fn reweave_progressive<P: Pixel>(c: &Clip<P>, tff: bool) -> Clip<P> {
     let src = c.clone();
     let (first, second) = parities(tff);
     // SeparateFields double la cadence, SelectEvery la divise par deux, et Weave encore.
@@ -49,7 +51,7 @@ pub fn reweave_progressive(c: &Clip, tff: bool) -> Clip {
 /// cadence. L'image 2i est l'image i ; l'image 2i + 1 tisse la seconde trame de i avec la première
 /// de i + 1. La toute dernière trame, sans suivante, se tisse avec elle-même.
 #[track_caller]
-pub fn separate_double_weave(c: &Clip, tff: bool) -> Clip {
+pub fn separate_double_weave<P: Pixel>(c: &Clip<P>, tff: bool) -> Clip<P> {
     let src = c.clone();
     let (first, second) = parities(tff);
     Clip::new(c.fmt, scale_fps(c.fps, 2, 1), 2 * c.len(), move |k| {
@@ -70,7 +72,7 @@ pub fn separate_double_weave(c: &Clip, tff: bool) -> Clip {
 
 /// std.Interleave : les images des clips tour à tour. Ils ont ici la même longueur.
 #[track_caller]
-pub fn interleave(clips: &[Clip]) -> Clip {
+pub fn interleave<P: Pixel>(clips: &[Clip<P>]) -> Clip<P> {
     let clips = clips.to_vec();
     let (k, len) = (clips.len(), clips[0].len());
     Clip::new(clips[0].fmt, scale_fps(clips[0].fps, k as u64, 1), len * k, move |i| {
@@ -81,7 +83,7 @@ pub fn interleave(clips: &[Clip]) -> Clip {
 /// std.SelectEvery(cycle, [offset]) : dans chaque groupe de `cycle` images, celle de rang `offset` ;
 /// dans le dernier aussi, s'il va jusque-là.
 #[track_caller]
-pub fn select_every_offset(c: &Clip, cycle: usize, offset: usize) -> Clip {
+pub fn select_every_offset<P: Pixel>(c: &Clip<P>, cycle: usize, offset: usize) -> Clip<P> {
     let src = c.clone();
     let len = c.len() / cycle + usize::from(c.len() % cycle > offset);
     Clip::new(c.fmt, scale_fps(c.fps, 1, cycle as u64), len, move |j| (*src.get(j * cycle + offset)).clone())
@@ -91,20 +93,20 @@ pub fn select_every_offset(c: &Clip, cycle: usize, offset: usize) -> Clip {
 /// et en bas, reflets de celles du bord. `by_field` : chaque trame reflète les siennes, comme zimg le
 /// fait des images que leur en-tête dit entrelacées.
 #[track_caller]
-pub fn pad_border(c: &Clip, by_field: bool) -> Clip {
+pub fn pad_border<P: Pixel>(c: &Clip<P>, by_field: bool) -> Clip<P> {
     let pad = if by_field { vs::pad_rows_by_field } else { vs::pad_rows };
     border(c, c.fmt.h + 8, pad)
 }
 
 /// La fin de Border=True : std.Crop(top=4, bottom=4).
 #[track_caller]
-pub fn crop_border(c: &Clip) -> Clip {
+pub fn crop_border<P: Pixel>(c: &Clip<P>) -> Clip<P> {
     border(c, c.fmt.h - 8, vs::crop_rows)
 }
 
 /// `op` de quatre lignes de luma ; une chroma moins haute en a moins à ajouter, ou à ôter.
 #[track_caller]
-fn border(c: &Clip, h: usize, op: fn(&Plane, usize) -> Plane) -> Clip {
+fn border<P: Pixel>(c: &Clip<P>, h: usize, op: fn(&Plane<P>, usize) -> Plane<P>) -> Clip<P> {
     let src = c.clone();
     let ssy = c.fmt.ssy;
     Clip::new(c.fmt.with_size(c.fmt.w, h), c.fps, c.len(), move |n| {
@@ -122,12 +124,14 @@ fn border(c: &Clip, h: usize, op: fn(&Plane, usize) -> Plane) -> Clip {
 /// d'images, sans ProgSADMask) : la dernière trame de la source lui revient, à une place qui n'est
 /// pas la sienne.
 #[track_caller]
-pub fn make_lossless(input: &Clip, source: &Clip, tff: bool, progressive: bool) -> Clip {
+pub fn make_lossless<P: Pixel>(input: &Clip<P>, source: &Clip<P>, tff: bool, progressive: bool) -> Clip<P> {
     let (input, source) = (input.clone(), source.clone());
-    Clip::new(input.fmt, input.fps, input.len(), move |n| -> Frame {
+    let depth = P::depth(input.fmt.depth);
+    let middle = depth.neutral();
+    Clip::new(input.fmt, input.fps, input.len(), move |n| -> Frame<P> {
         let parity = |rank: usize| (rank % 2) ^ usize::from(!tff);
         let (real, missing) = (parity(n), 1 - parity(n));
-        let woven = |seen: &Plane, guessed: &Plane| {
+        let woven = |seen: &Plane<P>, guessed: &Plane<P>| {
             if real == 0 { vs::weave(seen, guessed) } else { vs::weave(guessed, seen) }
         };
         // Le rang de la trame à reprendre, et l'image de la source où elle est.
@@ -137,14 +141,14 @@ pub fn make_lossless(input: &Clip, source: &Clip, tff: bool, progressive: bool) 
             let (seen, guessed) = (vs::field(&from.planes[i], parity(rank)), vs::field(p, missing));
             let image = woven(&seen, &guessed);
             // Ce par quoi une ligne devinée dépasse ses deux voisines relevées.
-            let spikes = vs::field(&vs::make_diff(&image, &vs::vertical_median(&image)), missing);
+            let spikes = vs::field(&vs::make_diff(&image, &vs::vertical_median(&image), depth), missing);
             // On n'en retient que ce qui se répète d'une ligne devinée à l'autre : le plus petit des
             // deux écarts, et rien s'ils se contredisent. C'est l'expression
             // 'x 128 - y 128 - * 0 < 128 x 128 - abs y 128 - abs < x y ? ?'.
             let comb = vs::vertical_median(&spikes).zip(&spikes, |x, y| {
-                let (a, b) = (i32::from(x) - 128, i32::from(y) - 128);
+                let (a, b) = (x.int() - middle, y.int() - middle);
                 if a * b < 0 {
-                    128
+                    P::new(middle)
                 } else if a.abs() < b.abs() {
                     x
                 } else {
@@ -152,7 +156,7 @@ pub fn make_lossless(input: &Clip, source: &Clip, tff: bool, progressive: bool) 
                 }
             });
             let comb = vs::repair1(&comb, &vs::remove_grain2(&comb));
-            woven(&seen, &vs::make_diff(&guessed, &comb))
+            woven(&seen, &vs::make_diff(&guessed, &comb, depth))
         })
     })
 }

@@ -232,6 +232,13 @@ petite case qu'une machine manie d'ordinaire. Une image de cassette compte envir
 cent mille pixels ; il y en a cinquante par seconde. On comprend qu'on tienne aux petites
 cases.
 
+Il arrive pourtant qu'elles soient trop petites. Un ciel du soir s'assombrit si lentement qu'il n'a
+parfois que quelques-uns de ces nombres à lui, et l'on y voit des marches. Un octet est fait de huit
+**bits**, huit chiffres qui valent 0 ou 1. Avec dix bits au lieu de huit, comme le font les bons
+appareils, on compte 1 024 clartés du noir au blanc ; avec seize, 65 536. Les marches deviennent
+invisibles, et chaque pixel prend deux octets. Le programme traite ces vidéos comme les autres, en
+plus de temps, et nous garderons ici l'échelle de 0 à 255.
+
 ### La clarté et la couleur, rangées à part
 
 La couleur demande deux nombres de plus. On pourrait croire qu'on range alors le rouge, le
@@ -833,7 +840,8 @@ pas dépend du dernier, et presque tous attendront.
 Notre chaîne contient les deux sortes de travail. NNEDI3 devine chaque pixel à part, sans rien
 demander aux autres : c'est l'affaire de la foule. La recherche de proche en proche va d'un carré au
 suivant, et chacun part de ce que le précédent a trouvé : c'est celle de l'artisan. Avec le réglage
-`opencl=True`, le programme partage ainsi, et les deux travaillent en même temps.
+`opencl=True`, le programme partage ainsi, et les deux travaillent en même temps. Il ne le fait que
+pour les vidéos de huit bits ; pour les autres, l'artisan garde tout.
 [OpenCL](https://www.khronos.org/opencl/) est la langue commune à toutes ces puces ; Apple l'a
 proposée en 2008.
 
@@ -884,8 +892,8 @@ On les a corrigés, et il n'en trouve plus en plusieurs milliers d'essais. Ce qu
 ne sait pas faire, et ce qu'il fait exprès autrement, est écrit dans [`ecarts.md`](ecarts.md).
 
 Il fallait enfin que chacun puisse s'en assurer chez soi, sans installer les scripts d'origine.
-Le dépôt sait donc dessiner deux petits films, toujours les mêmes, et garde l'empreinte des
-images qu'on doit en tirer de cinquante façons : seize caractères calculés sur tous leurs octets,
+Le dépôt sait donc dessiner quatre petits films, toujours les mêmes, et garde l'empreinte des
+images qu'on doit en tirer de cinquante façons : huit caractères calculés sur tous leurs octets,
 et qui changent du tout au tout si un seul pixel diffère. Une commande suffit, `cargo test`, et
 GitHub la relance sur cinq sortes de machines à chaque changement du programme.
 
@@ -998,6 +1006,7 @@ vérifient ici :
 ## 9. Lexique
 
 - **ARM** : la famille de processeurs des Mac récents et des téléphones, qui a sa propre langue.
+- **Bit** : un chiffre qui vaut 0 ou 1. Huit bits font un octet.
 - **Bob** : doubler les lignes de chaque trame pour en faire une image entière. On passe de
   vingt-cinq images par seconde à cinquante.
 - **Bruit**, grain : l'erreur que chaque pixel commet pour son compte, différente d'une image à

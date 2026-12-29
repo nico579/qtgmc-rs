@@ -15,15 +15,16 @@ use crate::clip::{Clip, Format, planes_of};
 use crate::mvtools::{
     self, AnalyseParams, MaskKind, RecalculateParams, Search, SearchClip, SubPixel, SuperClip, VectorClip,
 };
+use crate::pixel::Pixel;
 use crate::{fused, havs};
 
 /// Où se trouve chaque bloc de l'image dans celles d'avant et d'après.
-pub struct Motion {
+pub struct Motion<P = u8> {
     /// L'image faite pour chercher.
-    search_clip: Clip,
-    /// Sa pyramide, ses clartés étalées de 0 à 255 : c'est là qu'on cherche. Il n'y en a pas si rien
-    /// ne se sert du mouvement.
-    pyramid: Option<SearchClip>,
+    search_clip: Clip<P>,
+    /// Sa pyramide, ses clartés étalées du noir au blanc : c'est là qu'on cherche. Il n'y en a pas si
+    /// rien ne se sert du mouvement.
+    pyramid: Option<SearchClip<P>>,
     /// Vers l'image suivante, vers la précédente, puis à deux images de distance, puis à
     /// trois : bVec1, fVec1, bVec2, fVec2, bVec3, fVec3.
     pub(super) vectors: Vec<VectorClip>,
@@ -35,11 +36,11 @@ pub struct Motion {
     th_scd2: i64,
 }
 
-impl Motion {
+impl<P: Pixel> Motion<P> {
     /// Cherche le mouvement de `bobbed`, aussi loin que les réglages le demandent.
     ///
     /// `faithful` : calculer aussi la chroma que personne ne lira (`Inject::faithful_stages`).
-    pub fn find(bobbed: &Clip, s: &Settings, faithful: bool, stages: &mut Stages) -> Result<Motion, String> {
+    pub fn find(bobbed: &Clip<P>, s: &Settings, faithful: bool, stages: &mut Stages<P>) -> Result<Self, String> {
         let search_clip = search_clip(bobbed, s, faithful, stages);
         stages.keep("srch", &search_clip);
         let stretched = havs::dither_luma_rebuild(&search_clip, s.chroma_motion);
@@ -134,14 +135,14 @@ impl Motion {
 
     /// `c`, qu'on pourra lire entre ses pixels et un peu au-delà de ses bords (MSuper).
     #[track_caller]
-    pub fn super_clip(&self, c: &Clip, chroma: bool) -> SuperClip {
+    pub fn super_clip(&self, c: &Clip<P>, chroma: bool) -> SuperClip<P> {
         mvtools::msuper(c, self.sub_pixel, self.margin, chroma)
     }
 
     /// L'image que désignent les vecteurs, chaque bloc ramené à sa place dans celle-ci
     /// (MCompensate).
     #[track_caller]
-    pub fn compensate(&self, sup: &SuperClip, vectors: &VectorClip) -> Clip {
+    pub fn compensate(&self, sup: &SuperClip<P>, vectors: &VectorClip) -> Clip<P> {
         // 10000, le seuil par défaut : à peu près aucun bloc n'est refusé.
         mvtools::mcompensate(sup, vectors, 10000, self.th_scd1, self.th_scd2)
     }
@@ -149,21 +150,22 @@ impl Motion {
     /// La moyenne de l'image et de celles que désignent les vecteurs, où chaque bloc pèse
     /// selon sa ressemblance, et plus du tout au-delà de `thsad` (MDegrain).
     #[track_caller]
-    pub fn degrain(&self, sup: &SuperClip, vectors: &[VectorClip], thsad: i64) -> Clip {
+    pub fn degrain(&self, sup: &SuperClip<P>, vectors: &[VectorClip], thsad: i64) -> Clip<P> {
         mvtools::mdegrain(sup, vectors, thsad, self.th_scd1, self.th_scd2)
     }
 
     /// Un masque, d'autant plus blanc que l'image s'accorde mal avec la suivante, ou qu'elle
     /// bouge (MMask) ; `scale` est la mesure qui donne du blanc.
     #[track_caller]
-    pub fn mask(&self, kind: MaskKind, scale: f64) -> Result<Clip, String> {
-        let Format { w, h, .. } = self.search_clip.fmt;
+    pub fn mask(&self, kind: MaskKind, scale: f64) -> Result<Clip<P>, String> {
+        let Format { w, h, depth, .. } = self.search_clip.fmt;
         if self.search_clip.fmt.is_gray() {
             // D'un clip gris, MMask fait un masque YUV 4:4:4, que MaskedMerge refuse ensuite :
             // havsfunc s'arrête là, avec ce message.
+            let bits = depth.bits();
             return Err(format!(
                 "MaskedMerge: mask clip must have same dimensions as main clip and be the same format or grayscale, \
-                 passed Gray8[{w}x{h}] and YUV444P8[{w}x{h}]"
+                 passed Gray{bits}[{w}x{h}] and YUV444P{bits}[{w}x{h}]"
             ));
         }
         Ok(mvtools::mmask(&self.search_clip, self.after(1), kind, scale))
@@ -175,7 +177,7 @@ impl Motion {
 /// Ce flou ne vise pas le grain, que la moyenne a déjà réduit. Un contour bien marqué donne de
 /// grands écarts pour un rien, et ferait refuser à tort les images voisines là où l'on en a le
 /// plus besoin (Didée, sur doom9, le 3 novembre 2010).
-fn search_clip(bobbed: &Clip, s: &Settings, faithful: bool, stages: &mut Stages) -> Clip {
+fn search_clip<P: Pixel>(bobbed: &Clip<P>, s: &Settings, faithful: bool, stages: &mut Stages<P>) -> Clip<P> {
     let all = planes_of(&bobbed.fmt, true);
     // Sans ChromaMotion, on ne cherche que dans la luma : inutile de préparer la chroma.
     let planes = planes_of(&bobbed.fmt, s.chroma_motion);
@@ -212,7 +214,9 @@ fn search_clip(bobbed: &Clip, s: &Settings, faithful: bool, stages: &mut Stages)
             if level == 2 {
                 return spatial;
             }
-            stages.keep("tweaked", &havs::expr2(&mended, bobbed, &planes, fused::tweak));
+            let most = bobbed.fmt.depth.scale(3) as f32;
+            let tweaked = havs::expr2(&mended, bobbed, &planes, move |x, y| y.clamp(x - most, x + most));
+            stages.keep("tweaked", &tweaked);
             fused::search_clip(&blurred, &mended, bobbed, &planes, sharp_share)
         }
     }

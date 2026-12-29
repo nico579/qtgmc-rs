@@ -7,7 +7,8 @@
 
 use super::planes::{SearchClip, Super};
 use super::search::{LevelSearch, Rules, from_coarser, global_motion};
-use super::vectors::{Blocks, Mv, VectorClip, VectorField, neighbour, scaled};
+use super::vectors::{Blocks, Mv, VectorClip, VectorField, deepened, neighbour, scaled};
+use crate::pixel::{Depth, Pixel};
 
 /// Les huit recherches de MAnalyse, dans l'ordre de leurs numéros, de `search=0` à `search=7`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +45,8 @@ impl Search {
     }
 }
 
-/// Les réglages de MAnalyse, sous leurs noms. Les SAD y valent pour un bloc de 8 pixels de côté.
+/// Les réglages de MAnalyse, sous leurs noms. Les SAD y valent pour un bloc de 8 pixels de côté, sur
+/// 8 bits.
 #[derive(Clone, Debug)]
 pub struct AnalyseParams {
     /// Le côté des blocs, et de combien ils se recouvrent.
@@ -106,10 +108,10 @@ impl AnalyseParams {
         }
     }
 
-    /// Ces réglages à l'échelle d'un niveau, le niveau 0 étant l'image entière. `pel` dit en combien
-    /// de parts ses vecteurs divisent un pixel. Ce qui dépend des images, la chroma et la lumière,
-    /// reste à y mettre.
-    pub(super) fn rules(&self, level: usize, pel: usize) -> Rules {
+    /// Ces réglages à l'échelle d'un niveau, le niveau 0 étant l'image entière, et de la profondeur des
+    /// images. `pel` dit en combien de parts ses vecteurs divisent un pixel. Ce qui dépend encore des
+    /// images, la chroma et la lumière, reste à y mettre.
+    pub(super) fn rules(&self, level: usize, pel: usize, depth: Depth) -> Rules {
         let everywhere = matches!(self.search, Search::Horizontal | Search::Vertical);
         let search = if level == 0 || everywhere { self.search } else { self.search_coarse };
         let radius = match (level, self.pel_search) {
@@ -117,15 +119,17 @@ impl AnalyseParams {
             (0, radius) => radius,
             _ => self.search.radius(self.search_param),
         };
+        let lambda = deepened(self.lambda.into(), depth) as i32 / (pel * pel) as i32;
+        let of_block = |sad: i64| scaled(deepened(sad, depth), self.blk, None);
         Rules {
             search,
             radius,
-            lambda: (self.lambda / (pel * pel) as i32) << (self.plevel as usize * level),
-            lsad: scaled(self.lsad, self.blk, None),
+            lambda: lambda << (self.plevel as usize * level),
+            lsad: of_block(self.lsad),
             pnew: self.pnew,
             pzero: self.pzero,
             pglobal: if self.global { self.pglobal } else { self.pzero },
-            badsad: scaled(self.badsad, self.blk, None),
+            badsad: of_block(self.badsad),
             badrange: self.badrange,
             meander: self.meander,
             chroma: None,
@@ -139,7 +143,7 @@ impl AnalyseParams {
 /// sur des blocs de `blk` pixels ?
 pub(super) fn check_dct(name: &str, dct: i32, blk: usize) -> Result<(), String> {
     match dct {
-        1..=4 if crate::fftw::Dct::new(blk).is_none() => {
+        1..=4 if crate::fftw::Dct::new(blk, Depth::EIGHT).is_none() => {
             Err(format!("{name}: dct={dct} with blocks of {blk} is not ported"))
         }
         0..=10 => Ok(()),
@@ -150,28 +154,39 @@ pub(super) fn check_dct(name: &str, dct: i32, blk: usize) -> Result<(), String> 
 /// MAnalyse : les vecteurs de chaque image vers celle qui la suit de `delta` images, ou vers celle
 /// qui la précède.
 #[track_caller]
-pub fn manalyse(sup: &SearchClip, after: bool, delta: usize, prm: &AnalyseParams) -> Result<VectorClip, String> {
+pub fn manalyse<P: Pixel>(
+    sup: &SearchClip<P>,
+    after: bool,
+    delta: usize,
+    prm: &AnalyseParams,
+) -> Result<VectorClip, String> {
     check_dct("Analyse", prm.dct, prm.blk)?;
     let (images, prm, len) = (sup.clone(), prm.clone(), sup.node.len());
     let node = crate::clip::node(len, move |n| match neighbour(n, after, delta, len) {
         Some(r) => analyse(&images.node.get(n), &images.node.get(r), &prm),
         None => {
-            let blocks = Blocks::new(images.w, images.h, prm.blk, prm.overlap);
-            let chroma = (prm.chroma && images.chroma).then_some((images.xr, images.yr));
-            VectorField::without_neighbour(blocks, blocks.levels(), images.pel, chroma)
+            let fmt = images.fmt;
+            let blocks = Blocks::new(fmt.w, fmt.h, prm.blk, prm.overlap);
+            let chroma = images.chroma.filter(|_| prm.chroma);
+            VectorField::without_neighbour(blocks, blocks.levels(), images.pel, chroma, fmt.depth)
         }
     });
     Ok(VectorClip { node, after, delta })
 }
 
 /// Les vecteurs de l'image `src` vers l'image `refp`.
-pub fn analyse(src: &Super, refp: &Super, prm: &AnalyseParams) -> VectorField {
+pub fn analyse<P: Pixel>(src: &Super<P>, refp: &Super<P>, prm: &AnalyseParams) -> VectorField {
     descend(src, refp, prm, true)
 }
 
 /// La descente de la pyramide (gopSearchMVs). `by_rows` permet de chercher par rangées entières, là
 /// où `search::rows` sait le faire ; le résultat est le même.
-pub(super) fn descend(src: &Super, refp: &Super, prm: &AnalyseParams, by_rows: bool) -> VectorField {
+pub(super) fn descend<P: Pixel>(
+    src: &Super<P>,
+    refp: &Super<P>,
+    prm: &AnalyseParams,
+    by_rows: bool,
+) -> VectorField {
     let entire = &src.finest().luma;
     let blocks = Blocks::new(entire.w, entire.h, prm.blk, prm.overlap);
     let levels = blocks.levels();
@@ -192,7 +207,7 @@ pub(super) fn descend(src: &Super, refp: &Super, prm: &AnalyseParams, by_rows: b
             from_coarser(coarser, blocks.at_level(level + 1), here, pel)
         });
         let coarsest = predicted.is_none();
-        let rules = Rules { chroma, dct_weight, ..prm.rules(level, pel) };
+        let rules = Rules { chroma, dct_weight, ..prm.rules(level, pel, src.depth) };
         let mut search = LevelSearch::new(src, refp, level, here, rules, global, predicted);
         search.run(by_rows);
         if coarsest {
@@ -202,7 +217,7 @@ pub(super) fn descend(src: &Super, refp: &Super, prm: &AnalyseParams, by_rows: b
     }
     let mv = found.pop().expect("au moins un niveau : les blocs tiennent dans l'image");
     found.reverse();
-    VectorField { blocks, pel: entire.pel, chroma, valid: true, mv, coarser: found }
+    VectorField { blocks, pel: entire.pel, chroma, depth: src.depth, valid: true, mv, coarser: found }
 }
 
 /// Le nombre d'images qu'il faut à MAnalyse dans la pyramide, pour une image et des blocs donnés.

@@ -2,12 +2,13 @@
 //! morceaux ou image par image, il doit revenir pareil.
 
 use crate::clip::{Clip, Format};
+use crate::pixel::Depth;
 use crate::plane::{Frame, Plane};
 use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
 use std::convert::Infallible;
 
 /// La forme du petit film.
-pub(crate) const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3 };
+pub(crate) const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3, depth: Depth::EIGHT };
 
 /// Des motifs qui glissent d'un pixel par image, assez doux pour qu'on puisse les suivre, et un changement de
 /// plan au milieu, où l'image s'inverse.

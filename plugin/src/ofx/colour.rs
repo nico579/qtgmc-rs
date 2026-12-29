@@ -1,8 +1,9 @@
 //! Du rouge, du vert et du bleu à la luma et aux chromas, et retour.
 //!
-//! Un logiciel de montage ne connaît que les premiers ; QTGMC, que les seconds, sur huit bits. La vidéo, elle,
-//! était presque toujours en YUV sur huit bits avant que l'hôte ne la convertisse. En refaisant son calcul à
-//! l'envers, on retombe donc sur les nombres du fichier : un essai le vérifie pour chacun d'eux.
+//! Un logiciel de montage ne connaît que les premiers ; QTGMC, que les seconds, sur huit bits ou sur seize. La
+//! vidéo, elle, était presque toujours en YUV sur huit bits avant que l'hôte ne la convertisse. En refaisant son
+//! calcul à l'envers, on retombe donc sur les nombres du fichier : un essai le vérifie pour chacun d'eux. Ceux d'un
+//! fichier de dix ou de douze bits tiennent tous parmi les nombres de seize bits, et reviennent de même.
 //!
 //! Elle n'avait aussi qu'un point de chroma pour deux de luma, ou moins : l'hôte a inventé les autres, entre deux
 //! points du fichier. On les laisse donc, et l'on ne garde que ceux des colonnes paires, où étaient les vrais.
@@ -13,6 +14,7 @@
 //! préfère compter la lumière même, pour que deux lampes en vaillent deux. Rangés tels quels sur huit bits, ses gris
 //! sombres n'auraient plus que quelques marches : on repasse donc par la courbe de la vidéo ([`Curve`]).
 
+use qtgmc::pixel::{Depth, Pixel};
 use std::sync::LazyLock;
 
 /// Un pixel, tel que l'hôte le range.
@@ -94,7 +96,7 @@ static CURVES: LazyLock<[Curve; 2]> = LazyLock::new(|| {
     [Curve::new(code), Curve::new(light)]
 });
 
-/// Ce que pèsent le rouge et le bleu dans la clarté, et comment on la range sur huit bits.
+/// Ce que pèsent le rouge et le bleu dans la clarté, et comment on la range en nombres entiers.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Matrix {
     red: f32,
@@ -103,6 +105,9 @@ pub struct Matrix {
     black: f32,
     luma: f32,
     chroma: f32,
+    /// La chroma du gris, et le plus grand nombre qui s'écrive.
+    middle: f32,
+    peak: f32,
     /// L'hôte compte la lumière, et non les nombres de la vidéo.
     linear: bool,
 }
@@ -110,19 +115,19 @@ pub struct Matrix {
 /// Compile une boucle deux fois : pour tout processeur, et pour ceux qui mènent huit nombres d'un coup (AVX2). Le
 /// calcul est le même, et ses arrondis aussi. C'est le `multiversion!` de la bibliothèque, qu'elle garde pour elle.
 macro_rules! twice {
-    ($loop:ident::<$s:ident, $n:ident>($matrix:ident: &Matrix, $($a:ident: $t:ty),*)) => {{
+    ($loop:ident::<$p:ident, $s:ident, $n:ident>($matrix:ident: &Matrix, $($a:ident: $t:ty),*)) => {{
         #[cfg(target_arch = "x86_64")]
         {
             #[target_feature(enable = "avx2")]
-            fn avx2<$s: Sample, const $n: usize>($matrix: &Matrix, $($a: $t),*) {
-                $loop::<$s, $n>($matrix, $($a),*)
+            fn avx2<$p: Pixel, $s: Sample, const $n: usize>($matrix: &Matrix, $($a: $t),*) {
+                $loop::<$p, $s, $n>($matrix, $($a),*)
             }
             if std::is_x86_feature_detected!("avx2") {
                 // SAFETY : AVX2 est présent, on vient de le vérifier.
-                return unsafe { avx2::<$s, $n>($matrix, $($a),*) };
+                return unsafe { avx2::<$p, $s, $n>($matrix, $($a),*) };
             }
         }
-        $loop::<$s, $n>($matrix, $($a),*)
+        $loop::<$p, $s, $n>($matrix, $($a),*)
     }};
 }
 
@@ -132,35 +137,39 @@ impl Matrix {
     /// Avec `wide`, le noir vaut 0 et le blanc 255. C'est ce qu'il faut quand l'hôte range lui-même ses couleurs sur
     /// huit bits : les tasser de 16 à 235, comme fait la vidéo, en confondrait une sur sept. S'il les donne en
     /// nombres à virgule, on fait comme elle, et ce qu'elle a de plus blanc que le blanc n'est pas perdu.
-    pub fn new(hd: bool, wide: bool, linear: bool) -> Matrix {
+    ///
+    /// Sur seize bits, tous ces nombres sont multipliés par 256, comme le veut la norme.
+    pub fn new(hd: bool, wide: bool, linear: bool, depth: Depth) -> Matrix {
         let (red, blue) = if hd { (0.2126, 0.0722) } else { (0.299, 0.114) };
-        let (black, luma, chroma) = if wide { (0.0, 255.0, 255.0) } else { (16.0, 219.0, 224.0) };
-        Matrix { red, blue, black, luma, chroma, linear }
+        let (black, luma, chroma) = if wide { (0, 255, 255) } else { (16, 219, 224) };
+        let [black, luma, chroma] = [black, luma, chroma].map(|levels| depth.scale(levels) as f32);
+        let (middle, peak) = (depth.neutral() as f32, depth.peak() as f32);
+        Matrix { red, blue, black, luma, chroma, middle, peak, linear }
     }
 
     /// Une ligne de l'hôte, de `N` nombres par pixel, en trois lignes à nous.
-    pub fn read_row<S: Sample, const N: usize>(&self, from: &[S], to: [&mut [u8]; 3]) {
+    pub fn read_row<P: Pixel, S: Sample, const N: usize>(&self, from: &[S], to: [&mut [P]; 3]) {
         let matrix = self;
-        twice!(read_row::<S, N>(matrix: &Matrix, from: &[S], to: [&mut [u8]; 3]))
+        twice!(read_row::<P, S, N>(matrix: &Matrix, from: &[S], to: [&mut [P]; 3]))
     }
 
     /// Le chemin inverse. Le quatrième nombre de chaque pixel, s'il y en a un, dit son opacité : on n'y touche pas.
-    pub fn write_row<S: Sample, const N: usize>(&self, from: [&[u8]; 3], to: &mut [S]) {
+    pub fn write_row<P: Pixel, S: Sample, const N: usize>(&self, from: [&[P]; 3], to: &mut [S]) {
         let matrix = self;
-        twice!(write_row::<S, N>(matrix: &Matrix, from: [&[u8]; 3], to: &mut [S]))
+        twice!(write_row::<P, S, N>(matrix: &Matrix, from: [&[P]; 3], to: &mut [S]))
     }
 }
 
 #[inline(always)]
-fn read_row<S: Sample, const N: usize>(matrix: &Matrix, from: &[S], [y, u, v]: [&mut [u8]; 3]) {
-    let Matrix { red, blue, black, luma: white, chroma, linear } = *matrix;
+fn read_row<P: Pixel, S: Sample, const N: usize>(matrix: &Matrix, from: &[S], [y, u, v]: [&mut [P]; 3]) {
+    let Matrix { red, blue, black, luma: white, chroma, middle, peak, linear } = *matrix;
     let curve = linear.then(|| &CURVES[0]);
     let green = 1.0 - red - blue;
     let (to_u, to_v) = (chroma / (2.0 * (1.0 - blue)), chroma / (2.0 * (1.0 - red)));
     // Par petits paquets : d'abord ranger ensemble les rouges, les verts et les bleus, puis calculer sur chaque
     // rangée. Le compilateur sait alors mener plusieurs pixels de front.
     const BLOCK: usize = 32;
-    let mut done = [[0u8; BLOCK]; 3];
+    let mut done = [[P::default(); BLOCK]; 3];
     for (block, pixels) in from.as_chunks::<N>().0.chunks(BLOCK).enumerate() {
         let [mut r, mut g, mut b] = [[0f32; BLOCK]; 3];
         for (i, rgb) in pixels.iter().enumerate() {
@@ -171,9 +180,9 @@ fn read_row<S: Sample, const N: usize>(matrix: &Matrix, from: &[S], [y, u, v]: [
         }
         for i in 0..BLOCK {
             let luma = red * r[i] + green * g[i] + blue * b[i];
-            done[0][i] = level(black + white * luma);
-            done[1][i] = level(128.0 + to_u * (b[i] - luma));
-            done[2][i] = level(128.0 + to_v * (r[i] - luma));
+            done[0][i] = level(black + white * luma, peak);
+            done[1][i] = level(middle + to_u * (b[i] - luma), peak);
+            done[2][i] = level(middle + to_v * (r[i] - luma), peak);
         }
         let at = block * BLOCK..block * BLOCK + pixels.len();
         y[at.clone()].copy_from_slice(&done[0][..pixels.len()]);
@@ -182,25 +191,25 @@ fn read_row<S: Sample, const N: usize>(matrix: &Matrix, from: &[S], [y, u, v]: [
     }
 }
 
-/// Le niveau le plus proche, de 0 à 255.
+/// Le niveau le plus proche, de 0 à `peak`.
 #[inline(always)]
 #[allow(clippy::manual_clamp)] // `clamp` laisserait passer ce qui n'est pas un nombre.
-fn level(value: f32) -> u8 {
-    let value = (value + 0.5).max(0.0).min(255.0);
-    // SAFETY : entre 0 et 255, et `max` a écarté ce qui n'est pas un nombre. Laisser Rust le revérifier double le temps
-    // de la lecture.
-    unsafe { value.to_int_unchecked::<i32>() as u8 }
+fn level<P: Pixel>(value: f32, peak: f32) -> P {
+    let value = (value + 0.5).max(0.0).min(peak);
+    // SAFETY : entre 0 et 65535, et `max` a écarté ce qui n'est pas un nombre. Laisser Rust le revérifier double le
+    // temps de la lecture.
+    P::new(unsafe { value.to_int_unchecked::<i32>() })
 }
 
 #[inline(always)]
-fn write_row<S: Sample, const N: usize>(matrix: &Matrix, [y, u, v]: [&[u8]; 3], to: &mut [S]) {
-    let Matrix { red, blue, black, luma: white, chroma, linear } = *matrix;
+fn write_row<P: Pixel, S: Sample, const N: usize>(matrix: &Matrix, [y, u, v]: [&[P]; 3], to: &mut [S]) {
+    let Matrix { red, blue, black, luma: white, chroma, middle, peak: _, linear } = *matrix;
     let curve = linear.then(|| &CURVES[1]);
     let green = 1.0 - red - blue;
     let (from_u, from_v) = (2.0 * (1.0 - blue) / chroma, 2.0 * (1.0 - red) / chroma);
     for (((rgb, &y), &u), &v) in to.as_chunks_mut::<N>().0.iter_mut().zip(y).zip(u).zip(v) {
-        let luma = (f32::from(y) - black) / white;
-        let (b, r) = (luma + from_u * (f32::from(u) - 128.0), luma + from_v * (f32::from(v) - 128.0));
+        let luma = (y.real() - black) / white;
+        let (b, r) = (luma + from_u * (u.real() - middle), luma + from_v * (v.real() - middle));
         let g = (luma - red * r - blue * b) / green;
         let [r, g, b] = [r, g, b].map(|value| curve.map_or(value, |curve| curve.at(value)));
         (rgb[0], rgb[1], rgb[2]) = (S::written(r), S::written(g), S::written(b));
@@ -208,16 +217,16 @@ fn write_row<S: Sample, const N: usize>(matrix: &Matrix, [y, u, v]: [&[u8]; 3], 
 }
 
 /// Une ligne de chroma, à la largeur de la luma : entre deux points, leur moyenne.
-pub fn widen(half: &[u8], wide: &mut [u8]) {
+pub fn widen<P: Pixel>(half: &[P], wide: &mut [P]) {
     let (pairs, Some(&last)) = (wide.as_chunks_mut::<2>().0, half.last()) else { return };
     for (pair, &[a, b]) in pairs.iter_mut().zip(half.array_windows::<2>()) {
-        *pair = [a, (u16::from(a) + u16::from(b)).div_ceil(2) as u8];
+        *pair = [a, P::new((a.int() + b.int() + 1) >> 1)];
     }
     pairs[half.len() - 1] = [last; 2];
 }
 
 /// Une colonne de chroma sur deux, à partir de la première.
-pub fn halve(wide: &[u8], half: &mut [u8]) {
+pub fn halve<P: Pixel>(wide: &[P], half: &mut [P]) {
     half.iter_mut().zip(wide.as_chunks::<2>().0).for_each(|(out, pair)| *out = pair[0]);
 }
 
@@ -225,47 +234,76 @@ pub fn halve(wide: &[u8], half: &mut [u8]) {
 mod tests {
     use super::*;
 
+    /// Une ligne par paire de chromas, toutes les lumas à la suite, passe par les couleurs de l'hôte. On rend le plus
+    /// grand écart.
+    fn there_and_back<P: Pixel>(matrix: &Matrix, y: &[P], [u, v]: [i32; 2]) -> i32 {
+        let file = [y.to_vec(), vec![P::new(u); y.len()], vec![P::new(v); y.len()]];
+        let mut rgba = vec![0f32; 4 * y.len()];
+        matrix.write_row::<P, f32, 4>(file.each_ref().map(|row| &row[..]), &mut rgba);
+        let mut back = file.each_ref().map(|row| vec![P::default(); row.len()]);
+        matrix.read_row::<P, f32, 4>(&rgba, back.each_mut().map(|row| &mut row[..]));
+        let pairs = file.iter().flatten().zip(back.iter().flatten());
+        pairs.map(|(file, back)| back.abs_diff(*file).int()).max().unwrap()
+    }
+
     /// Les nombres du fichier, passés par les couleurs de l'hôte, reviennent tels quels, tous. Même s'il les a changés
     /// en lumière.
     #[test]
     fn the_numbers_of_the_file_come_back() {
+        let y: Vec<u8> = (0..=255).collect();
         for (hd, linear) in [(false, false), (true, false), (false, true), (true, true)] {
-            let matrix = Matrix::new(hd, false, linear);
+            let matrix = Matrix::new(hd, false, linear, Depth::EIGHT);
             for u in 0..=255 {
-                // Une ligne par paire de chromas : toutes les lumas à la suite.
                 for v in (0..=255).step_by(5) {
-                    let y: Vec<u8> = (0..=255).collect();
-                    let (us, vs) = ([u; 256], [v; 256]);
-                    let mut rgba = [0f32; 1024];
-                    matrix.write_row::<f32, 4>([&y, &us, &vs], &mut rgba);
-                    let mut back = [[0u8; 256]; 3];
-                    let [a, b, c] = &mut back;
-                    matrix.read_row::<f32, 4>(&rgba, [a, b, c]);
-                    let file = [<[u8; 256]>::try_from(y).unwrap(), us, vs];
-                    assert_eq!(back, file, "hd {hd}, linear {linear}, u {u}, v {v}");
+                    assert_eq!(there_and_back(&matrix, &y, [u, v]), 0, "hd {hd}, linear {linear}, u {u}, v {v}");
                 }
             }
         }
     }
 
-    /// Le noir, le blanc et le gris sont où on les attend, et une couleur sur huit bits revient à un niveau près.
+    /// De même sur seize bits, où tiennent les nombres de tous les fichiers de dix et de douze. Si l'hôte les a changés
+    /// en lumière, il y manque un rien : la courbe, faite de petites droites, se trompe de quelques niveaux, dont il
+    /// faut soixante-quatre pour en faire un sur dix bits.
+    #[test]
+    fn sixteen_bits_come_back_too() {
+        let y: Vec<u16> = (0..=u16::MAX).step_by(7).collect();
+        for (hd, linear, near) in [(false, false, 0), (true, false, 0), (false, true, 8), (true, true, 8)] {
+            let matrix = Matrix::new(hd, false, linear, Depth::SIXTEEN);
+            for u in (0..=65535).step_by(4369) {
+                for v in (0..=65535).step_by(4369) {
+                    let off = there_and_back(&matrix, &y, [u, v]);
+                    assert!(off <= near, "hd {hd}, linear {linear}, u {u}, v {v} : à {off} près");
+                }
+            }
+        }
+    }
+
+    /// Le noir, le blanc et le gris sont où on les attend, et une couleur sur huit bits revient à un niveau près, ou
+    /// tout à fait si l'on travaille sur seize.
     #[test]
     fn eight_bit_colours_are_kept() {
-        let matrix = Matrix::new(true, true, false);
-        for (grey, luma) in [(0u8, 0), (255, 255), (77, 77)] {
-            let (mut y, mut u, mut v) = ([9], [9], [9]);
-            matrix.read_row::<u8, 3>(&[grey; 3], [&mut y, &mut u, &mut v]);
-            assert_eq!((y[0], u[0], v[0]), (luma, 128, 128));
+        colours_on::<u8>(Depth::EIGHT, 1);
+        colours_on::<u16>(Depth::SIXTEEN, 0);
+    }
+
+    fn colours_on<P: Pixel>(depth: Depth, near: u8) {
+        let matrix = Matrix::new(true, true, false, depth);
+        let yuv = |rgb: [u8; 3]| {
+            let mut yuv = [[P::default()]; 3];
+            matrix.read_row::<P, u8, 3>(&rgb, yuv.each_mut().map(|row| &mut row[..]));
+            yuv
+        };
+        for grey in [0, 255, 77] {
+            let [luma, middle] = [i32::from(grey), 128].map(|levels| [P::new(depth.scale(levels))]);
+            assert_eq!(yuv([grey; 3]), [luma, middle, middle]);
         }
         for r in (0..=255).step_by(17) {
             for g in (0..=255).step_by(17) {
                 for b in (0..=255u8).step_by(17) {
-                    let (mut y, mut u, mut v) = ([0], [0], [0]);
-                    matrix.read_row::<u8, 3>(&[r, g, b], [&mut y, &mut u, &mut v]);
                     let mut back = [0u8; 3];
-                    matrix.write_row::<u8, 3>([&y, &u, &v], &mut back);
+                    matrix.write_row::<P, u8, 3>(yuv([r, g, b]).each_ref().map(|row| &row[..]), &mut back);
                     let off = back.iter().zip([r, g, b]).map(|(x, y)| x.abs_diff(y)).max().unwrap();
-                    assert!(off <= 1, "{:?} revient en {back:?}", [r, g, b]);
+                    assert!(off <= near, "{:?} revient en {back:?}", [r, g, b]);
                 }
             }
         }
@@ -288,7 +326,7 @@ mod tests {
     /// Élargie puis réduite, une ligne de chroma est la même.
     #[test]
     fn chroma_keeps_its_own_points() {
-        let mut wide = [0; 8];
+        let mut wide = [0u8; 8];
         widen(&[10, 20, 255, 0], &mut wide);
         assert_eq!(wide, [10, 15, 20, 138, 255, 128, 0, 0]);
         let mut half = [9; 4];

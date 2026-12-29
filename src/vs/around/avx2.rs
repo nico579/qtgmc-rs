@@ -26,7 +26,7 @@ pub(crate) unsafe fn sixteen(r: &[u8], x: usize) -> __m256i {
 /// La première moitié : les sommes verticales 1-2-1 de trois lignes.
 #[inline]
 #[target_feature(enable = "avx2")]
-pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [u16]) {
+pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [i16]) {
     let n = col.len();
     assert!(n >= 32 && [a, b, c].iter().all(|r| r.len() == n));
     by_32(n, |x| {
@@ -48,7 +48,7 @@ pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [u16]) {
 /// AVX2 présent, et x + 18 <= col.len().
 #[inline]
 #[target_feature(enable = "avx2")]
-pub(crate) unsafe fn conv121_16(col: &[u16], x: usize) -> __m256i {
+pub(crate) unsafe fn conv121_16(col: &[i16], x: usize) -> __m256i {
     debug_assert!(x + 18 <= col.len());
     // SAFETY : garanti par l'appelant.
     let sums = |x: usize| unsafe { _mm256_loadu_si256(col.as_ptr().add(x) as *const __m256i) };
@@ -61,7 +61,7 @@ pub(crate) unsafe fn conv121_16(col: &[u16], x: usize) -> __m256i {
 /// Une ligne de la convolution, d'au moins trente-quatre pixels, sans ses deux colonnes de bord ;
 /// `col` reçoit les sommes verticales de toute la ligne.
 #[target_feature(enable = "avx2")]
-pub(super) fn conv121_row(rows: [&[u8]; 3], col: &mut [u16], out: &mut [u8]) {
+pub(super) fn conv121_row(rows: [&[u8]; 3], col: &mut [i16], out: &mut [u8]) {
     let n = out.len();
     assert!(n >= 34 && col.len() == n);
     column_sums(rows, col);

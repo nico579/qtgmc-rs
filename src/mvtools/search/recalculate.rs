@@ -10,7 +10,8 @@ use super::measure::{Measure, Waves};
 use crate::mvtools::Search;
 use crate::mvtools::analyse::check_dct;
 use crate::mvtools::planes::{SearchClip, Super};
-use crate::mvtools::vectors::{Blocks, Mv, VectorClip, VectorField, neighbour, scaled};
+use crate::mvtools::vectors::{Blocks, Mv, VectorClip, VectorField, deepened, neighbour, scaled};
+use crate::pixel::Pixel;
 
 /// Les réglages de MRecalculate, qui ont le sens de ceux de MAnalyse (`AnalyseParams`).
 #[derive(Clone, Debug)]
@@ -30,7 +31,11 @@ pub struct RecalculateParams {
 /// MRecalculate, avec `smooth=1` : les vecteurs du clip `v`, repris sur les blocs de `prm`. Une image
 /// que `v` laisse sans vecteurs le reste.
 #[track_caller]
-pub fn mrecalculate(sup: &SearchClip, v: &VectorClip, prm: &RecalculateParams) -> Result<VectorClip, String> {
+pub fn mrecalculate<P: Pixel>(
+    sup: &SearchClip<P>,
+    v: &VectorClip,
+    prm: &RecalculateParams,
+) -> Result<VectorClip, String> {
     check(sup, prm)?;
     let (images, v, prm, len) = (sup.clone(), v.clone(), prm.clone(), sup.node.len());
     let (after, delta) = (v.after, v.delta);
@@ -39,9 +44,9 @@ pub fn mrecalculate(sup: &SearchClip, v: &VectorClip, prm: &RecalculateParams) -
         match neighbour(n, after, delta, len) {
             Some(r) if old.valid => recalculate(&images.node.get(n), &images.node.get(r), &old, &prm),
             _ => {
-                let blocks = Blocks::new(images.w, images.h, prm.blk, prm.overlap);
-                let chroma = (prm.chroma && images.chroma).then_some((images.xr, images.yr));
-                VectorField::without_neighbour(blocks, 1, images.pel, chroma)
+                let blocks = Blocks::new(images.fmt.w, images.fmt.h, prm.blk, prm.overlap);
+                let chroma = images.chroma.filter(|_| prm.chroma);
+                VectorField::without_neighbour(blocks, 1, images.pel, chroma, images.fmt.depth)
             }
         }
     });
@@ -49,13 +54,13 @@ pub fn mrecalculate(sup: &SearchClip, v: &VectorClip, prm: &RecalculateParams) -
 }
 
 /// Ce que MVTools refuse, dans ses propres termes ; de sa liste de blocs, le port n'a que les carrés.
-fn check(sup: &SearchClip, prm: &RecalculateParams) -> Result<(), String> {
+fn check<P>(sup: &SearchClip<P>, prm: &RecalculateParams) -> Result<(), String> {
     let refused = if ![4, 8, 16, 32, 64, 128].contains(&prm.blk) {
         "the block size must be 4x4, 8x4, 8x8, 16x2, 16x8, 16x16, 32x16, 32x32, 64x32, 64x64, 128x64, or 128x128."
     } else if prm.overlap > prm.blk / 2 {
         "overlap must be at most half of blksize, overlapv must be at most half of blksizev, \
          and they both need to be at least 0."
-    } else if !prm.overlap.is_multiple_of(sup.xr) || !prm.overlap.is_multiple_of(sup.yr) {
+    } else if [sup.fmt.ssx, sup.fmt.ssy].iter().any(|&reduction| !prm.overlap.is_multiple_of(1 << reduction)) {
         "The requested overlap is incompatible with the super clip's subsampling."
     } else {
         return check_dct("Recalculate", prm.dct, prm.blk);
@@ -64,16 +69,21 @@ fn check(sup: &SearchClip, prm: &RecalculateParams) -> Result<(), String> {
 }
 
 /// Les vecteurs de l'image `src` vers `refp`, en partant du champ `old`.
-fn recalculate(src: &Super, refp: &Super, old: &VectorField, prm: &RecalculateParams) -> VectorField {
-    let chroma = (prm.chroma && src.finest().uv.is_some()).then_some((src.xr, src.yr));
+fn recalculate<P: Pixel>(
+    src: &Super<P>,
+    refp: &Super<P>,
+    old: &VectorField,
+    prm: &RecalculateParams,
+) -> VectorField {
+    let (chroma, depth) = ((prm.chroma && src.finest().uv.is_some()).then_some((src.xr, src.yr)), src.depth);
     let (src, refp) = (src.finest(), refp.finest());
     let (luma, pel) = (&src.luma, src.luma.pel);
     let blocks = Blocks::new(luma.w, luma.h, prm.blk, prm.overlap);
-    let enough = scaled(prm.thsad, prm.blk, chroma);
-    let lambda = i64::from(prm.lambda / (pel * pel) as i32);
+    let enough = scaled(deepened(prm.thsad, depth), prm.blk, chroma);
+    let lambda = deepened(prm.lambda.into(), depth) / (pel * pel) as i64;
     let radius = prm.search.radius(prm.search_param);
     // Faute de savoir combien la lumière a changé, une mesure qui en dépend pèse autant que la SAD.
-    let waves = Waves::new(prm.dct, 8, prm.blk);
+    let waves = Waves::new(prm.dct, 8, prm.blk, depth);
     let mut block = BlockSearch::new(Measure::new(src, refp, prm.blk, chroma, waves), prm.pnew);
     let mut mv = Vec::with_capacity(blocks.count());
     for by in 0..blocks.nby {
@@ -89,7 +99,7 @@ fn recalculate(src: &Super, refp: &Super, old: &VectorField, prm: &RecalculatePa
             mv.push(block.best);
         }
     }
-    VectorField { blocks, pel, chroma, valid: true, mv, coarser: Vec::new() }
+    VectorField { blocks, pel, chroma, depth, valid: true, mv, coarser: Vec::new() }
 }
 
 /// Le vecteur que l'ancien champ donne au centre du bloc (bx, by) : ceux des quatre anciens blocs qui
@@ -124,6 +134,7 @@ mod tests {
     use crate::clip::{Clip, Format};
     use crate::mvtools::planes::tests::random_bytes;
     use crate::mvtools::{AnalyseParams, SubPixel, analyse_levels, manalyse, msuper_search};
+    use crate::pixel::Depth;
     use crate::plane::{Frame, Plane};
     use crate::test_util::Lcg;
 
@@ -138,7 +149,7 @@ mod tests {
             let row = |y: usize, row: &mut [u8]| row.copy_from_slice(&texture[y * wide + 3 * n..][..w]);
             Frame { planes: vec![Plane::from_rows(w, h, row)] }
         };
-        let format = Format { w, h, ssx: 0, ssy: 0, planes: 1 };
+        let format = Format { w, h, ssx: 0, ssy: 0, planes: 1, depth: Depth::EIGHT };
         let clip = Clip::from_frames(format, (25, 1), (0..4).map(image).collect());
         let pyramid = |levels: usize| msuper_search(&clip, SubPixel::wiener(2), levels, 16, false);
         let params = AnalyseParams::qtgmc(16, 8, 2, 1, false);

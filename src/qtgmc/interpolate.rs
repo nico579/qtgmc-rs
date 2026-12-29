@@ -10,12 +10,13 @@ use super::motion::Motion;
 use super::settings::{EdiSettings, Settings};
 use crate::clip::{Clip, planes_of};
 use crate::mvtools::MaskKind;
+use crate::pixel::Pixel;
 use crate::plane::Frame;
 use crate::{eedi3, havs, nnedi3};
 
 /// Doubler les lignes, vite. Une vidéo progressive n'en manque pas ; on l'adoucit seulement
 /// un peu de haut en bas si elle a été mal désentrelacée (InputType 2 et 3).
-pub fn rough(source: &Clip, s: &Settings) -> Clip {
+pub fn rough<P: Pixel>(source: &Clip<P>, s: &Settings) -> Clip<P> {
     match s.input_type {
         ..=0 => bob(source, s),
         1 => source.clone(),
@@ -24,21 +25,21 @@ pub fn rough(source: &Clip, s: &Settings) -> Clip {
 }
 
 /// Une image par trame, d'après les quatre lignes voisines (Bob, une bicubique).
-fn bob(fields: &Clip, s: &Settings) -> Clip {
+fn bob<P: Pixel>(fields: &Clip<P>, s: &Settings) -> Clip<P> {
     havs::bob(fields, 0.5, s.tff)
 }
 
 /// Ce qu'on interpole : un clip dont chaque image tient deux trames.
-pub struct Fields {
-    pub clip: Clip,
+pub struct Fields<P = u8> {
+    pub clip: Clip<P>,
     /// Une bizarrerie des clips impairs : voir `Fields::of`.
     swap_end: bool,
 }
 
-impl Fields {
+impl<P: Pixel> Fields<P> {
     /// Une vidéo entrelacée est déjà faite ainsi. D'une vidéo mal désentrelacée, on retient
     /// une trame sur deux, et on les tisse à demi-cadence.
-    pub fn of(source: &Clip, s: &Settings) -> Fields {
+    pub fn of(source: &Clip<P>, s: &Settings) -> Self {
         if s.input_type < 2 {
             return Fields { clip: source.clone(), swap_end: false };
         }
@@ -51,12 +52,12 @@ impl Fields {
     }
 
     /// Un autre clip, fait des mêmes trames.
-    pub fn with(&self, clip: Clip) -> Fields {
+    pub fn with(&self, clip: Clip<P>) -> Self {
         Fields { clip, swap_end: self.swap_end }
     }
 
     /// Les images interpolées, dans l'ordre où VapourSynth les rend.
-    fn in_order(&self, doubled: Clip) -> Clip {
+    fn in_order(&self, doubled: Clip<P>) -> Clip<P> {
         if !self.swap_end {
             return doubled;
         }
@@ -72,7 +73,12 @@ impl Fields {
 ///
 /// Si `edi` ne nomme aucune méthode connue, un simple doublement suffit : `rough`, quand il est
 /// déjà fait.
-pub fn interpolate(fields: &Fields, edi: &EdiSettings, rough: Option<&Clip>, s: &Settings) -> Result<Clip, String> {
+pub fn interpolate<P: Pixel>(
+    fields: &Fields<P>,
+    edi: &EdiSettings,
+    rough: Option<&Clip<P>>,
+    s: &Settings,
+) -> Result<Clip<P>, String> {
     let clip = &fields.clip;
     if s.input_type == 1 {
         return Ok(clip.clone());
@@ -80,7 +86,7 @@ pub fn interpolate(fields: &Fields, edi: &EdiSettings, rough: Option<&Clip>, s: 
     let chroma = if clip.fmt.is_gray() { "" } else { edi.chroma.as_str() };
     let planes = planes_of(&clip.fmt, chroma.is_empty());
     let nnedi3 = || nnedi3::bob(clip, s.tff, &planes, &nnedi3_params(edi, s), s.gpu);
-    let eedi3 = |guide: Option<&Clip>| eedi3::bob(clip, s.tff, &planes, &eedi3_params(edi, s), guide);
+    let eedi3 = |guide: Option<&Clip<P>>| eedi3::bob(clip, s.tff, &planes, &eedi3_params(edi, s), guide);
     let image = match edi.mode.as_str() {
         "nnedi3" => fields.in_order(nnedi3()?),
         "eedi3" => fields.in_order(eedi3(None)?),
@@ -107,13 +113,13 @@ pub fn interpolate(fields: &Fields, edi: &EdiSettings, rough: Option<&Clip>, s: 
 
 /// D'une vidéo progressive mal désentrelacée, on ne refait que la luma ; et même, avec
 /// ProgSADMask, là seulement où l'image s'accorde mal avec la suivante.
-pub fn keep_progressive(
-    edi: Clip,
-    source: &Clip,
-    motion: &Motion,
+pub fn keep_progressive<P: Pixel>(
+    edi: Clip<P>,
+    source: &Clip<P>,
+    motion: &Motion<P>,
     s: &Settings,
-    stages: &mut Stages,
-) -> Result<Clip, String> {
+    stages: &mut Stages<P>,
+) -> Result<Clip<P>, String> {
     if s.input_type < 2 {
         return Ok(edi);
     }
@@ -127,9 +133,9 @@ pub fn keep_progressive(
 
 /// EdiExt : une interpolation faite ailleurs, de `len` images. Avec Border, on lui ajoute les
 /// mêmes lignes qu'à la source.
-pub fn external(edi: &Clip, input: &Clip, len: usize, border: bool) -> Result<Clip, String> {
+pub fn external<P: Pixel>(edi: &Clip<P>, input: &Clip<P>, len: usize, border: bool) -> Result<Clip<P>, String> {
     if edi.fmt != input.fmt {
-        return Err("QTGMC: 'EdiExt' must be the same format as input (same size, same chroma)".into());
+        return Err("QTGMC: 'EdiExt' must be the same format as input (same size, same chroma, same bit depth)".into());
     }
     if edi.len() < len {
         return Err(format!("QTGMC: EdiExt has only {} frames, {len} are needed", edi.len()));
@@ -139,7 +145,7 @@ pub fn external(edi: &Clip, input: &Clip, len: usize, border: bool) -> Result<Cl
 }
 
 /// La luma de l'un, la chroma de l'autre (ShufflePlanes), sur la longueur du premier.
-fn luma_and_chroma(luma: &Clip, chroma: &Clip) -> Clip {
+fn luma_and_chroma<P: Pixel>(luma: &Clip<P>, chroma: &Clip<P>) -> Clip<P> {
     luma.zip(chroma, |y, uv| Frame { planes: y.planes[..1].iter().chain(&uv.planes[1..]).cloned().collect() })
 }
 

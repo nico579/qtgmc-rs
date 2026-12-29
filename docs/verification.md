@@ -56,7 +56,8 @@ de 20. Sont identiques :
   la police Terminus de VapourSynth, chaque valeur écrite comme Python l'écrit
   (`Sharpness=1` si on a donné 1, `Sharpness=1.0` par défaut).
 
-Ne sont pas portés les vidéos de 9 à 16 bits, le débruiteur KNLMeansCL, qui calcule sur la carte
+Une vidéo de 9 à 16 bits se juge de même, à une précaution près, dont on parle [plus
+bas](#au-delà-de-8-bits). Ne sont pas portés le débruiteur KNLMeansCL, qui calcule sur la carte
 graphique, et le bruit inventé de `NoiseDeint=generate`, que havsfunc tire au hasard à chaque
 lancement. Le programme s'arrête alors en nommant ce qui manque. Les
 rares cas où le port fait exprès autrement que havsfunc, et ce que havsfunc avait lui-même
@@ -133,15 +134,15 @@ donc la marque, et l'on recadre :
     python -I tools/sweep_nnedi3.py SOURCE target/release/qtgmc.exe \
         target/release/y4mdiff.exe WORK_DIR
 
-Sans CASES, le premier compare les préréglages. Les autres listes validées sont dans
-`tools/cases/`, une par famille de réglages (`search.txt`, `sharpness.txt`, `lossless.txt`,
-`border.txt`, `srchclip.txt`, `inputtype.txt`, `sourcematch.txt`, `shutterblur.txt`, `dct.txt`,
-`blocks.txt`, `eedi3.txt`, `showsettings.txt`, `subpel.txt`, `noise.txt`, `repair.txt`,
-`temporal.txt`) ; `formats.txt` se passe sur des sources en 4:2:0, en 4:4:4 et en gris.
-`fft3d.txt` se passe avec `--white-left`, et `fft3d_formats.txt` de même sur les sources de
-`formats.txt` (voir [`debruiteurs.md`](debruiteurs.md)) ; `images.txt`, sur les deux films de la
-section suivante. Avec `--scene-cuts`, on juge l'option du même nom, contre un havsfunc dont on a
-corrigé l'argument. L'outil compare aussi la cadence écrite dans les en-têtes.
+Sans CASES, le premier compare les préréglages. Les autres listes validées sont dans `tools/cases/`,
+une par famille de réglages (`search.txt`, `sharpness.txt`, `lossless.txt`, `border.txt`,
+`srchclip.txt`, `inputtype.txt`, `sourcematch.txt`, `shutterblur.txt`, `dct.txt`, `blocks.txt`,
+`eedi3.txt`, `showsettings.txt`, `subpel.txt`, `noise.txt`, `repair.txt`, `temporal.txt`) ;
+`formats.txt` se passe sur des sources en 4:2:0, en 4:4:4 et en gris. `fft3d.txt` se passe avec
+`--white-left`, et `fft3d_formats.txt` de même sur les sources de `formats.txt` (voir
+[`debruiteurs.md`](debruiteurs.md)) ; `images.txt`, sur les quatre petits films [dont on
+parlera](#sans-vapoursynth). Avec `--scene-cuts`, on juge l'option du même nom, contre un havsfunc
+dont on a corrigé l'argument. L'outil compare aussi la cadence écrite dans les en-têtes.
 
 Ces listes ne contiennent que ce à quoi l'on a pensé. Un autre outil tire au sort la vidéo et
 les réglages, bons ou mauvais, et compare de même :
@@ -150,12 +151,46 @@ les réglages, bons ou mauvais, et compare de même :
         target/release/qtgmc.exe WORK_DIR --seed=1 --count=300
 
 Une même graine redonne les mêmes cas. Avec `--noise`, il tire aussi le débruitage ; avec
-`--cuts`, il juge `--scene-cuts`. Ce qu'il a trouvé est raconté dans [`ecarts.md`](ecarts.md).
+`--cuts`, il juge `--scene-cuts` ; avec `--bits=10`, ses vidéos ont 10 bits. Ce qu'il a trouvé est
+raconté dans [`ecarts.md`](ecarts.md).
 
 Pour savoir ce que pèse une différence entre havsfunc et le script d'AviSynth,
 `tools/havsfunc_original.py` remet dans havsfunc les pièces de l'original, une à une ou toutes
 ensemble, et calcule la sortie. Le script d'AviSynth lui-même tourne avec
 `tools/bench_speed.py --avisynth`, dont il est question [plus bas](#la-vitesse).
+
+## Au-delà de 8 bits
+
+Dès qu'une vidéo a plus de 8 bits, havsfunc se trompe en quelques endroits, et [une autre
+page](ecarts.md#au-delà-de-8-bits) dit lesquels. On ne peut donc plus le prendre pour juge tel quel.
+`tools/havsfunc_deep.py` y remet les bonnes formules, et rien d'autre ; `compare_havsfunc.py` et
+`fuzz_havsfunc.py` s'en servent dès que la source a plus de 8 bits. Et comme on a surtout des vidéos
+de 8 bits sous la main, le premier sait en approfondir une :
+
+    python -I tools/compare_havsfunc.py SOURCE 8 HAVSFUNC_DIR \
+        target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR CASES --bits 16
+
+Il n'aurait pas suffi de multiplier ses pixels par 256. Les derniers bits seraient restés nuls
+partout, et une faute qui ne touche qu'eux aurait passé inaperçue. L'outil les remplit d'un motif
+qui change d'un point à l'autre et d'une image à l'autre.
+
+Toutes les listes y sont passées, à 10 et à 16 bits, et une partie à 9 et à 12 : partout où ce juge
+répond, le port rend ses octets. Le hasard y a ajouté 1 160 cas, aux mêmes profondeurs, sans rien
+trouver que la faute de FFT3DFilter dont on parle plus bas.
+
+Le juge ne répond pas toujours. `mv.Mask` refuse plus de 8 bits, ce qui écarte `ProgSADMask` et
+`SBlurLimit`. fmtconv ne sait pas écrire 14 bits, si bien que havsfunc les refuse ; le port les
+accepte, et les calcule comme les autres. Enfin, quand FFT3DFilter ôte le bruit sur des images
+recalées (`DenoiseMC=True`), des pixels des dix premières colonnes diffèrent d'un niveau, et c'est
+sa faute ([`debruiteurs.md`](debruiteurs.md#les-premières-colonnes) dit pourquoi).
+
+Reste une question qu'on peut poser sans juge. Multiplions par 256 tous les pixels d'une vidéo de 8
+bits : c'est la même vidéo, sur 16 bits, et QTGMC doit la rendre pareille, aux arrondis près. `cargo
+test` s'en assure sur un petit film, avec douze jeux de réglages, dont deux qui passent par
+`mv.Mask`. Nous avons mis cet essai-là aussi à l'épreuve : cinquante lignes du port tiennent compte
+de la profondeur, et on les a faussées une à une. Il a pris quarante-deux de ces fautes. Les
+empreintes de la section suivante en ont arrêté quatre autres, et les essais des filtres, trois. La
+dernière ne touchait qu'une étape dont l'image ne dépend pas.
 
 ## Sans VapourSynth
 
@@ -164,12 +199,12 @@ jugement de havsfunc voyage donc avec le code :
 
     cargo test --release
 
-Parmi les essais que cette commande lance, `tests/images.rs` dessine deux petits films entrelacés,
-toujours les mêmes, les désentrelace de cinquante façons, et compare l'empreinte de chaque sortie à
-celle qu'on lit dans `tools/cases/images.txt`. Ces empreintes sont celles des images de havsfunc :
-`compare_havsfunc.py` a jugé les mêmes réglages sur les mêmes films, que l'essai laisse dans
-`target/tmp`. Pour huit réglages, havsfunc ne peut servir de juge que sur l'un des deux films ; la
-liste dit pourquoi.
+Parmi les essais que cette commande lance, `tests/images.rs` dessine quatre petits films entrelacés,
+toujours les mêmes, deux de 8 bits, un de 10 et un de 16. Il les désentrelace de cinquante façons,
+et compare l'empreinte de chaque sortie à celle qu'on lit dans `tools/cases/images.txt`. Ces
+empreintes sont celles des images de havsfunc : `compare_havsfunc.py` a jugé les mêmes réglages sur
+les mêmes films, que l'essai laisse dans `target/tmp`. Pour quelques réglages, havsfunc ne peut
+servir de juge que sur une partie des films ; la liste dit pourquoi.
 
 Un filet ne vaut que par ce qu'il arrête. Nous y avons donc jeté des fautes, une à la fois, trente en
 tout : un coefficient faux d'un centième, une pénalité trop forte d'une unité, un arrondi oublié, un
@@ -235,27 +270,29 @@ processeur va plus vite quand il est frais ; on garde les médianes, et l'écart
 longueurs donne la cadence, sans le temps du démarrage. Voici ce qu'on obtient, en images par
 seconde, sur un portable à processeur Intel i3-8130U, de 2018 (deux cœurs, quatre fils), que rien
 d'autre n'occupait. Les deux dernières colonnes disent ce qu'il en coûte de temps de processeur pour
-100 images, et de mémoire, aux quatre programmes dans le même ordre.
+100 images, et de mémoire, aux quatre programmes dans le même ordre. (La mémoire du port a été
+remesurée pour la 0.5.0, où il en prend
+[trois fois moins](pipeline-qtgmc.md#la-réserve-de-mémoire).)
 
 | Réglages | Port | vs-jetpack | havsfunc r33 | AviSynth+ | Processeur (s) | Mémoire (Mo) |
 |---|---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 51,2 | 35,6 | 29,3 | 30,0 | 6,4 / 11,1 / 13,7 / 13,3 | 507 / 501 / 515 / 414 |
-| `Preset=Slow` | 66,2 | 52,4 | 44,7 | 46,2 | 4,3 / 7,7 / 9,0 / 8,9 | 398 / 452 / 504 / 397 |
-| `Preset=Medium` | 87,8 | 69,3 | 60,0 | 55,9 | 3,2 / 5,8 / 6,7 / 7,4 | 271 / 339 / 375 / 329 |
-| `Preset=Fast` | 127,0 | 89,1 | 74,4 | 62,3 | 2,7 / 4,6 / 5,4 / 6,4 | 242 / 316 / 342 / 250 |
-| `Preset=Faster` | 161,7 | 129,4 | 105,1 | 91,6 | 2,1 / 3,2 / 3,8 / 4,4 | 232 / 305 / 334 / 207 |
-| `Preset="Very Fast"` | 172,9 | 146,5 | 119,3 | 104,8 | 2,0 / 2,9 / 3,4 / 3,8 | 231 / 305 / 333 / 208 |
-| `Preset="Super Fast"` | 196,9 | 165,6 | 160,6 | 139,6 | 2,1 / 2,6 / 2,5 / 2,9 | 179 / 302 / 288 / 157 |
-| `Preset="Ultra Fast"` | 195,1 | 163,4 | 161,7 | 136,8 | 2,0 / 2,6 / 2,5 / 2,9 | 180 / 301 / 288 / 161 |
-| `Preset=Draft` | 841 | 608 | 468 | 560 | 0,5 / 0,8 / 0,9 / 0,7 | 107 / 251 / 236 / 97 |
+| ordinaires (`Preset=Slower`) | 51,2 | 35,6 | 29,3 | 30,0 | 6,4 / 11,1 / 13,7 / 13,3 | 171 / 501 / 515 / 414 |
+| `Preset=Slow` | 66,2 | 52,4 | 44,7 | 46,2 | 4,3 / 7,7 / 9,0 / 8,9 | 135 / 452 / 504 / 397 |
+| `Preset=Medium` | 87,8 | 69,3 | 60,0 | 55,9 | 3,2 / 5,8 / 6,7 / 7,4 | 94 / 339 / 375 / 329 |
+| `Preset=Fast` | 127,0 | 89,1 | 74,4 | 62,3 | 2,7 / 4,6 / 5,4 / 6,4 | 85 / 316 / 342 / 250 |
+| `Preset=Faster` | 161,7 | 129,4 | 105,1 | 91,6 | 2,1 / 3,2 / 3,8 / 4,4 | 81 / 305 / 334 / 207 |
+| `Preset="Very Fast"` | 172,9 | 146,5 | 119,3 | 104,8 | 2,0 / 2,9 / 3,4 / 3,8 | 81 / 305 / 333 / 208 |
+| `Preset="Super Fast"` | 196,9 | 165,6 | 160,6 | 139,6 | 2,1 / 2,6 / 2,5 / 2,9 | 65 / 302 / 288 / 157 |
+| `Preset="Ultra Fast"` | 195,1 | 163,4 | 161,7 | 136,8 | 2,0 / 2,6 / 2,5 / 2,9 | 65 / 301 / 288 / 161 |
+| `Preset=Draft` | 841 | 608 | 468 | 560 | 0,5 / 0,8 / 0,9 / 0,7 | 41 / 251 / 236 / 97 |
 
 La même vidéo en 4:2:2, le format de beaucoup de cassettes numérisées :
 
 | Réglages | Port | vs-jetpack | havsfunc r33 | AviSynth+ | Processeur (s) | Mémoire (Mo) |
 |---|---|---|---|---|---|---|
-| ordinaires (`Preset=Slower`) | 43,3 | 29,0 | 20,9 | 24,6 | 7,8 / 13,8 / 18,9 / 16,1 | 668 / 618 / 623 / 600 |
-| `ThSCD1=300 ChromaMotion=False` | 51,5 | 36,5 | 30,5 | 30,9 | 6,3 / 11,0 / 13,1 / 12,5 | 565 / 542 / 612 / 570 |
-| `Preset=Faster` | 134,8 | 106,6 | 83,3 | 76,7 | 2,5 / 3,8 / 4,8 / 5,3 | 287 / 332 / 377 / 261 |
+| ordinaires (`Preset=Slower`) | 43,3 | 29,0 | 20,9 | 24,6 | 7,8 / 13,8 / 18,9 / 16,1 | 220 / 618 / 623 / 600 |
+| `ThSCD1=300 ChromaMotion=False` | 51,5 | 36,5 | 30,5 | 30,9 | 6,3 / 11,0 / 13,1 / 12,5 | 186 / 542 / 612 / 570 |
+| `Preset=Faster` | 134,8 | 106,6 | 83,3 | 76,7 | 2,5 / 3,8 / 4,8 / 5,3 | 98 / 332 / 377 / 261 |
 
 Le port va donc de 1,2 à 1,5 fois plus vite que vs-jetpack, de 1,2 à 2,1 fois plus vite que
 havsfunc, et de 1,4 à 2,0 fois plus vite que QTGMC sous AviSynth+. L'écart avec havsfunc se creuse
@@ -286,6 +323,28 @@ quatre cœurs et huit fils (Xeon E3-1505M v6). Le port y rend 127 images par sec
 réglages ordinaires, vs-jetpack 88, havsfunc 65 et AviSynth+ 56 ; avec `Preset=Faster`, 379, 277,
 174 et 140.
 
+Au-delà de 8 bits, un pixel pèse deux octets : le processeur en mène deux fois moins de front, et
+tout le monde ralentit. Voici le même match sur le petit portable, porté à 10 et à 16 bits. Ce sont
+les films que `compare_havsfunc.py` écrit dans son dossier de travail quand on lui donne `--bits`.
+Les lignes de 8 bits refont une mesure du premier tableau, un autre jour ; les trois programmes y
+vont un peu moins vite, et ce sont les rapports qu'il faut regarder :
+
+| Réglages | Bits | Port | vs-jetpack | havsfunc r33 | Processeur (s) | Mémoire (Mo) |
+|---|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 8 | 50,6 | 35,1 | 28,2 | 6,5 / 11,2 / 13,8 | 171 / 505 / 516 |
+| | 10 | 35,4 | 25,2 | 16,2 | 10,3 / 15,4 / 24,1 | 331 / 836 / 871 |
+| | 16 | 30,4 | 25,1 | 16,0 | 12,3 / 15,5 / 24,4 | 332 / 839 / 867 |
+| `Preset=Faster` | 8 | 153,5 | 124,7 | 100,7 | 2,2 / 3,3 / 3,9 | 81 / 306 / 335 |
+| | 10 | 99,0 | 82,9 | 48,2 | 3,6 / 4,8 / 8,1 | 156 / 438 / 503 |
+| | 16 | 90,5 | 81,6 | 48,5 | 4,0 / 4,9 / 8,0 | 155 / 440 / 506 |
+
+Une vidéo de 10 bits demande donc au port moitié plus de temps qu'une de 8, et une vidéo de 16 bits
+deux tiers de plus. Il reste devant, mais vs-jetpack se rapproche à mesure que les bits s'ajoutent :
+le port allait 1,4 fois plus vite que lui avec les réglages ordinaires, il ne va plus que 1,2 fois
+plus vite à 16 bits, et 1,1 fois avec `Preset=Faster`. Sur havsfunc, au contraire, l'avance grandit.
+Et il se contente, sur cette machine, de deux fois et demie à trois fois moins de mémoire que les
+deux autres.
+
 Ces nombres ne valent que pour cette vidéo et cette machine. Une image floue ou bruitée ménage NNEDI3
 et change les proportions ; un processeur qui a plus de cœurs aussi. Ce portable lui-même change
 d'allure : ses cadences bougent parfois de 20 % d'un jour à l'autre, les rapports beaucoup moins. Et
@@ -314,9 +373,9 @@ tranches d'images consécutives. Un fil qui a besoin d'une image intermédiaire 
 en train de calculer l'attend, sans rien faire d'autre. Plus le graphe est profond, plus deux
 tranches voisines partagent d'images intermédiaires, et plus ces attentes coûtent.
 `SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils,
-`--requests 16` fait passer SourceMatch=3 de 8,3 s à 6,3 s sur 100 images d'une capture VHS,
-sans mémoire de plus ni image recalculée. Sur les autres réglages, il coûte 1 à 3 %, davantage
-sur un clip court ; la valeur par défaut reste donc deux par fil.
+`--requests 16` fait passer SourceMatch=3 de 6,7 s à 5,3 s sur 100 images du match de football,
+mais demande deux fois plus de mémoire, 640 Mo au lieu de 300. Les autres réglages n'y gagnent
+rien : la valeur par défaut reste donc deux par fil.
 
 ## Selon le processeur
 
@@ -348,6 +407,12 @@ sur le modèle de l'attribut `target_clones` de GCC). Rust ne contracte jamais a
 ne réassocie pas les sommes flottantes : les deux exemplaires rendent les mêmes octets, ce que
 confirme une vidéo traitée par les chemins de base, et un processeur sans AVX2 n'y perd que de
 la vitesse.
+
+Au-delà de 8 bits, un pixel occupe deux octets, et ce sont d'autres instructions qui en font la
+somme ou la différence. Les étapes les plus lourdes ont donc leurs noyaux pour lui aussi, en AVX2
+et en NEON : NNEDI3, la recherche de MAnalyse, et la superposition des blocs de MDegrain et de
+MCompensate. Les autres passent par le Rust ordinaire, celui qui sert de référence aux tests, et
+que le compilateur vectorise.
 
 Une machine qui a AVX2 et FMA ne peut pas prouver seule que ses chemins de base s'en passent.
 Intel SDE, un émulateur qui imite le processeur qu'on lui nomme et arrête le programme à la

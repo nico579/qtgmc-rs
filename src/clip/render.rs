@@ -11,6 +11,7 @@
 //! ses aides, pourrait se voir confier un travail qui la demande, et s'attendrait lui-même.
 
 use super::Clip;
+use crate::pixel::Pixel;
 use crate::plane::Frame;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -19,23 +20,23 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 /// Une image, ou la panique du filtre qui la calculait.
-type Computed = thread::Result<Arc<Frame>>;
+type Computed<P> = thread::Result<Arc<Frame<P>>>;
 
 /// Une image lancée : son clip, et par où elle arrivera.
-struct Launched {
-    clip: Clip,
-    frame: Receiver<Computed>,
+struct Launched<P> {
+    clip: Clip<P>,
+    frame: Receiver<Computed<P>>,
 }
 
 /// Combien d'images calculer à la fois, quand on n'en dit rien : deux par fil, mais 24 au plus. Avec davantage,
-/// les étapes oublieraient des résultats qu'on va leur redemander (`KEPT`, dans `node`).
+/// les étapes oublieraient des résultats qu'on va leur redemander (`MOST`, dans `node`).
 pub fn usual_requests() -> usize {
     (2 * rayon::current_num_threads()).min(24)
 }
 
-impl Clip {
+impl<P: Pixel> Clip<P> {
     /// Calcule toutes les images, et les remet à `sink` dans l'ordre, jusqu'à ce qu'il échoue.
-    pub fn render<E>(&self, requests: usize, mut sink: impl FnMut(&Frame) -> Result<(), E>) -> Result<(), E> {
+    pub fn render<E>(&self, requests: usize, mut sink: impl FnMut(&Frame<P>) -> Result<(), E>) -> Result<(), E> {
         let jobs = (0..self.len()).map(|n| Ok((self.clone(), n)));
         render_jobs(jobs, requests, |_, frame| sink(frame))
     }
@@ -49,21 +50,21 @@ impl Clip {
 /// remises, afin que leurs mémoires ne se remplissent jamais ensemble.
 ///
 /// Une erreur de `jobs` arrête les lancements : on remet les images déjà lancées, puis on la rend.
-pub fn render_jobs<E>(
-    jobs: impl Iterator<Item = Result<(Clip, usize), E>>,
+pub fn render_jobs<P: Pixel, E>(
+    jobs: impl Iterator<Item = Result<(Clip<P>, usize), E>>,
     requests: usize,
-    mut sink: impl FnMut(&Clip, &Frame) -> Result<(), E>,
+    mut sink: impl FnMut(&Clip<P>, &Frame<P>) -> Result<(), E>,
 ) -> Result<(), E> {
     let requests = requests.max(1);
     let in_a_row = (requests / rayon::current_num_threads()).max(1);
     let mut jobs = jobs.peekable();
-    let mut launched: VecDeque<Launched> = VecDeque::new();
+    let mut launched: VecDeque<Launched<P>> = VecDeque::new();
     loop {
         while launched.len() < requests {
             let mut batch = Vec::new();
             while batch.len() < in_a_row {
                 let last = launched.back().map(|last| &last.clip.node);
-                let same_clip = |clip: &Clip| last.is_none_or(|last| Arc::ptr_eq(last, &clip.node));
+                let same_clip = |clip: &Clip<P>| last.is_none_or(|last| Arc::ptr_eq(last, &clip.node));
                 let next = jobs.next_if(|job| job.as_ref().is_ok_and(|(clip, _)| same_clip(clip)));
                 let Some(Ok((clip, n))) = next else { break };
                 let (to, frame) = channel();
@@ -87,7 +88,7 @@ pub fn render_jobs<E>(
 }
 
 /// Calcule des images l'une après l'autre, jusqu'à la première panique, ou tant qu'on les attend.
-fn compute(batch: Vec<(Clip, usize, Sender<Computed>)>) {
+fn compute<P: Pixel>(batch: Vec<(Clip<P>, usize, Sender<Computed<P>>)>) {
     for (clip, n, to) in batch {
         let frame = catch_unwind(AssertUnwindSafe(|| clip.get(n)));
         let failed = frame.is_err();
@@ -101,11 +102,12 @@ fn compute(batch: Vec<(Clip, usize, Sender<Computed>)>) {
 mod tests {
     use super::*;
     use crate::clip::Format;
+    use crate::pixel::Depth;
     use std::convert::Infallible;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    const FMT: Format = Format { w: 4, h: 2, ssx: 1, ssy: 0, planes: 3 };
+    const FMT: Format = Format { w: 4, h: 2, ssx: 1, ssy: 0, planes: 3, depth: Depth::EIGHT };
 
     /// Un clip de `len` images, dont les pixels de chacune valent son rang plus `first`.
     fn numbered(len: usize, first: u8, before: impl Fn(usize) + Send + Sync + 'static) -> Clip {

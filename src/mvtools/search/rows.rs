@@ -32,6 +32,7 @@ use neon as kernels;
 use super::{LevelSearch, RowFn, Rules, along};
 use crate::mvtools::planes::PelPlane;
 use crate::mvtools::{Mv, Search};
+use crate::pixel::{Depth, Pixel, recast};
 
 /// Ce qui suit les vecteurs de départ.
 #[derive(Clone, Copy, PartialEq)]
@@ -82,25 +83,52 @@ const SQUARE: usize = 1;
 const RING: usize = 2;
 
 /// La fonction qui sait mener cette recherche une rangée à la fois, s'il y en a une.
-pub(super) fn row_search(search: &LevelSearch) -> Option<RowFn> {
+pub(super) fn row_search<P: Pixel>(search: &LevelSearch<P>) -> Option<RowFn<P>> {
     let refine = Refine::of(&search.rules)?;
     if !kernels::available() || !ordinary(search) {
         return None;
     }
-    let blk = search.blocks.blk;
-    // Les octets d'une ligne de chroma, U et V ensemble, et le nombre de ces lignes.
-    let (cw, ch) = search.rules.chroma.map_or((0, 0), |(xr, yr)| (2 * (blk / xr), blk / yr));
+    let (blk, chroma) = (search.blocks.blk, chroma_block(search));
     match search.refp.luma.pel {
-        1 => kernels::for_blocks::<1>(blk, cw, ch),
-        2 if refine != Refine::Rings => kernels::for_blocks::<2>(blk, cw, ch),
+        1 => for_blocks::<P, 1>(blk, chroma, search.depth),
+        2 if refine != Refine::Rings => for_blocks::<P, 2>(blk, chroma, search.depth),
         _ => None,
     }
+}
+
+/// Ce que compte une ligne d'un bloc de chroma, U et V ensemble, et le nombre de ces lignes ; 0 et 0 si la
+/// recherche s'en passe.
+fn chroma_block<P: Pixel>(search: &LevelSearch<P>) -> (usize, usize) {
+    let blk = search.blocks.blk;
+    search.rules.chroma.map_or((0, 0), |(xr, yr)| (2 * (blk / xr), blk / yr))
+}
+
+/// La fonction faite pour ces blocs, dont les pixels ont un octet, ou deux.
+fn for_blocks<P: Pixel, const PEL: usize>(
+    blk: usize,
+    (cw, ch): (usize, usize),
+    depth: Depth,
+) -> Option<RowFn<P>> {
+    if size_of::<P>() == 1 {
+        recast(kernels::for_bytes::<PEL>(blk, cw, ch)?)
+    } else {
+        recast(kernels::for_words::<PEL>(blk, cw, ch, depth)?)
+    }
+}
+
+/// Des mots de cette profondeur laissent-ils s'ajouter sur 16 bits les écarts de tout un bloc de luma, ou
+/// de chroma ? Les noyaux les prennent seize de front : chaque somme en reçoit un seizième.
+fn shallow(bs: usize, cw: usize, ch: usize, depth: Depth) -> bool {
+    (bs * bs).max(cw * ch) / 16 * depth.peak() as usize <= 0xffff
 }
 
 /// La recherche tient-elle dans ce que les noyaux supposent ? Des vecteurs prédits et comparés par
 /// leur SAD ; des coûts sur 32 bits, des coordonnées sur 15 ; et tout ce que désigne un vecteur de la
 /// fenêtre dans les plans, où ils lisent sans plus rien vérifier.
-fn ordinary(search: &LevelSearch) -> bool {
+///
+/// La plus grande SAD, d'un bloc de 32 avec toute sa chroma et sur 16 bits, reste sous 2^28 : un coût la
+/// dépasse du double au plus, et les noyaux y ajoutent trois bits.
+fn ordinary<P: Pixel>(search: &LevelSearch<P>) -> bool {
     let (rules, blocks, level) = (&search.rules, search.blocks, search.level);
     let tolls = [rules.pnew, rules.pzero, rules.pglobal];
     let small = tolls.iter().all(|toll| (0..256).contains(toll)) && (0..1 << 20).contains(&rules.lambda);
@@ -125,9 +153,10 @@ fn ordinary(search: &LevelSearch) -> bool {
 }
 
 /// Les deux plans ont la même disposition, et le second tous ses sous-plans.
-fn same_shape<const C: usize>(a: &PelPlane<C>, b: &PelPlane<C>) -> bool {
-    let shape = |p: &PelPlane<C>| (p.w, p.h, p.hpad, p.vpad, p.pitch, p.rows);
-    let whole = |p: &PelPlane<C>, n: usize| p.sub.len() >= n && p.sub[..n].iter().all(|s| s.len() >= p.pitch * p.rows);
+fn same_shape<P, const C: usize>(a: &PelPlane<P, C>, b: &PelPlane<P, C>) -> bool {
+    let shape = |p: &PelPlane<P, C>| (p.w, p.h, p.hpad, p.vpad, p.pitch, p.rows);
+    let whole =
+        |p: &PelPlane<P, C>, n: usize| p.sub.len() >= n && p.sub[..n].iter().all(|s| s.len() >= p.pitch * p.rows);
     shape(a) == shape(b) && whole(a, 1) && whole(b, b.pel * b.pel)
 }
 
@@ -138,9 +167,11 @@ fn same_shape<const C: usize>(a: &PelPlane<C>, b: &PelPlane<C>) -> bool {
 /// Toutes ces fonctions supposent que `row_search` a accepté la recherche, et que le processeur a
 /// les instructions voulues.
 trait Kernel {
+    type Pixel: Pixel;
+
     /// Prête pour le premier bloc d'une rangée, (bx, by), que l'on parcourt vers la droite si
     /// `forward`.
-    unsafe fn new(search: &LevelSearch, first: (usize, usize), forward: bool) -> Self;
+    unsafe fn new(search: &LevelSearch<Self::Pixel>, first: (usize, usize), forward: bool) -> Self;
 
     /// Le meilleur vecteur du bloc en cours, d'après celui que le niveau précédent en attend,
     /// l'amende de qui s'en éloigne, et les voisins (`LevelSearch::neighbours`). Rien si le bloc sort
@@ -162,7 +193,7 @@ trait Kernel {
 /// `row_search` a accepté cette recherche, dont `by` est une rangée ; le processeur a les
 /// instructions de `K`.
 #[inline(always)]
-unsafe fn walk<K: Kernel>(search: &mut LevelSearch, by: usize, forward: bool) {
+unsafe fn walk<K: Kernel>(search: &mut LevelSearch<K::Pixel>, by: usize, forward: bool) {
     let nbx = search.blocks.nbx;
     // SAFETY : garanti par l'appelant, comme tous les appels qui suivent.
     let mut kernel = unsafe { K::new(search, (if forward { 0 } else { nbx - 1 }, by), forward) };
@@ -193,26 +224,26 @@ unsafe fn walk<K: Kernel>(search: &mut LevelSearch, by: usize, forward: bool) {
     (search.global.x, search.global.y) = unsafe { kernel.global() };
 }
 
-/// L'éloignement du vecteur attendu, au carré, au-delà duquel un vecteur ou les points qui
-/// l'entourent feraient déborder son produit par `lambda`.
-fn farthest(lambda: i32) -> i32 {
+/// L'éloignement du vecteur attendu, au carré, au-delà duquel son produit par `lambda`, pour un vecteur ou
+/// pour les points qui l'entourent, passerait `most`.
+fn farthest(lambda: i32, most: f64) -> i32 {
     if lambda == 0 {
         return i32::MAX;
     }
-    ((f64::from(i32::MAX) / f64::from(lambda)).sqrt() - 5.0).max(0.0).powi(2) as i32
+    ((most / f64::from(lambda)).sqrt() - 5.0).max(0.0).powi(2) as i32
 }
 
-/// Les plans de la recherche, placés sur un même bloc : la luma et, si elle compte, la chroma, dont
-/// un bloc fait CW octets de large, U et V compris, sur CH lignes (0 et 0 si elle ne compte pas).
-struct Planes<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> {
-    luma: Side<1, BS, BS, BS, PEL>,
-    chroma: Option<Side<2, BS, CW, CH, PEL>>,
+/// Les plans de la recherche, placés sur un même bloc : la luma et, si elle compte, la chroma, dont une
+/// ligne d'un bloc compte CW nombres, U et V compris, et le bloc CH lignes (0 et 0 si elle ne compte pas).
+struct Planes<P, const BS: usize, const CW: usize, const CH: usize, const PEL: usize> {
+    luma: Side<P, 1, BS, BS, BS, PEL>,
+    chroma: Option<Side<P, 2, BS, CW, CH, PEL>>,
 }
 
-impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Planes<BS, CW, CH, PEL> {
+impl<P: Pixel, const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Planes<P, BS, CW, CH, PEL> {
     /// Placés sur le premier bloc d'une rangée, comme `Kernel::new`.
     #[inline(always)]
-    unsafe fn new(search: &LevelSearch, first: (usize, usize), forward: bool) -> Self {
+    unsafe fn new(search: &LevelSearch<P>, first: (usize, usize), forward: bool) -> Self {
         let (src, refp, step) = (search.src, search.refp, search.blocks.step);
         // SAFETY : ce bloc est dans les plans, dit `ordinary`.
         unsafe {
@@ -233,14 +264,14 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Planes
     }
 }
 
-/// Un de ces plans, de C octets par pixel : le bloc source, et les sous-plans où mènent les vecteurs.
-/// Les blocs font BS x BS pixels de luma, et dans ce plan W octets sur H lignes. Tous les vecteurs
+/// Un de ces plans, de C nombres par pixel : le bloc source, et les sous-plans où mènent les vecteurs.
+/// Les blocs font BS x BS pixels de luma, et dans ce plan W nombres sur H lignes. Tous les vecteurs
 /// sont ceux de la luma : le plan les réduit lui-même.
-struct Side<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize> {
+struct Side<P, const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize> {
     /// Le bloc source, et ce qui le sépare du suivant.
-    src: *const u8,
+    src: *const P,
     advance: isize,
-    planes: [*const u8; 4],
+    planes: [*const P; 4],
     pitch: usize,
     /// La place du bloc, dans l'unité des vecteurs, et ce qui la sépare de la suivante.
     x: i32,
@@ -248,7 +279,9 @@ struct Side<const C: usize, const BS: usize, const W: usize, const H: usize, con
     step: i32,
 }
 
-impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize> Side<C, BS, W, H, PEL> {
+impl<P: Pixel, const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize>
+    Side<P, C, BS, W, H, PEL>
+{
     /// Combien de pixels de luma pour un du plan, en largeur et en hauteur.
     const XR: i32 = ratio(C * BS, W);
     const YR: i32 = ratio(BS, H);
@@ -256,8 +289,8 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
     /// Placé sur le bloc (bx, by), les blocs se suivant tous les `step` pixels de luma.
     #[inline(always)]
     unsafe fn new(
-        src: &PelPlane<C>,
-        refp: &PelPlane<C>,
+        src: &PelPlane<P, C>,
+        refp: &PelPlane<P, C>,
         step: usize,
         (bx, by): (usize, usize),
         forward: bool,
@@ -287,7 +320,7 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
     /// vers zéro. Les bits bas de sa position donnent le sous-plan, les autres le pixel, comme dans
     /// `PelPlane::at`.
     #[inline(always)]
-    unsafe fn at(&self, vx: i32, vy: i32) -> *const u8 {
+    unsafe fn at(&self, vx: i32, vy: i32) -> *const P {
         let (x, y) = ((self.x + vx / Self::XR) as usize, (self.y + vy / Self::YR) as usize);
         let (mask, bits) = (PEL - 1, PEL.trailing_zeros());
         let plane = self.planes[((x & mask) | ((y & mask) << bits)) & 3];
@@ -297,7 +330,7 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
 
     /// `at(x + 2 * d, y)`, quand `p` est l'adresse que donne (x, y).
     #[inline(always)]
-    unsafe fn beside(&self, p: *const u8, x: i32, y: i32, d: usize) -> *const u8 {
+    unsafe fn beside(&self, p: *const P, x: i32, y: i32, d: usize) -> *const P {
         // SAFETY : garanti par l'appelant.
         unsafe { if Self::XR == 1 { p.add(2 / PEL * d * C) } else { self.at(x + 2 * d as i32, y) } }
     }

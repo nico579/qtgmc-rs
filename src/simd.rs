@@ -37,10 +37,19 @@ pub(crate) use inverses::{estimate_tables, rcp_estimate, rcp_newton, rsqrt_estim
 /// contient toute une boucle ne l'est pas toujours, et mieux vaut alors une fonction.
 ///
 /// Les paramètres génériques sont permis : des types, avec un trait chacun au plus
-/// (`<T: Copy, U: Copy>`), ou des constantes (`<const C: usize>`).
+/// (`<T: Copy, U: Copy>`), des constantes (`<const C: usize>`), ou l'un et l'autre
+/// (`<T: Copy, const C: usize>`).
 macro_rules! multiversion {
-    // Les deux premières règles lisent les paramètres génériques, qui ne s'écrivent pas de la même
+    // Les trois premières règles lisent les paramètres génériques, qui ne s'écrivent pas de la même
     // façon ; la dernière, la seule qui écrive quelque chose, les reçoit tels quels.
+    (
+        $(#[$m:meta])* $v:vis fn $name:ident <$g:ident: $gb:path, const $c:ident: $ct:ty>
+        ($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block
+    ) => {
+        $crate::simd::multiversion! {
+            @ [$(#[$m])* $v fn $name] [<$g: $gb, const $c: $ct>] ($($a: $t),*) [$(-> $r)?] $body
+        }
+    };
     (
         $(#[$m:meta])* $v:vis fn $name:ident <$(const $c:ident: $ct:ty),+>
         ($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block

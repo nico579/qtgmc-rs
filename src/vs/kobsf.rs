@@ -11,16 +11,17 @@
 //! et celles qui restent retrouvent leur hauteur. C'est l'ouverture de la morphologie de Georges
 //! Matheron et de Jean Serra ; la fermeture fait la même chose aux creux, dans l'ordre inverse.
 //!
-//! La différence se range dans une image où 128 tient lieu de zéro (`make_diff`) : au-dessus, la
+//! La différence se range dans une image où le milieu tient lieu de zéro (`make_diff`) : au-dessus, la
 //! moyenne a assombri, au-dessous elle a éclairci.
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 mod cascade;
 
 use super::around::{deflate, inflate, max3x3, median3x3, min3x3};
-use super::blend::make_diff;
+use super::blend::{add_back, make_diff};
+use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
 use crate::simd::multiversion;
+use std::hint::select_unpredictable;
 
 /// Ce que veut dire un réglage Rep0, Rep1 ou Rep2. Il a un ou deux chiffres : le premier dit ce
 /// qu'on efface, le second de combien ce qui reste doit déborder.
@@ -58,35 +59,34 @@ impl Strength {
 }
 
 /// `smooth`, l'image que la moyenne a rendue, réparée d'après `before`, celle qu'elle avait reçue.
-pub fn kobsf(smooth: &Plane, before: &Plane, rep: u32) -> Plane {
+pub fn kobsf<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth: Depth) -> Plane<P> {
     let how = Strength::new(rep);
     // Tous les préréglages (3 et 4) passent par là.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if how.thin == how.grow && !how.median && how.overgrow == 0 && cascade::handles(smooth.w) {
-        return cascade::kobsf(smooth, before, how.thin, how.soften);
+    if how.thin == how.grow && !how.median && how.overgrow == 0 {
+        return cascade::kobsf(smooth, before, how.thin, how.soften, depth);
     }
-    image_by_image(smooth, before, &how)
+    one_by_one(smooth, before, rep, depth)
 }
 
-/// `kobsf` avec tous les réglages, sur tout processeur : un filtre après l'autre, chacun rendant
-/// une image entière.
-fn image_by_image(smooth: &Plane, before: &Plane, how: &Strength) -> Plane {
-    let (diff, crests, hollows) = wide_changes(smooth, before, how);
+/// `kobsf` avec tous les réglages : un filtre après l'autre, chacun rendant une image entière.
+fn one_by_one<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth: Depth) -> Plane<P> {
+    let [diff, crests, hollows] = wide_changes(smooth, before, rep, depth);
     Plane::from_rows(smooth.w, smooth.h, |y, out| {
-        give_back_row(smooth.row(y), diff.row(y), crests.row(y), hollows.row(y), out)
+        give_back_row(smooth.row(y), diff.row(y), [crests.row(y)], [hollows.row(y)], out, depth)
     })
 }
 
 /// La correction seule, avant qu'on l'ajoute à `smooth`.
-pub fn kobsf_restore(smooth: &Plane, before: &Plane, rep: u32) -> Plane {
-    let (diff, crests, hollows) = wide_changes(smooth, before, &Strength::new(rep));
-    diff.zip3(&crests, &hollows, give_back)
+pub fn kobsf_restore<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth: Depth) -> Plane<P> {
+    let [diff, crests, hollows] = wide_changes(smooth, before, rep, depth);
+    diff.zip3(&crests, &hollows, |d, crest, hollow| give_back(d, crest, hollow, depth))
 }
 
 /// La différence entre `before` et `smooth`, ce que l'ouverture en laisse et ce qu'en laisse la
 /// fermeture.
-fn wide_changes(smooth: &Plane, before: &Plane, how: &Strength) -> (Plane, Plane, Plane) {
-    let diff = make_diff(before, smooth);
+fn wide_changes<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth: Depth) -> [Plane<P>; 3] {
+    let how = Strength::new(rep);
+    let diff = make_diff(before, smooth, depth);
     let (mut crests, mut hollows) = (vertical_min(&diff, how.thin), vertical_max(&diff, how.thin));
     if how.soften {
         (crests, hollows) = (deflate(&crests), inflate(&hollows));
@@ -104,37 +104,49 @@ fn wide_changes(smooth: &Plane, before: &Plane, how: &Strength) -> (Plane, Plane
         }
         _ => (crests, hollows) = (max3x3(&crests), min3x3(&hollows)),
     }
-    (diff, crests, hollows)
+    [diff, crests, hollows]
 }
 
 /// Ce qu'on rend à un pixel, où la moyenne a fait la différence `d`. Ce sont les deux expressions
 /// du script : 'x 129 < x y 128 < 128 y ? ?' avec ce que l'ouverture a laissé, puis
-/// 'x 127 > x y 128 > 128 y ? ?' avec ce qu'a laissé la fermeture.
+/// 'x 127 > x y 128 > 128 y ? ?' avec ce qu'a laissé la fermeture. Le milieu est à 128 : 129 et 127
+/// demandent seulement de quel côté l'on se trouve.
+///
+/// Au-delà de 8 bits, havsfunc multiplie ces deux bornes comme si c'étaient des grandeurs : sur 16,
+/// tout écart au milieu de moins de 385 au-dessus, ou de 129 au-dessous, passe sans être examiné. On
+/// s'en tient ici à la question.
+///
+/// `select_unpredictable` demande de calculer les deux réponses, puis d'en garder une. Avec un `if`, le
+/// compilateur voit que ces deux questions s'excluent, il en fait des aiguillages, et ne mène plus qu'un
+/// pixel à la fois : vingt fois moins vite.
 #[inline(always)]
-fn give_back(d: u8, crest: u8, hollow: u8) -> u8 {
-    let d = if d < 129 {
-        d
-    } else if crest < 128 {
-        128
-    } else {
-        crest
-    };
-    if d > 127 {
-        d
-    } else if hollow > 128 {
-        128
-    } else {
-        hollow
-    }
+fn give_back<P: Pixel>(d: P, crest: P, hollow: P, depth: Depth) -> P {
+    let middle = P::new(P::depth(depth).neutral());
+    let d = select_unpredictable(d > middle, crest.max(middle), d);
+    select_unpredictable(d < middle, hollow.min(middle), d)
 }
 
 multiversion! {
-    /// Une ligne réparée : `give_back`, ajouté à l'image (std.MergeDiff).
-    fn give_back_row(smooth: &[u8], diff: &[u8], crests: &[u8], hollows: &[u8], out: &mut [u8]) {
+    /// Une ligne réparée : `give_back`, ajouté à l'image (std.MergeDiff). Le plus clair des N lignes de
+    /// `crests`, et le plus sombre de celles de `hollows`, achèvent l'ouverture et la fermeture ; s'il
+    /// n'y en a qu'une, c'est déjà fait.
+    fn give_back_row<P: Pixel, const N: usize>(
+        smooth: &[P],
+        diff: &[P],
+        crests: [&[P]; N],
+        hollows: [&[P]; N],
+        out: &mut [P],
+        depth: Depth,
+    ) {
         let n = out.len();
-        let (s, d, c, h) = (&smooth[..n], &diff[..n], &crests[..n], &hollows[..n]);
+        let (smooth, diff) = (&smooth[..n], &diff[..n]);
+        let (crests, hollows) = (crests.map(|r| &r[..n]), hollows.map(|r| &r[..n]));
         for x in 0..n {
-            out[x] = (s[x] as i16 + give_back(d[x], c[x], h[x]) as i16 - 128).clamp(0, 255) as u8;
+            let (mut crest, mut hollow) = (crests[0][x], hollows[0][x]);
+            for i in 1..N {
+                (crest, hollow) = (crest.max(crests[i][x]), hollow.min(hollows[i][x]));
+            }
+            out[x] = add_back(smooth[x], give_back(diff[x], crest, hollow, depth), depth);
         }
     }
 }
@@ -143,16 +155,16 @@ multiversion! {
 ///
 /// Le script passe `k` fois un filtre de trois lignes, qui répète la dernière au bord : c'est la
 /// même chose.
-fn vertical_min(p: &Plane, k: usize) -> Plane {
-    vertical(p, k, u8::min)
+fn vertical_min<P: Pixel>(p: &Plane<P>, k: usize) -> Plane<P> {
+    vertical(p, k, P::min)
 }
 
 /// Le plus grand, de même.
-fn vertical_max(p: &Plane, k: usize) -> Plane {
-    vertical(p, k, u8::max)
+fn vertical_max<P: Pixel>(p: &Plane<P>, k: usize) -> Plane<P> {
+    vertical(p, k, P::max)
 }
 
-fn vertical(p: &Plane, k: usize, f: impl Fn(u8, u8) -> u8) -> Plane {
+fn vertical<P: Pixel>(p: &Plane<P>, k: usize, f: impl Fn(P, P) -> P) -> Plane<P> {
     let h = p.h;
     Plane::from_rows(p.w, h, |y, out| {
         let (lo, hi) = (y.saturating_sub(k), (y + k).min(h - 1));
@@ -165,7 +177,7 @@ fn vertical(p: &Plane, k: usize, f: impl Fn(u8, u8) -> u8) -> Plane {
 
 multiversion! {
     /// `out` = f(out, v), pixel par pixel.
-    fn fold_row(out: &mut [u8], v: &[u8], f: &impl Fn(u8, u8) -> u8) {
+    fn fold_row<P: Copy>(out: &mut [P], v: &[P], f: &impl Fn(P, P) -> P) {
         for (o, &v) in out.iter_mut().zip(v) {
             *o = f(*o, v);
         }
@@ -181,11 +193,11 @@ mod tests {
 
     /// La correction telle que havsfunc l'écrit : un filtre par ligne du script, chacun sur
     /// l'image entière.
-    fn script(smooth: &Plane, before: &Plane, rep: u32) -> Plane {
+    fn script<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth: Depth) -> Plane<P> {
         let (ed, od) = if rep < 10 { (rep, 0) } else { (rep / 10, rep % 10) };
-        let diff = make_diff(before, smooth);
-        type Filter = fn(&Plane) -> Plane;
-        let chain = |first: Filter, soften: Filter, second: Filter, [last, all]: [Filter; 2]| {
+        let diff = make_diff(before, smooth, depth);
+        type Filter<P> = fn(&Plane<P>) -> Plane<P>;
+        let chain = |first: Filter<P>, soften: Filter<P>, second: Filter<P>, [last, all]: [Filter<P>; 2]| {
             let mut c = first(&diff);
             if ed > 2 {
                 c = first(&c);
@@ -215,19 +227,32 @@ mod tests {
         };
         let c1 = chain(vmin, deflate, vmax, [inflate, max3x3]);
         let c2 = chain(vmax, inflate, vmin, [deflate, min3x3]);
-        let r1 = diff.zip(&c1, |x, y| if x < 129 { x } else if y < 128 { 128 } else { y });
-        r1.zip(&c2, |x, y| if x > 127 { x } else if y > 128 { 128 } else { y })
+        // 127, 128 et 129 : le milieu et ses deux voisins, quelle que soit la profondeur.
+        let [below, middle, above] = [-1, 0, 1].map(|v| P::new(depth.neutral() + v));
+        let r1 = diff.zip(&c1, |x, y| if x < above { x } else if y < middle { middle } else { y });
+        r1.zip(&c2, |x, y| if x > below { x } else if y > middle { middle } else { y })
     }
 
-    /// Les trois façons de réparer, `kobsf`, `image_by_image` et la correction ajoutée après coup,
-    /// rendent ce que rend le script, sur des images de toutes tailles.
+    /// Les trois façons de réparer, `kobsf`, `one_by_one` et la correction ajoutée après coup, rendent
+    /// ce que rend le script, sur des images de toutes tailles, d'un octet par pixel ou de deux.
     #[test]
     fn matches_the_script() {
+        matches_the_script_on::<u8>(8);
+        matches_the_script_on::<u16>(10);
+        matches_the_script_on::<u16>(16);
+    }
+
+    fn matches_the_script_on<P: Pixel>(bits: u32) {
+        let depth = Depth::new(bits).unwrap();
         let mut draws = Lcg(777);
         let mut noise = |w: usize, h: usize| {
-            // Des différences proches du neutre, où se jouent les expressions.
+            // Des différences proches du milieu, où se jouent les expressions.
+            let (all, few) = (1 << bits, 16 << (bits - 8));
             Plane::from_rows(w, h, |_, row| {
-                row.fill_with(|| if draws.below(4) == 0 { draws.byte() } else { 120 + draws.below(16) as u8 });
+                row.fill_with(|| {
+                    let v = if draws.below(4) == 0 { draws.below(all) } else { all * 120 / 256 + draws.below(few) };
+                    P::new(v as i32)
+                });
             })
         };
         let reps = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 21, 22, 23, 31, 42, 53, 61, 72, 83, 91, 100, 110];
@@ -237,12 +262,13 @@ mod tests {
         for (w, h) in [(1, 1), (2, 1), (1, 5), (3, 2), (5, 7), (16, 3), (33, 6)].into_iter().chain(wide) {
             let (smooth, before) = (noise(w, h), noise(w, h));
             for rep in reps {
-                let restore = script(&smooth, &before, rep);
-                assert!(kobsf_restore(&smooth, &before, rep) == restore, "correction, rep {rep}, {w}x{h}");
-                let want = merge_diff(&smooth, &restore);
-                let whole = image_by_image(&smooth, &before, &Strength::new(rep));
-                assert!(whole == want, "image par image, rep {rep}, {w}x{h}");
-                assert!(kobsf(&smooth, &before, rep) == want, "rep {rep}, {w}x{h}");
+                let restore = script(&smooth, &before, rep, depth);
+                let alone = kobsf_restore(&smooth, &before, rep, depth);
+                assert!(alone == restore, "correction, rep {rep}, {w}x{h}, {bits} bits");
+                let want = merge_diff(&smooth, &restore, depth);
+                let slow = one_by_one(&smooth, &before, rep, depth);
+                assert!(slow == want, "filtre par filtre, rep {rep}, {w}x{h}, {bits} bits");
+                assert!(kobsf(&smooth, &before, rep, depth) == want, "rep {rep}, {w}x{h}, {bits} bits");
             }
         }
     }

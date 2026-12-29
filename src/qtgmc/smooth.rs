@@ -9,10 +9,16 @@ use super::motion::Motion;
 use super::settings::Settings;
 use crate::clip::Clip;
 use crate::mvtools::SuperClip;
+use crate::pixel::Pixel;
 use crate::{fused, havs};
 
 /// La première moyenne, celle qui éteint le clignotement (TR1), et sa réparation (Rep1).
-pub fn first(edi: &SuperClip, motion: &Motion, s: &Settings, stages: &mut Stages) -> Clip {
+pub fn first<P: Pixel>(
+    edi: &SuperClip<P>,
+    motion: &Motion<P>,
+    s: &Settings,
+    stages: &mut Stages<P>,
+) -> Clip<P> {
     let smooth = if s.tr1 <= 0 { edi.clip.clone() } else { binomial(edi, s.tr1, motion, s, stages) };
     stages.keep("binomial1", &smooth);
     mend(&smooth, &edi.clip, s.rep1, s.rep_chroma)
@@ -21,7 +27,13 @@ pub fn first(edi: &SuperClip, motion: &Motion, s: &Settings, stages: &mut Stages
 /// La dernière (TR2), à parts égales et plus méfiante (ThSAD2 après ThSAD1) : l'alternance est
 /// déjà éteinte, elle emporte le grain qui reste et ce que le réaffûtage a réveillé. Et sa
 /// réparation (Rep2).
-pub fn last(image: &Clip, edi: &Clip, motion: &Motion, s: &Settings, stages: &mut Stages) -> Clip {
+pub fn last<P: Pixel>(
+    image: &Clip<P>,
+    edi: &Clip<P>,
+    motion: &Motion<P>,
+    s: &Settings,
+    stages: &mut Stages<P>,
+) -> Clip<P> {
     let calm = if s.tr2 <= 0 {
         image.clone()
     } else {
@@ -37,7 +49,13 @@ pub fn last(image: &Clip, edi: &Clip, motion: &Motion, s: &Settings, stages: &mu
 ///
 /// MDegrain donne le même poids à toutes les images qu'il moyenne. On retrouve les poids
 /// voulus en mêlant deux de ses moyennes, à une et à deux images de distance, et l'image.
-pub fn binomial(c: &SuperClip, radius: i64, motion: &Motion, s: &Settings, stages: &mut Stages) -> Clip {
+pub fn binomial<P: Pixel>(
+    c: &SuperClip<P>,
+    radius: i64,
+    motion: &Motion<P>,
+    s: &Settings,
+    stages: &mut Stages<P>,
+) -> Clip<P> {
     let near = motion.degrain(c, motion.at(1), s.th_sad1);
     stages.keep("degrain1", &near);
     if radius == 1 {
@@ -51,6 +69,6 @@ pub fn binomial(c: &SuperClip, radius: i64, motion: &Motion, s: &Settings, stage
 /// Réparer : un changement haut de quelques lignes est un clignotement guéri, on le garde ;
 /// un changement plus haut est un dégât, et l'on rend l'image d'avant la moyenne
 /// (QTGMC_KeepOnlyBobShimmerFixes). `strength`, un des réglages Rep, dit où passe la limite.
-pub fn mend(smooth: &Clip, before: &Clip, strength: i64, chroma: bool) -> Clip {
+pub fn mend<P: Pixel>(smooth: &Clip<P>, before: &Clip<P>, strength: i64, chroma: bool) -> Clip<P> {
     if strength <= 0 { smooth.clone() } else { havs::kobsf(smooth, before, strength as i32, chroma) }
 }

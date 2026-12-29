@@ -2,11 +2,15 @@
 //! huit à la fois.
 //!
 //! Un vecteur tient ici sur 32 bits : x dans les 16 du bas, y dans ceux du haut.
+//!
+//! Des blocs, ces fonctions ne connaissent que des morceaux de 32 octets, et ne font que lire et
+//! comparer. Ce qu'un morceau contient, des octets ou des mots de 16 bits, seul `Lanes` le sait.
 
-use super::{HEXAGON, Kernel, LOTS, Lot, Planes, RING, Refine, RowFn, SQUARE, Side, farthest, walk};
+use super::{HEXAGON, Kernel, LOTS, Lot, Planes, RING, Refine, RowFn, SQUARE, Side, farthest, shallow, walk};
 use crate::mvtools::Mv;
 use crate::mvtools::search::LevelSearch;
 use crate::mvtools::search::cost::Window;
+use crate::pixel::{Depth, Pixel};
 use std::arch::x86_64::*;
 
 /// Vrai si ce processeur a les instructions de cette recherche.
@@ -16,27 +20,189 @@ pub(super) fn available() -> bool {
 
 /// La recherche écrite pour des blocs de `bs` pixels de côté et leur chroma entrelacée, de `cw` octets
 /// sur `ch` lignes, ou sans chroma (0 et 0).
-pub(super) fn for_blocks<const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn> {
+pub(super) fn for_bytes<const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn> {
     Some(match (bs, cw, ch) {
-        (16, 0, 0) => search_row::<16, 8, 0, 0, 0, PEL>,
-        (16, 16, 8) => search_row::<16, 8, 16, 8, 4, PEL>,
-        (16, 16, 16) => search_row::<16, 8, 16, 16, 8, PEL>,
-        (16, 32, 16) => search_row::<16, 8, 32, 16, 16, PEL>,
-        (32, 0, 0) => search_row::<32, 32, 0, 0, 0, PEL>,
-        (32, 32, 16) => search_row::<32, 32, 32, 16, 16, PEL>,
-        (32, 32, 32) => search_row::<32, 32, 32, 32, 32, PEL>,
-        (32, 64, 32) => search_row::<32, 32, 64, 32, 64, PEL>,
+        (16, 0, 0) => search_row::<Bytes, 16, 8, 0, 0, 0, PEL>,
+        (16, 16, 8) => search_row::<Bytes, 16, 8, 16, 8, 4, PEL>,
+        (16, 16, 16) => search_row::<Bytes, 16, 8, 16, 16, 8, PEL>,
+        (16, 32, 16) => search_row::<Bytes, 16, 8, 32, 16, 16, PEL>,
+        (32, 0, 0) => search_row::<Bytes, 32, 32, 0, 0, 0, PEL>,
+        (32, 32, 16) => search_row::<Bytes, 32, 32, 32, 16, 16, PEL>,
+        (32, 32, 32) => search_row::<Bytes, 32, 32, 32, 32, 32, PEL>,
+        (32, 64, 32) => search_row::<Bytes, 32, 32, 64, 32, 64, PEL>,
         _ => return None,
     })
 }
 
+/// De même pour des pixels de deux octets, qui ont `depth` bits ; `cw` compte des mots.
+pub(super) fn for_words<const PEL: usize>(bs: usize, cw: usize, ch: usize, depth: Depth) -> Option<RowFn<u16>> {
+    if shallow(bs, cw, ch, depth) {
+        rows_of_words::<Shorts, PEL>(bs, cw, ch)
+    } else {
+        rows_of_words::<Words, PEL>(bs, cw, ch)
+    }
+}
+
+fn rows_of_words<L: Lanes<Pixel = u16>, const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn<u16>> {
+    Some(match (bs, cw, ch) {
+        (16, 0, 0) => search_row::<L, 16, 16, 0, 0, 0, PEL>,
+        (16, 16, 8) => search_row::<L, 16, 16, 16, 8, 8, PEL>,
+        (16, 16, 16) => search_row::<L, 16, 16, 16, 16, 16, PEL>,
+        (16, 32, 16) => search_row::<L, 16, 16, 32, 16, 32, PEL>,
+        (32, 0, 0) => search_row::<L, 32, 64, 0, 0, 0, PEL>,
+        (32, 32, 16) => search_row::<L, 32, 64, 32, 16, 32, PEL>,
+        (32, 32, 32) => search_row::<L, 32, 64, 32, 32, 64, PEL>,
+        (32, 64, 32) => search_row::<L, 32, 64, 64, 32, 128, PEL>,
+        _ => return None,
+    })
+}
+
+/// Ce que sont les 32 octets d'un morceau, et comment s'ajoutent leurs écarts. Une fois passés les
+/// morceaux d'un bloc, sa SAD est la somme de huit entiers de 32 bits.
+trait Lanes {
+    type Pixel: Pixel;
+
+    /// Le plus grand produit d'un éloignement par lambda que sache prendre `share`.
+    const FARTHEST: f64 = i32::MAX as f64;
+
+    /// D'où partir, avant d'ajouter les écarts de U morceaux.
+    unsafe fn start<const U: usize>() -> __m256i;
+
+    /// `acc` et l'écart de deux morceaux.
+    unsafe fn add(acc: __m256i, a: __m256i, b: __m256i) -> __m256i;
+
+    /// Les huit entiers, une fois passé le dernier morceau.
+    unsafe fn finish(acc: __m256i) -> __m256i;
+
+    /// (a · b) >> 8, voie par voie : ce que b 256es prennent à une SAD, ou l'amende d'un éloignement, que
+    /// `farthest` a borné.
+    #[inline(always)]
+    unsafe fn share(a: __m256i, b: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_srli_epi32::<8>(_mm256_mullo_epi32(a, b)) }
+    }
+
+    /// Quatre fois huit entiers, réduits à quatre sommes dans chaque moitié, qu'il reste à ajouter.
+    #[inline(always)]
+    unsafe fn four_sums(a: __m256i, b: __m256i, c: __m256i, d: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_hadd_epi32(_mm256_hadd_epi32(a, b), _mm256_hadd_epi32(c, d)) }
+    }
+}
+
+/// Des octets. psadbw ajoute leurs écarts huit par huit, en quatre entiers de 64 bits, dont la moitié
+/// haute reste nulle.
+enum Bytes {}
+
+impl Lanes for Bytes {
+    type Pixel = u8;
+
+    #[inline(always)]
+    unsafe fn start<const U: usize>() -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_setzero_si256() }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: __m256i, a: __m256i, b: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_add_epi64(acc, _mm256_sad_epu8(a, b)) }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(acc: __m256i) -> __m256i {
+        acc
+    }
+
+    #[inline(always)]
+    unsafe fn four_sums(a: __m256i, b: __m256i, c: __m256i, d: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe {
+            let ab = _mm256_or_si256(a, _mm256_slli_epi64::<32>(b));
+            let cd = _mm256_or_si256(c, _mm256_slli_epi64::<32>(d));
+            _mm256_add_epi32(_mm256_unpacklo_epi64(ab, cd), _mm256_unpackhi_epi64(ab, cd))
+        }
+    }
+}
+
+/// Des mots de 16 bits, tous utiles. Il n'y a pas pour eux de psadbw : un écart se prend dans les deux
+/// sens, et le mauvais s'arrête à zéro. pmaddwd les ajoute ensuite deux par deux, mais les croit signés :
+/// on les baisse de 32 768, et `start` l'a rendu d'avance.
+enum Words {}
+
+impl Lanes for Words {
+    type Pixel = u16;
+
+    /// Une amende sous 2^27 : ajoutée au double de la plus grande SAD, elle laisse libres trois bits.
+    const FARTHEST: f64 = (1u64 << 35) as f64;
+
+    #[inline(always)]
+    unsafe fn start<const U: usize>() -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_set1_epi32((U << 16) as i32) }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: __m256i, a: __m256i, b: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe {
+            let gap = _mm256_or_si256(_mm256_subs_epu16(a, b), _mm256_subs_epu16(b, a));
+            let gap = _mm256_xor_si256(gap, _mm256_set1_epi16(i16::MIN));
+            _mm256_add_epi32(acc, _mm256_madd_epi16(gap, _mm256_set1_epi16(1)))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(acc: __m256i) -> __m256i {
+        acc
+    }
+
+    /// Le produit d'une telle SAD peut passer 2^32 : on le prend sur 64 bits, une voie sur deux d'abord.
+    #[inline(always)]
+    unsafe fn share(a: __m256i, b: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe {
+            let odd = _mm256_mul_epu32(_mm256_srli_epi64::<32>(a), _mm256_srli_epi64::<32>(b));
+            let even = _mm256_srli_epi64::<8>(_mm256_mul_epu32(a, b));
+            _mm256_blend_epi32::<0b1010_1010>(even, _mm256_slli_epi64::<24>(odd))
+        }
+    }
+}
+
+/// Des mots assez peu profonds pour que les écarts de tout un bloc s'ajoutent sur 16 bits, ce qui coûte
+/// moitié moins. On part de -32 768, d'où pmaddwd, à la fin, les lit sans se tromper.
+enum Shorts {}
+
+impl Lanes for Shorts {
+    type Pixel = u16;
+
+    #[inline(always)]
+    unsafe fn start<const U: usize>() -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_set1_epi16(i16::MIN) }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: __m256i, a: __m256i, b: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_add_epi16(acc, _mm256_abs_epi16(_mm256_sub_epi16(a, b))) }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(acc: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_add_epi32(_mm256_madd_epi16(acc, _mm256_set1_epi16(1)), _mm256_set1_epi32(1 << 16)) }
+    }
+}
+
 /// La recherche d'une rangée, compilée pour AVX2. Les blocs font BS x BS pixels, soit LU morceaux de
-/// 32 octets ; ceux de chroma, CW octets sur CH lignes, soit CU morceaux.
+/// 32 octets ; ceux de chroma, CW nombres sur CH lignes, soit CU morceaux.
 ///
 /// # Safety
 /// AVX2 présent ; `row_search` a accepté cette recherche, dont `by` est une rangée.
 #[target_feature(enable = "avx2")]
 unsafe fn search_row<
+    L: Lanes,
     const BS: usize,
     const LU: usize,
     const CW: usize,
@@ -44,16 +210,17 @@ unsafe fn search_row<
     const CU: usize,
     const PEL: usize,
 >(
-    search: &mut LevelSearch,
+    search: &mut LevelSearch<L::Pixel>,
     by: usize,
     forward: bool,
 ) {
     // SAFETY : garanti par l'appelant.
-    unsafe { walk::<Row<BS, LU, CW, CH, CU, PEL>>(search, by, forward) }
+    unsafe { walk::<Row<L, BS, LU, CW, CH, CU, PEL>>(search, by, forward) }
 }
 
 /// Ce que la recherche garde le long d'une rangée.
 struct Row<
+    L: Lanes,
     const BS: usize,
     const LU: usize,
     const CW: usize,
@@ -61,7 +228,7 @@ struct Row<
     const CU: usize,
     const PEL: usize,
 > {
-    planes: Planes<BS, CW, CH, PEL>,
+    planes: Planes<L::Pixel, BS, CW, CH, PEL>,
     bounds: Bounds,
     /// Le mouvement d'ensemble, dans la voie 0.
     global: __m128i,
@@ -69,8 +236,7 @@ struct Row<
     first_row: bool,
     /// Ce que rend `farthest`, dans chaque voie.
     far: __m256i,
-    /// Ce que paient, en 256es de leur SAD, zéro et le mouvement d'ensemble ; puis un vecteur
-    /// nouveau, sa SAD comprise.
+    /// Ce que paient, en 256es de leur SAD, zéro et le mouvement d'ensemble ; puis un vecteur nouveau.
     tolls: __m256i,
     new: __m256i,
 }
@@ -81,11 +247,20 @@ struct Source<const LU: usize, const CU: usize> {
     chroma: Block<CU>,
 }
 
-impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const CU: usize, const PEL: usize> Kernel
-    for Row<BS, LU, CW, CH, CU, PEL>
+impl<
+    L: Lanes,
+    const BS: usize,
+    const LU: usize,
+    const CW: usize,
+    const CH: usize,
+    const CU: usize,
+    const PEL: usize,
+> Kernel for Row<L, BS, LU, CW, CH, CU, PEL>
 {
+    type Pixel = L::Pixel;
+
     #[inline(always)]
-    unsafe fn new(search: &LevelSearch, (bx, by): (usize, usize), forward: bool) -> Self {
+    unsafe fn new(search: &LevelSearch<L::Pixel>, (bx, by): (usize, usize), forward: bool) -> Self {
         let rules = &search.rules;
         // Une fois dans la première fenêtre, le mouvement d'ensemble tient sur 16 bits par axe.
         let window = search.window(bx, by);
@@ -99,9 +274,9 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
                 global: _mm_cvtsi32_si128(pair(global.x, global.y)),
                 refine: Refine::of(rules).expect("vérifié par row_search"),
                 first_row: by == 0,
-                far: _mm256_set1_epi32(farthest(rules.lambda)),
+                far: _mm256_set1_epi32(farthest(rules.lambda, L::FARTHEST)),
                 tolls: _mm256_setr_epi32(rules.pzero as i32, rules.pglobal as i32, 0, 0, 0, 0, 0, 0),
-                new: _mm256_set1_epi32(256 + rules.pnew as i32),
+                new: _mm256_set1_epi32(rules.pnew as i32),
             }
         }
     }
@@ -125,7 +300,7 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
             // autres leur éloignement : un produit par vecteur.
             let paid = _mm256_blend_epi32::<0b0000_0011>(distance, sad);
             let price = _mm256_blend_epi32::<0b0000_0111>(toll.lambda, self.tolls);
-            let best = Best::of(vectors, sad, _mm256_add_epi32(sad, share(paid, price)));
+            let best = Best::of(vectors, sad, _mm256_add_epi32(sad, L::share(paid, price)));
 
             // Tous les points que l'on essaiera autour de lui doivent tenir dans la fenêtre.
             if !self.bounds.leave(self.refine.reach(), best.v) {
@@ -149,8 +324,15 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
     }
 }
 
-impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const CU: usize, const PEL: usize>
-    Row<BS, LU, CW, CH, CU, PEL>
+impl<
+    L: Lanes,
+    const BS: usize,
+    const LU: usize,
+    const CW: usize,
+    const CH: usize,
+    const CU: usize,
+    const PEL: usize,
+> Row<L, BS, LU, CW, CH, CU, PEL>
 {
     /// Les sept vecteurs de départ, dans l'ordre de MVTools : zéro, le mouvement d'ensemble, le
     /// vecteur attendu, la médiane des voisins, et les trois voisins, dont le dernier est répété. Et
@@ -211,9 +393,9 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
             let mut todo = 0b0111_1111u32;
             while todo != 0 {
                 let j = todo.trailing_zeros() as usize & 7;
-                let mut sad = luma.sad(&source.luma, &places, j);
+                let mut sad = luma.sad::<L, LU>(&source.luma, &places, j);
                 if let Some((side, places)) = &chroma {
-                    sad = _mm256_add_epi32(sad, side.sad(&source.chroma, places, j));
+                    sad = _mm256_add_epi32(sad, side.sad::<L, CU>(&source.chroma, places, j));
                 }
                 let same = _mm256_cmpeq_epi32(start, _mm256_set1_epi32(vectors[j]));
                 sads = _mm256_blendv_epi8(sads, sum(sad), same);
@@ -231,17 +413,18 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
             let (luma, center) = (&self.planes.luma, best.v);
             if self.refine == Refine::Rings {
                 let (x, y) = unpair(center);
-                let [square, near, far] = luma.rings(&source.luma, x, y);
+                let [square, near, far] = luma.rings::<L, LU>(&source.luma, x, y);
                 let best = self.judge::<SQUARE>(toll, source, best, center, square);
                 let best = self.judge::<RING>(toll, source, best, center, near);
                 return self.judge::<{ RING + 1 }>(toll, source, best, center, far);
             }
             let mut best = best;
             if self.refine == Refine::Hexagon {
-                best = self.judge::<HEXAGON>(toll, source, best, center, luma.lot::<HEXAGON, LU>(&source.luma, center));
+                let sads = luma.lot::<L, HEXAGON, LU>(&source.luma, center);
+                best = self.judge::<HEXAGON>(toll, source, best, center, sads);
             }
             let center = best.v;
-            self.judge::<SQUARE>(toll, source, best, center, luma.lot::<SQUARE, LU>(&source.luma, center))
+            self.judge::<SQUARE>(toll, source, best, center, luma.lot::<L, SQUARE, LU>(&source.luma, center))
         }
     }
 
@@ -261,13 +444,13 @@ impl<const BS: usize, const LU: usize, const CW: usize, const CH: usize, const C
         unsafe {
             let v = around(center, LOT);
             let mut sad = luma;
-            let mut cost = _mm256_add_epi32(share(toll.distance(v), toll.lambda), share(luma, toll.new));
+            let mut cost = _mm256_add_epi32(L::share(toll.distance(v), toll.lambda), toll.taxed::<L>(luma));
             if let Some(side) = &self.planes.chroma
                 && best.beaten(cost)
             {
-                let chroma = side.lot::<LOT, CU>(&source.chroma, center);
+                let chroma = side.lot::<L, LOT, CU>(&source.chroma, center);
                 sad = _mm256_add_epi32(sad, chroma);
-                cost = _mm256_add_epi32(cost, share(chroma, toll.new));
+                cost = _mm256_add_epi32(cost, toll.taxed::<L>(chroma));
             }
             if best.beaten(cost) { Best::of(v, sad, cost) } else { best }
         }
@@ -322,7 +505,7 @@ impl Bounds {
 
 /// Ce que coûte un vecteur, les SAD connues.
 struct Toll {
-    /// Le vecteur attendu, l'amende de l'éloignement, et 256 + `pnew`, dans toutes les voies.
+    /// Le vecteur attendu, l'amende de l'éloignement, et `pnew`, dans toutes les voies.
     expected: __m256i,
     lambda: __m256i,
     new: __m256i,
@@ -337,6 +520,13 @@ impl Toll {
             let away = _mm256_sub_epi16(v, self.expected);
             _mm256_madd_epi16(away, away)
         }
+    }
+
+    /// Des SAD, avec ce qu'un vecteur nouveau paie en plus.
+    #[inline(always)]
+    unsafe fn taxed<L: Lanes>(&self, sad: __m256i) -> __m256i {
+        // SAFETY : AVX2 est présent.
+        unsafe { _mm256_add_epi32(sad, L::share(sad, self.new)) }
     }
 }
 
@@ -391,13 +581,6 @@ unsafe fn least(v: __m256i) -> __m128i {
     }
 }
 
-/// (a · b) >> 8, voie par voie, pour des produits sous 2^32.
-#[inline(always)]
-unsafe fn share(a: __m256i, b: __m256i) -> __m256i {
-    // SAFETY : AVX2 est présent.
-    unsafe { _mm256_srli_epi32::<8>(_mm256_mullo_epi32(a, b)) }
-}
-
 const fn pair(x: i32, y: i32) -> i32 {
     (x & 0xffff) | (y << 16)
 }
@@ -431,8 +614,8 @@ unsafe fn around(center: __m128i, lot: usize) -> __m256i {
     }
 }
 
-/// Un bloc source en U morceaux de 32 octets. En 16 de large, un morceau réunit deux lignes, celle du
-/// dessus dans la moitié haute : `even` les apparie à partir de la ligne 0, `odd` à partir de la
+/// Un bloc source en U morceaux de 32 octets. Quand ses lignes n'en ont que 16, un morceau en réunit deux,
+/// celle du dessus dans la moitié haute : `even` les apparie à partir de la ligne 0, `odd` à partir de la
 /// ligne 1, pour les blocs décalés d'un nombre impair de lignes (`odd[0]` réunit la dernière et la
 /// première).
 struct Block<const U: usize> {
@@ -450,32 +633,33 @@ impl<const U: usize> Block<U> {
 
     /// Le bloc en cours dans un plan.
     #[inline(always)]
-    unsafe fn load<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize>(
-        side: &Side<C, BS, W, H, PEL>,
+    unsafe fn load<P, const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize>(
+        side: &Side<P, C, BS, W, H, PEL>,
     ) -> Self {
-        const { assert!(W * H == 32 * U) };
+        let width = W * size_of::<P>();
+        const { assert!(W * H * size_of::<P>() == 32 * U) };
         // SAFETY : garanti par l'appelant.
         unsafe {
             let mut block = Block::empty();
             let (mut p, pitch) = (side.src, side.pitch);
             let mut i = 0;
             while i < U {
-                if W == 16 {
+                if width == 16 {
                     block.even[i] = two_rows(p, pitch);
                     p = advance(p, 2 * pitch);
                     i += 1;
                 } else {
                     let mut x = 0;
-                    while x < W / 32 {
-                        block.even[i + x] = _mm256_loadu_si256(p.add(32 * x) as *const __m256i);
+                    while x < width / 32 {
+                        block.even[i + x] = _mm256_loadu_si256((p as *const __m256i).add(x));
                         x += 1;
                     }
                     p = advance(p, pitch);
-                    i += W / 32;
+                    i += width / 32;
                 }
             }
             let mut i = 0;
-            while W == 16 && i < U {
+            while width == 16 && i < U {
                 block.odd[i] = _mm256_permute2x128_si256::<0x21>(block.even[i], block.even[(i + U - 1) % U]);
                 i += 1;
             }
@@ -487,60 +671,58 @@ impl<const U: usize> Block<U> {
 /// Deux lignes de 16 octets, celle de `p` dans la moitié haute. Dans cet ordre, l'adresse la plus
 /// simple va à vinserti128, qui sans cela se couperait en deux.
 #[inline(always)]
-unsafe fn two_rows(p: *const u8, pitch: usize) -> __m256i {
+unsafe fn two_rows<P>(p: *const P, pitch: usize) -> __m256i {
     // SAFETY : garanti par l'appelant.
     unsafe { _mm256_loadu2_m128i(p as *const __m128i, p.add(pitch) as *const __m128i) }
 }
 
-/// L'adresse `n` octets plus loin, sans que le compilateur sache la relier à la première : il
+/// L'adresse `n` nombres plus loin, sans que le compilateur sache la relier à la première : il
 /// tiendrait sinon une adresse par ligne, et manquerait de registres. (Clippy craint une lecture à
 /// travers `p` : le bloc est vide.)
 #[allow(clippy::pointers_in_nomem_asm_block)]
 #[inline(always)]
-fn advance(p: *const u8, n: usize) -> *const u8 {
+fn advance<P>(p: *const P, n: usize) -> *const P {
     let mut p = p.wrapping_add(n);
     // SAFETY : aucune instruction, `p` ressort inchangé.
     unsafe { std::arch::asm!("/* {0} */", inout(reg) p, options(pure, nomem, nostack, preserves_flags)) };
     p
 }
 
-/// `acc` et la SAD de deux morceaux.
-#[inline(always)]
-unsafe fn add_sad(acc: __m256i, a: __m256i, b: __m256i) -> __m256i {
-    // SAFETY : AVX2 est présent.
-    unsafe { _mm256_add_epi64(acc, _mm256_sad_epu8(a, b)) }
-}
-
-/// Les SAD d'un bloc de W octets de large contre ceux d'une même colonne : le premier commence en `p`,
-/// les autres y lignes plus bas, pour chaque bit y de DY. Quatre sommes partielles pour chacun,
-/// rangées par y.
+/// Les SAD d'un bloc de W nombres de large contre ceux d'une même colonne : le premier commence en `p`,
+/// les autres y lignes plus bas, pour chaque bit y de DY. Huit sommes partielles pour chacun, rangées
+/// par y.
 ///
 /// Deux de ces blocs ont presque toutes leurs lignes en commun, et chaque ligne n'est lue qu'une fois.
 #[inline(always)]
-unsafe fn column<const W: usize, const U: usize, const DY: u32>(
+unsafe fn column<L: Lanes, const W: usize, const U: usize, const DY: u32>(
     block: &Block<U>,
-    p: *const u8,
+    p: *const L::Pixel,
     pitch: usize,
 ) -> [__m256i; 5] {
     // SAFETY : garanti par l'appelant.
     unsafe {
-        if W == 16 { narrow_column::<U, DY>(block, p, pitch) } else { wide_column::<W, U, DY>(block, p, pitch) }
+        let acc = if W * size_of::<L::Pixel>() == 16 {
+            narrow_column::<L, U, DY>(block, p, pitch)
+        } else {
+            wide_column::<L, W, U, DY>(block, p, pitch)
+        };
+        [L::finish(acc[0]), L::finish(acc[1]), L::finish(acc[2]), L::finish(acc[3]), L::finish(acc[4])]
     }
 }
 
-/// `column` en 16 de large, où les lignes vont par paires. Un bloc qui commence sur une ligne paire a les
+/// `column` pour des lignes de 16 octets, qui vont par paires. Un bloc qui commence sur une ligne paire a les
 /// paires de la colonne ; sur une ligne impaire, les siennes les chevauchent, et sa première ligne va
 /// avec la dernière.
 #[inline(always)]
-unsafe fn narrow_column<const U: usize, const DY: u32>(
+unsafe fn narrow_column<L: Lanes, const U: usize, const DY: u32>(
     block: &Block<U>,
-    p: *const u8,
+    p: *const L::Pixel,
     pitch: usize,
 ) -> [__m256i; 5] {
     // SAFETY : garanti par l'appelant : les lignes lues vont de la première à la dernière de ces blocs.
     unsafe {
         let pairs = row_pairs(p, pitch, 2 * U + DY.ilog2() as usize);
-        let mut acc = [_mm256_setzero_si256(); 5];
+        let mut acc = [L::start::<U>(); 5];
         let mut y = 0;
         while y < 5 {
             if DY >> y & 1 == 1 {
@@ -552,7 +734,7 @@ unsafe fn narrow_column<const U: usize, const DY: u32>(
                         (_, 0) => (block.odd[0], _mm256_blend_epi32::<0b1111_0000>(pairs[first], pairs[first + U])),
                         _ => (block.odd[m], pairs[first + m]),
                     };
-                    acc[y] = add_sad(acc[y], here, there);
+                    acc[y] = L::add(acc[y], here, there);
                     m += 1;
                 }
             }
@@ -564,7 +746,7 @@ unsafe fn narrow_column<const U: usize, const DY: u32>(
 
 /// `rows` lignes de 16 octets, la première en `p`, deux par registre ; la dernière peut être seule.
 #[inline(always)]
-unsafe fn row_pairs(mut p: *const u8, pitch: usize, rows: usize) -> [__m256i; 10] {
+unsafe fn row_pairs<P>(mut p: *const P, pitch: usize, rows: usize) -> [__m256i; 10] {
     // SAFETY : garanti par l'appelant.
     unsafe {
         let zero = _mm256_setzero_si256();
@@ -586,32 +768,33 @@ unsafe fn row_pairs(mut p: *const u8, pitch: usize, rows: usize) -> [__m256i; 10
     }
 }
 
-/// `column` en 32 de large et au-delà, un registre à la fois.
+/// `column` pour des lignes de 32 octets et plus, un registre à la fois.
 #[inline(always)]
-unsafe fn wide_column<const W: usize, const U: usize, const DY: u32>(
+unsafe fn wide_column<L: Lanes, const W: usize, const U: usize, const DY: u32>(
     block: &Block<U>,
-    mut p: *const u8,
+    mut p: *const L::Pixel,
     pitch: usize,
 ) -> [__m256i; 5] {
+    let across = W * size_of::<L::Pixel>() / 32;
     // SAFETY : garanti par l'appelant : les lignes lues vont de la première à la dernière de ces blocs.
     unsafe {
-        let mut acc = [_mm256_setzero_si256(); 5];
+        let mut acc = [L::start::<U>(); 5];
         let mut m = 0;
         while m < U {
             let mut x = 0;
-            while x < W / 32 {
+            while x < across {
                 let mut y = 0;
                 while y < 5 {
                     if DY >> y & 1 == 1 {
-                        let there = _mm256_loadu_si256(p.add(y * pitch + 32 * x) as *const __m256i);
-                        acc[y] = add_sad(acc[y], block.even[m + x], there);
+                        let there = _mm256_loadu_si256((p.add(y * pitch) as *const __m256i).add(x));
+                        acc[y] = L::add(acc[y], block.even[m + x], there);
                     }
                     y += 1;
                 }
                 x += 1;
             }
             p = advance(p, pitch);
-            m += W / 32;
+            m += across;
         }
         acc
     }
@@ -623,7 +806,9 @@ struct Places {
     offset: [u32; 8],
 }
 
-impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize> Side<C, BS, W, H, PEL> {
+impl<P: Pixel, const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize>
+    Side<P, C, BS, W, H, PEL>
+{
     /// Les vecteurs réduits à la taille du plan, arrondis vers zéro.
     #[inline(always)]
     unsafe fn reduce(v: __m256i) -> __m256i {
@@ -657,54 +842,62 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
 
     /// La SAD contre le bloc en `p`.
     #[inline(always)]
-    unsafe fn one<const U: usize>(&self, block: &Block<U>, p: *const u8) -> __m256i {
+    unsafe fn one<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, p: *const P) -> __m256i {
         // SAFETY : garanti par l'appelant.
-        unsafe { column::<W, U, 1>(block, p, self.pitch)[0] }
+        unsafe { column::<L, W, U, 1>(block, p, self.pitch)[0] }
     }
 
     /// La SAD contre le bloc de rang `j`.
     #[inline(always)]
-    unsafe fn sad<const U: usize>(&self, block: &Block<U>, places: &Places, j: usize) -> __m256i {
+    unsafe fn sad<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, places: &Places, j: usize) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let plane = if PEL == 1 { self.planes[0] } else { self.planes[places.plane[j] as usize & 3] };
-            self.one(block, plane.add(places.offset[j] as usize))
+            self.one::<L, U>(block, plane.add(places.offset[j] as usize))
         }
     }
 
     /// Les SAD contre les blocs que désignent les N premiers vecteurs, les voies suivantes répétant la
     /// dernière.
     #[inline(always)]
-    unsafe fn sads<const N: usize, const U: usize>(&self, block: &Block<U>, v: __m256i) -> __m256i {
+    unsafe fn sads<L: Lanes<Pixel = P>, const N: usize, const U: usize>(
+        &self,
+        block: &Block<U>,
+        v: __m256i,
+    ) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let places = self.places(v);
             let mut acc = [_mm256_setzero_si256(); 8];
             let mut j = 0;
             while j < N {
-                acc[j] = self.sad(block, &places, j);
+                acc[j] = self.sad::<L, U>(block, &places, j);
                 j += 1;
             }
             while j < 8 {
                 acc[j] = acc[N - 1];
                 j += 1;
             }
-            sums(&acc)
+            sums::<L>(&acc)
         }
     }
 
     /// Les SAD des points du lot autour de `center`.
     #[inline(always)]
-    unsafe fn lot<const LOT: usize, const U: usize>(&self, block: &Block<U>, center: __m128i) -> __m256i {
+    unsafe fn lot<L: Lanes<Pixel = P>, const LOT: usize, const U: usize>(
+        &self,
+        block: &Block<U>,
+        center: __m128i,
+    ) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let (x, y) = unpair(center);
             match (LOT, Self::YR) {
-                (HEXAGON, 1) => self.hexagon(block, x, y),
-                (HEXAGON, _) => self.sads::<6, U>(block, around(center, LOT)),
-                (SQUARE, 1) => self.square(block, x, y),
-                (SQUARE, _) => self.small_square(block, center),
-                _ => self.sads::<8, U>(block, around(center, LOT)),
+                (HEXAGON, 1) => self.hexagon::<L, U>(block, x, y),
+                (HEXAGON, _) => self.sads::<L, 6, U>(block, around(center, LOT)),
+                (SQUARE, 1) => self.square::<L, U>(block, x, y),
+                (SQUARE, _) => self.small_square::<L, U>(block, center),
+                _ => self.sads::<L, 8, U>(block, around(center, LOT)),
             }
         }
     }
@@ -712,53 +905,55 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
     /// L'hexagone autour de (x, y). Au demi-pixel, ses points ne tombent que dans deux sous-plans, à
     /// deux pixels ou deux lignes d'écart.
     #[inline(always)]
-    unsafe fn hexagon<const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> __m256i {
+    unsafe fn hexagon<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let (side, corner) = (self.at(x - 2, y), self.at(x - 1, y - 2));
-            let (left, right) = (self.one(block, side), self.one(block, self.beside(side, x - 2, y, 2)));
-            let other = self.beside(corner, x - 1, y - 2, 1);
+            let left = self.one::<L, U>(block, side);
+            let right = self.one::<L, U>(block, self.beside(side, x - 2, y, 2));
+            let (other, pitch) = (self.beside(corner, x - 1, y - 2, 1), self.pitch);
             let (l, r) = if PEL == 2 {
-                (column::<W, U, 0b101>(block, corner, self.pitch), column::<W, U, 0b101>(block, other, self.pitch))
+                (column::<L, W, U, 0b101>(block, corner, pitch), column::<L, W, U, 0b101>(block, other, pitch))
             } else {
-                (column::<W, U, 0b10001>(block, corner, self.pitch), column::<W, U, 0b10001>(block, other, self.pitch))
+                (column::<L, W, U, 0b10001>(block, corner, pitch), column::<L, W, U, 0b10001>(block, other, pitch))
             };
             let below = 4 / PEL;
-            sums(&[left, l[below], r[below], right, r[0], l[0], l[0], l[0]])
+            sums::<L>(&[left, l[below], r[below], right, r[0], l[0], l[0], l[0]])
         }
     }
 
     /// Le premier tour de carré autour de (x, y). Au demi-pixel, ses points tombent dans trois
     /// sous-plans, à un pixel ou une ligne d'écart.
     #[inline(always)]
-    unsafe fn square<const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> __m256i {
+    unsafe fn square<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let (corner, above) = (self.at(x - 1, y - 1), self.at(x, y - 1));
             let other = self.beside(corner, x - 1, y - 1, 1);
             if PEL == 1 {
-                let l = column::<W, U, 0b111>(block, corner, self.pitch);
-                let m = column::<W, U, 0b101>(block, above, self.pitch);
-                let r = column::<W, U, 0b111>(block, other, self.pitch);
-                return sums(&[m[0], m[2], l[1], r[1], l[0], l[2], r[0], r[2]]);
+                let l = column::<L, W, U, 0b111>(block, corner, self.pitch);
+                let m = column::<L, W, U, 0b101>(block, above, self.pitch);
+                let r = column::<L, W, U, 0b111>(block, other, self.pitch);
+                return sums::<L>(&[m[0], m[2], l[1], r[1], l[0], l[2], r[0], r[2]]);
             }
-            let m = column::<W, U, 0b11>(block, above, self.pitch);
+            let m = column::<L, W, U, 0b11>(block, above, self.pitch);
             let side = self.at(x - 1, y);
-            let (left, right) = (self.one(block, side), self.one(block, self.beside(side, x - 1, y, 1)));
-            let l = column::<W, U, 0b11>(block, corner, self.pitch);
-            let r = column::<W, U, 0b11>(block, other, self.pitch);
-            sums(&[m[0], m[1], left, right, l[0], l[1], r[0], r[1]])
+            let left = self.one::<L, U>(block, side);
+            let right = self.one::<L, U>(block, self.beside(side, x - 1, y, 1));
+            let l = column::<L, W, U, 0b11>(block, corner, self.pitch);
+            let r = column::<L, W, U, 0b11>(block, other, self.pitch);
+            sums::<L>(&[m[0], m[1], left, right, l[0], l[1], r[0], r[1]])
         }
     }
 
     /// Le même tour dans un plan réduit de moitié sur les deux axes : ses huit points n'y désignent
     /// plus que quatre blocs au plus, ceux des coins, qui sont les quatre derniers.
     #[inline(always)]
-    unsafe fn small_square<const U: usize>(&self, block: &Block<U>, center: __m128i) -> __m256i {
+    unsafe fn small_square<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, center: __m128i) -> __m256i {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let v = around(center, SQUARE);
-            let sads = self.sads::<4, U>(block, _mm256_permute4x64_epi64::<0b11_10_11_10>(v));
+            let sads = self.sads::<L, 4, U>(block, _mm256_permute4x64_epi64::<0b11_10_11_10>(v));
             // Le rang du coin : 2 à droite, plus 1 en bas.
             let v = Self::reduce(v);
             let after = _mm256_cmpgt_epi16(v, _mm256_permutevar8x32_epi32(v, _mm256_set1_epi32(4)));
@@ -768,54 +963,45 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
 
     /// Au pixel entier, les deux premiers tours autour de (x, y), en trois lots.
     #[inline(always)]
-    unsafe fn rings<const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> [__m256i; 3] {
+    unsafe fn rings<L: Lanes<Pixel = P>, const U: usize>(&self, block: &Block<U>, x: i32, y: i32) -> [__m256i; 3] {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let corner = self.at(x - 2, y - 2);
             // Cinq colonnes, dont celle du milieu saute le centre : il a déjà sa SAD.
             let g = [
-                column::<W, U, 0b11111>(block, corner, self.pitch),
-                column::<W, U, 0b11111>(block, corner.add(C), self.pitch),
-                column::<W, U, 0b11011>(block, corner.add(2 * C), self.pitch),
-                column::<W, U, 0b11111>(block, corner.add(3 * C), self.pitch),
-                column::<W, U, 0b11111>(block, corner.add(4 * C), self.pitch),
+                column::<L, W, U, 0b11111>(block, corner, self.pitch),
+                column::<L, W, U, 0b11111>(block, corner.add(C), self.pitch),
+                column::<L, W, U, 0b11011>(block, corner.add(2 * C), self.pitch),
+                column::<L, W, U, 0b11111>(block, corner.add(3 * C), self.pitch),
+                column::<L, W, U, 0b11111>(block, corner.add(4 * C), self.pitch),
             ];
             [
-                sums(&[g[2][1], g[2][3], g[1][2], g[3][2], g[1][1], g[1][3], g[3][1], g[3][3]]),
-                sums(&[g[1][0], g[1][4], g[2][0], g[2][4], g[3][0], g[3][4], g[0][1], g[4][1]]),
-                sums(&[g[0][2], g[4][2], g[0][3], g[4][3], g[0][0], g[0][4], g[4][0], g[4][4]]),
+                sums::<L>(&[g[2][1], g[2][3], g[1][2], g[3][2], g[1][1], g[1][3], g[3][1], g[3][3]]),
+                sums::<L>(&[g[1][0], g[1][4], g[2][0], g[2][4], g[3][0], g[3][4], g[0][1], g[4][1]]),
+                sums::<L>(&[g[0][2], g[4][2], g[0][3], g[4][3], g[0][0], g[0][4], g[4][0], g[4][4]]),
             ]
         }
     }
 }
 
-/// Huit accumulateurs, chacun de quatre sommes sous 2^32, réduits à huit entiers dans un seul vecteur.
+/// Huit SAD, chacune en huit sommes partielles, réduites à huit entiers dans un seul vecteur.
 #[inline(always)]
-unsafe fn sums(acc: &[__m256i; 8]) -> __m256i {
+unsafe fn sums<L: Lanes>(acc: &[__m256i; 8]) -> __m256i {
     // SAFETY : AVX2 est présent.
     unsafe {
-        let (lo, hi) = (four_sums(acc[0], acc[1], acc[2], acc[3]), four_sums(acc[4], acc[5], acc[6], acc[7]));
+        let lo = L::four_sums(acc[0], acc[1], acc[2], acc[3]);
+        let hi = L::four_sums(acc[4], acc[5], acc[6], acc[7]);
         _mm256_add_epi32(_mm256_permute2x128_si256::<0x20>(lo, hi), _mm256_permute2x128_si256::<0x31>(lo, hi))
     }
 }
 
-/// Quatre accumulateurs réduits à quatre sommes dans chaque moitié, à ajouter.
-#[inline(always)]
-unsafe fn four_sums(a: __m256i, b: __m256i, c: __m256i, d: __m256i) -> __m256i {
-    // SAFETY : AVX2 est présent.
-    unsafe {
-        let ab = _mm256_or_si256(a, _mm256_slli_epi64::<32>(b));
-        let cd = _mm256_or_si256(c, _mm256_slli_epi64::<32>(d));
-        _mm256_add_epi32(_mm256_unpacklo_epi64(ab, cd), _mm256_unpackhi_epi64(ab, cd))
-    }
-}
-
-/// La somme d'un seul accumulateur, dans les huit voies.
+/// La somme des huit entiers d'un registre, dans ses huit voies.
 #[inline(always)]
 unsafe fn sum(acc: __m256i) -> __m256i {
     // SAFETY : AVX2 est présent.
     unsafe {
         let half = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256::<1>(acc));
-        _mm256_broadcastd_epi32(_mm_add_epi32(half, _mm_unpackhi_epi64(half, half)))
+        let quarter = _mm_add_epi32(half, _mm_unpackhi_epi64(half, half));
+        _mm256_broadcastd_epi32(_mm_add_epi32(quarter, _mm_shuffle_epi32::<1>(quarter)))
     }
 }

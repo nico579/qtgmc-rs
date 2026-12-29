@@ -57,39 +57,49 @@ fn sums_of_4(v: [float32x4_t; 4]) -> float32x4_t {
     vpaddq_f32(vpaddq_f32(v[0], v[1]), vpaddq_f32(v[2], v[3]))
 }
 
-/// `predict::sums`.
+/// `predict::sums`. Deux voies réunies cumulent au plus 72 pixels, ou 72 carrés : pour des octets, moins de
+/// 2^24, et tout reste exact. Avec DEEP, un carré à lui seul peut aller jusqu'à 2^32 : ils se somment en
+/// double.
 #[inline]
 #[target_feature(enable = "neon")]
-pub(super) fn sums(rows: &[&[f32]], left: usize, w: usize) -> (f64, f64) {
+pub(super) fn sums<const DEEP: bool>(rows: &[&[f32]], left: usize, w: usize) -> (f64, f64) {
     assert!(w.is_multiple_of(8));
+    let halves = |v| [vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)];
     let (mut sum, mut squares) = ([vdupq_n_f32(0.0); 2], [vdupq_n_f32(0.0); 2]);
+    let mut deep = [[vdupq_n_f64(0.0); 2]; 2];
     for row in rows {
         for v in row[left..][..w].chunks_exact(8) {
             for i in 0..2 {
                 // SAFETY : huit flottants, lus en deux fois.
                 let v = unsafe { vld1q_f32(v.as_ptr().add(4 * i)) };
                 sum[i] = vaddq_f32(sum[i], v);
-                squares[i] = vfmaq_f32(squares[i], v, v);
+                if DEEP {
+                    for (squares, v) in deep[i].iter_mut().zip(halves(v)) {
+                        *squares = vfmaq_f64(*squares, v, v);
+                    }
+                } else {
+                    squares[i] = vfmaq_f32(squares[i], v, v);
+                }
             }
         }
     }
-    // Une voie cumule au plus 36 carrés, et deux voies 72, moins de 2^24 : tout est resté exact, et la
-    // fin passe en double pour le rester.
-    let total = |[a, b]: [float32x4_t; 2]| {
-        let v = vaddq_f32(a, b);
-        vaddvq_f64(vaddq_f64(vcvt_f64_f32(vget_low_f32(v)), vcvt_high_f64_f32(v)))
-    };
-    (total(sum), total(squares))
+    let total = |[low, high]: [float64x2_t; 2]| vaddvq_f64(vaddq_f64(low, high));
+    let both = |[a, b]: [float32x4_t; 2]| halves(vaddq_f32(a, b));
+    let [[a, b], [c, d]] = deep;
+    (total(both(sum)), total(if DEEP { [vaddq_f64(a, b), vaddq_f64(c, d)] } else { both(squares) }))
 }
+
+/// Combien de fenêtres `answer` juge à la fois.
+pub(super) const GROUP: usize = 4;
 
 /// `Network::answer`, seize neurones à la fois pour les quatre fenêtres : seize sommes en registres,
 /// ce qu'il faut pour occuper quatre unités pendant les quatre cycles que dure une
 /// multiplication-addition. Chaque poids n'est lu qu'une fois.
 #[target_feature(enable = "neon")]
-pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Window; 4], out: &mut [f32]) {
+pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Window; GROUP], out: &mut [f32]) {
     let (weights, bias) = (&network.weights[..], &network.bias[..]);
     let neurons = bias.len();
-    assert!(neurons.is_multiple_of(16) && w.is_multiple_of(4) && out.len() == 4 * neurons);
+    assert!(neurons.is_multiple_of(16) && w.is_multiple_of(4) && out.len() == GROUP * neurons);
     assert!(weights.len() == rows.len() * w * neurons);
     assert!(rows.iter().all(|row| windows.iter().all(|window| window.left + w <= row.len())));
     for n in (0..neurons).step_by(16) {
@@ -110,7 +120,7 @@ pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Wi
         for (p, sums) in sums.iter().enumerate() {
             for (j, &sum) in sums.iter().enumerate() {
                 let n = n + 4 * j;
-                // SAFETY : n + 4 <= neurons, et `out` tient quatre fois `neurons`.
+                // SAFETY : n + 4 <= neurons, et `out` tient GROUP fois `neurons`.
                 unsafe {
                     let v = vfmaq_n_f32(vld1q_f32(bias.as_ptr().add(n)), sum, windows[p].inverse);
                     vst1q_f32(out.as_mut_ptr().add(p * neurons + n), v);

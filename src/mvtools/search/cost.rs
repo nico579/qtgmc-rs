@@ -9,6 +9,7 @@
 use super::measure::Measure;
 use crate::mvtools::planes::PelPlane;
 use crate::mvtools::vectors::{Blocks, Mv};
+use crate::pixel::Pixel;
 
 /// Où doivent rester les vecteurs d'un bloc, sur chaque axe, les deux bornes comprises.
 #[derive(Clone, Copy, Debug)]
@@ -21,7 +22,7 @@ impl Window {
     /// La fenêtre du bloc (bx, by) : il peut sortir de l'image, mais non de ses marges, dont chaque
     /// niveau de la pyramide ne permet plus que la moitié.
     #[inline(always)]
-    pub(super) fn new(plane: &PelPlane, level: usize, blocks: Blocks, bx: usize, by: usize) -> Window {
+    pub(super) fn new<P>(plane: &PelPlane<P>, level: usize, blocks: Blocks, bx: usize, by: usize) -> Window {
         let pel = plane.pel as i32;
         let axis = |length: usize, margin: usize, rank: usize| {
             let (margin, before) = ((margin >> level) as i32, (blocks.step * rank) as i32);
@@ -46,8 +47,8 @@ impl Window {
 }
 
 /// La recherche d'un bloc : ce qu'on y compare, ce que tout y coûte, et le meilleur vecteur trouvé.
-pub(super) struct BlockSearch<'a> {
-    pub(super) measure: Measure<'a>,
+pub(super) struct BlockSearch<'a, P = u8> {
+    pub(super) measure: Measure<'a, P>,
     /// Ce que paie un vecteur nouveau, en 256es de sa SAD.
     pnew: i64,
     window: Window,
@@ -59,8 +60,8 @@ pub(super) struct BlockSearch<'a> {
     cost: i64,
 }
 
-impl<'a> BlockSearch<'a> {
-    pub(super) fn new(measure: Measure<'a>, pnew: i64) -> Self {
+impl<'a, P: Pixel> BlockSearch<'a, P> {
+    pub(super) fn new(measure: Measure<'a, P>, pnew: i64) -> Self {
         let window = Window { x: [0; 2], y: [0; 2] };
         let (expected, best) = (Mv::default(), Mv::default());
         BlockSearch { measure, pnew, window, expected, lambda: 0, best, cost: 0 }

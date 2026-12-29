@@ -13,6 +13,7 @@ use crate::{copy_in, copy_out, guarded};
 use api::{Api, Clip, Content, Env, Filter, Map, Picture, Value, VideoInfo, api};
 use qtgmc::clip::Format;
 use qtgmc::hosted::{self, Hosted};
+use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::{Kind, Params, SETTINGS};
 use qtgmc::zimg::ChromaLoc;
@@ -132,13 +133,26 @@ fn make(api: &'static Api, env: *mut Env, args: &[Value]) -> Result<Value, Strin
     };
     let video = filter.video;
     let format = format_of(&video)?;
-    let fps = (video.fps_numerator.into(), video.fps_denominator.into());
     let p = params(api, filter, &args[1..])?;
-    let hosted = Hosted::new(format, fps, video.num_frames as usize, &p)?;
+    if format.depth == Depth::EIGHT {
+        attach::<u8>(api, filter, format, &p)?;
+    } else {
+        attach::<u16>(api, filter, format, &p)?;
+    }
     // On lit la source en avance, puis on y revient, le moment venu, pour les propriétés de l'image. Qu'AviSynth la
     // garde jusque-là : un décodeur recule mal.
     let (before, after) = hosted::reach(format, &p)?;
     unsafe { (api.set_cache_hints)(filter.child, SET_MIN_CAPACITY, (before + after + 1 + MARGIN) as c_int) };
+    let mut value = Value { kind: b'v' as c_short, size: 0, content: Content { long: 0 } };
+    unsafe { (api.set_to_clip)(&mut value, held.clip) };
+    Ok(value)
+}
+
+/// Attache au filtre la chaîne, faite pour des pixels de type `P`, et les fonctions qu'AviSynth appellera.
+fn attach<P: Pixel>(api: &'static Api, filter: &mut Filter, format: Format, p: &Params) -> Result<(), String> {
+    let video = filter.video;
+    let fps = (video.fps_numerator.into(), video.fps_denominator.into());
+    let hosted = Hosted::<P>::new(format, fps, video.num_frames as usize, p)?;
     let out = hosted.clip();
     let number = |n: u64| c_uint::try_from(n).map_err(|_| "the frame rate is out of range");
     filter.video = VideoInfo {
@@ -149,14 +163,12 @@ fn make(api: &'static Api, env: *mut Env, args: &[Value]) -> Result<Value, Strin
         num_frames: c_int::try_from(out.len()).map_err(|_| "the clip is too long")?,
         ..video
     };
-    filter.get_frame = Some(get_frame);
-    filter.get_parity = Some(get_parity);
+    filter.get_frame = Some(get_frame::<P>);
+    filter.get_parity = Some(get_parity::<P>);
     filter.set_cache_hints = Some(set_cache_hints);
-    filter.free_filter = Some(free_filter);
+    filter.free_filter = Some(free_filter::<P>);
     filter.user_data = Box::into_raw(Box::new(Chain { api, hosted, format })).cast();
-    let mut value = Value { kind: b'v' as c_short, size: 0, content: Content { long: 0 } };
-    unsafe { (api.set_to_clip)(&mut value, held.clip) };
-    Ok(value)
+    Ok(())
 }
 
 /// La forme des images. AviSynth l'écrit bit par bit.
@@ -173,19 +185,25 @@ fn format_of(video: &VideoInfo) -> Result<Format, String> {
         return Err("the clip holds separate fields: join them first, with Weave()".into());
     }
     if bits & YUV != YUV || bits & RGB_OR_ALPHA != 0 {
-        return Err("YV12, YV16, YV24 or Y8 only: convert first, with ConvertToYV16(interlaced=true)".into());
+        return Err("4:2:0, 4:2:2, 4:4:4 or gray only: convert first, with ConvertToYUV422(interlaced=true)".into());
     }
-    if bits >> 16 & 7 != 0 {
-        return Err("8 bits only: convert first, with ConvertBits(8)".into());
-    }
+    let depth = match bits >> 16 & 7 {
+        0 => 8,
+        1 => 16,
+        5 => 10,
+        6 => 12,
+        7 => 14,
+        _ => 0,
+    };
+    let depth = Depth::new(depth).ok_or("8 to 16 bits only, without fractions: convert first, with ConvertBits(16)")?;
     let (w, h) = (video.width as usize, video.height as usize);
-    let shape = |ssx, ssy, planes| Ok(Format { w, h, ssx, ssy, planes });
+    let shape = |ssx, ssy, planes| Ok(Format { w, h, ssx, ssy, planes, depth });
     match (bits & 7, bits >> 8 & 7) {
         _ if bits & ONLY_LUMA != 0 => shape(0, 0, 1),
         (0, 0) => shape(1, 1, 3),
         (0, 3) => shape(1, 0, 3),
         (3, 3) => shape(0, 0, 3),
-        _ => Err("this chroma is not supported: convert first, with ConvertToYV16(interlaced=true)".into()),
+        _ => Err("this chroma is not supported: convert first, with ConvertToYUV422(interlaced=true)".into()),
     }
 }
 
@@ -243,15 +261,15 @@ impl Lent {
 }
 
 /// La chaîne d'un filtre.
-struct Chain {
+struct Chain<P: Pixel> {
     api: &'static Api,
-    hosted: Hosted,
+    hosted: Hosted<P>,
     format: Format,
 }
 
-impl Chain {
+impl<P: Pixel> Chain<P> {
     /// L'image `n` de la source, recopiée.
-    fn source(&self, child: *mut Clip, n: usize) -> Result<Frame, String> {
+    fn source(&self, child: *mut Clip, n: usize) -> Result<Frame<P>, String> {
         let api = self.api;
         let lent = Lent::ask(api, child, n)?;
         let plane = |i: usize| {
@@ -259,7 +277,7 @@ impl Chain {
             // SAFETY : on ne lit que ce que l'image dit contenir.
             unsafe {
                 let size = ((api.get_row_size_p)(lent.picture, name), (api.get_height_p)(lent.picture, name));
-                if size != (w as c_int, h as c_int) {
+                if size != ((w * size_of::<P>()) as c_int, h as c_int) {
                     return Err(format!("source frame {n} is not the size of the clip"));
                 }
                 let (from, pitch) = ((api.get_read_ptr_p)(lent.picture, name), (api.get_pitch_p)(lent.picture, name));
@@ -306,15 +324,17 @@ impl Chain {
 /// La chaîne que nous avons attachée au filtre.
 ///
 /// # Safety
-/// Le filtre est un des nôtres. Plusieurs fils passent ici à la fois : on n'en prend pas de référence.
-unsafe fn chain<'a>(filter: *mut Filter) -> &'a Chain {
+/// Le filtre est un des nôtres, et ses pixels sont de type `P`. Plusieurs fils passent ici à la fois : on n'en prend
+/// pas de référence.
+unsafe fn chain<'a, P: Pixel>(filter: *mut Filter) -> &'a Chain<P> {
     unsafe { &*(*filter).user_data.cast() }
 }
 
-unsafe extern "C" fn get_frame(filter: *mut Filter, n: c_int) -> *mut Picture {
+unsafe extern "C" fn get_frame<P: Pixel>(filter: *mut Filter, n: c_int) -> *mut Picture {
     // SAFETY : AviSynth nous appelle avec notre filtre, et une image dont il a borné le rang.
     unsafe {
-        let (chain, child, env, video) = (chain(filter), (*filter).child, (*filter).env, &raw const (*filter).video);
+        let chain = chain::<P>(filter);
+        let (child, env, video) = ((*filter).child, (*filter).env, &raw const (*filter).video);
         match guarded(|| chain.render(child, env, video, n.max(0) as usize)) {
             // L'image est à lui, maintenant : il la rendra.
             Ok(out) => std::mem::ManuallyDrop::new(out).picture,
@@ -327,9 +347,9 @@ unsafe extern "C" fn get_frame(filter: *mut Filter, n: c_int) -> *mut Picture {
 }
 
 /// L'ordre des trames de la source, comme chez -Vit- : qui réentrelace ensuite s'y retrouve.
-unsafe extern "C" fn get_parity(filter: *mut Filter, n: c_int) -> c_int {
+unsafe extern "C" fn get_parity<P: Pixel>(filter: *mut Filter, n: c_int) -> c_int {
     unsafe {
-        let chain = chain(filter);
+        let chain = chain::<P>(filter);
         (chain.api.get_parity)((*filter).child, chain.hosted.origin(n.max(0) as usize) as c_int)
     }
 }
@@ -340,6 +360,6 @@ unsafe extern "C" fn set_cache_hints(_: *mut Filter, hint: c_int, _: c_int) -> c
     if hint == GET_MT_MODE { NICE_FILTER } else { 0 }
 }
 
-unsafe extern "C" fn free_filter(filter: *mut Filter) {
-    unsafe { drop(Box::<Chain>::from_raw((*filter).user_data.cast())) }
+unsafe extern "C" fn free_filter<P: Pixel>(filter: *mut Filter) {
+    unsafe { drop(Box::<Chain<P>>::from_raw((*filter).user_data.cast())) }
 }

@@ -14,34 +14,52 @@ use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
 
+use crate::pixel::{Depth, Pixel};
+
 /// Filtre une ligne entière. `rows` donne les six pixels que pèse chacun de ceux de `out` : la même
 /// ligne, un pixel plus loin à chaque fois, ou six lignes qui se suivent.
 #[inline(always)]
-pub(super) fn wiener(out: &mut [u8], rows: [&[u8]; 6]) {
+pub(super) fn wiener<P: Pixel>(out: &mut [P], rows: [&[P]; 6], depth: Depth) {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if kernels::handles(out.len()) {
+    if let (Some(rows), Some(out)) = (P::bytes(rows), P::bytes_mut(out))
+        && kernels::handles(out.len())
+    {
         // SAFETY : les instructions voulues sont présentes, on vient de le vérifier.
         return unsafe { kernels::wiener(out, rows) };
     }
-    wiener_base(out, rows);
+    wiener_base(out, rows, depth);
 }
 
-/// Le même filtre pour tout processeur. Seize bits suffisent : la somme va de -2 534 à 10 726.
+/// Le même filtre pour tout processeur.
+///
+/// Écrivons A, B et C les sommes des pixels du bord, des suivants et du milieu : on veut (A - 5B + 20C)/32.
+/// C'est aussi (((A - B)/4 - B + C)/4 + C)/2, et rien n'y dépasse alors 16 bits, tant que les pixels n'en
+/// ont pas plus de 13. Arrondir chaque quart au-dessous ne change pas le résultat : x264 calcule ainsi.
 #[inline(always)]
-fn wiener_base(out: &mut [u8], rows: [&[u8]; 6]) {
-    let n = out.len();
+fn wiener_base<P: Pixel>(out: &mut [P], rows: [&[P]; 6], depth: Depth) {
+    let (n, depth) = (out.len(), P::depth(depth));
     let [a, b, c, d, e, f] = rows.map(|row| &row[..n]);
-    for (i, o) in out.iter_mut().enumerate() {
-        let at = |row: &[u8]| i16::from(row[i]);
-        let sum = at(a) - 5 * at(b) + 20 * at(c) + 20 * at(d) - 5 * at(e) + at(f);
-        *o = ((sum + 16) >> 5).clamp(0, 255) as u8;
+    if depth.bits() <= 13 {
+        let peak = depth.peak() as i16;
+        for (i, o) in out.iter_mut().enumerate() {
+            let sum = |one: &[P], other: &[P]| (one[i].int() + other[i].int()) as i16;
+            let (far, near, middle) = (sum(a, f), sum(b, e), sum(c, d));
+            let quarter = ((far - near) >> 2) - near + middle;
+            *o = P::new(i32::from((((quarter >> 2) + middle + 1) >> 1).clamp(0, peak)));
+        }
+    } else {
+        for (i, o) in out.iter_mut().enumerate() {
+            let sum = |one: &[P], other: &[P]| one[i].int() + other[i].int();
+            let whole = sum(a, f) - 5 * sum(b, e) + 20 * sum(c, d);
+            *o = P::new(((whole + 16) >> 5).clamp(0, depth.peak()));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mvtools::planes::tests::random_bytes;
+    use crate::mvtools::planes::tests::random_pixels;
     use crate::mvtools::subpel::tests::wiener_naive;
     use crate::test_util::Lcg;
 
@@ -49,16 +67,23 @@ mod tests {
     /// lot, saturations comprises.
     #[test]
     fn wiener_versions_match_naive() {
-        let mut rng = Lcg(23);
+        wiener_versions_match_naive_on::<u8>(8);
+        for bits in 9..=16 {
+            wiener_versions_match_naive_on::<u16>(bits);
+        }
+    }
+
+    fn wiener_versions_match_naive_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(23), Depth::new(bits).unwrap());
         for n in (1..=100).chain([688, 720]) {
-            let rows: [Vec<u8>; 6] = std::array::from_fn(|_| random_bytes(n, &mut rng));
+            let rows: [Vec<P>; 6] = std::array::from_fn(|_| random_pixels(n, depth, &mut rng));
             let rows = rows.each_ref().map(|row| &row[..]);
-            let want: Vec<u8> = (0..n).map(|i| wiener_naive(rows.map(|row| i32::from(row[i])))).collect();
-            let (mut base, mut best) = (vec![0; n], vec![0; n]);
-            wiener_base(&mut base, rows);
-            wiener(&mut best, rows);
-            assert_eq!(base, want, "version commune, {n} pixels");
-            assert_eq!(best, want, "version choisie, {n} pixels");
+            let want: Vec<P> = (0..n).map(|i| P::new(wiener_naive(rows.map(|row| row[i].int()), depth))).collect();
+            let (mut base, mut best) = (vec![P::default(); n], vec![P::default(); n]);
+            wiener_base(&mut base, rows, depth);
+            wiener(&mut best, rows, depth);
+            assert_eq!(base, want, "version commune, {n} pixels, {bits} bits");
+            assert_eq!(best, want, "version choisie, {n} pixels, {bits} bits");
         }
     }
 }

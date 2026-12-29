@@ -13,24 +13,25 @@ use super::smooth::binomial;
 use crate::clip::{Clip, planes_of};
 use crate::fma::fma_pixel;
 use crate::havs;
+use crate::pixel::Pixel;
 
 /// `image`, rapprochée des trames de `fields` (QTGMC_ApplySourceMatch). SourceMatch compte les
 /// corrections, de une à trois.
-pub fn apply(
-    image: &Clip,
-    fields: &Fields,
-    motion: &Motion,
+pub fn apply<P: Pixel>(
+    image: &Clip<P>,
+    fields: &Fields<P>,
+    motion: &Motion<P>,
     s: &Settings,
-    stages: &mut Stages,
-) -> Result<Clip, String> {
+    stages: &mut Stages<P>,
+) -> Result<Clip<P>, String> {
     if s.tr1 > 2 || (s.source_match > 1 && s.match_tr2 > 2) {
         // havsfunc n'a de gain que pour ces rayons (`overcorrect`), et s'arrête sur les autres.
         return Err("QTGMC: SourceMatch needs TR1 and MatchTR2 between 0 and 2".into());
     }
     let all = planes_of(&image.fmt, true);
     // Les trames d'une image désentrelacée, retissées comme celles de la source.
-    let as_fields = |c: &Clip| if s.input_type == 1 { c.clone() } else { havs::reweave_progressive(c, s.tff) };
-    let smooth = |c: &Clip, radius: i64| match radius {
+    let as_fields = |c: &Clip<P>| if s.input_type == 1 { c.clone() } else { havs::reweave_progressive(c, s.tff) };
+    let smooth = |c: &Clip<P>, radius: i64| match radius {
         ..=0 => c.clone(),
         // Ces étapes-là portent les noms de celles de la chaîne : on ne les garde pas.
         _ => binomial(&motion.super_clip(c, true), radius, motion, s, &mut Stages::default()),
@@ -81,7 +82,7 @@ pub fn apply(
 ///
 /// Le gain `g` vaut 1 / (k + S·(1 - k)), où `k` est le poids de l'image présente dans la
 /// moyenne, 1/2 ou 3/8, et S = 0,5 la part de l'écart que les images voisines partagent.
-fn overcorrect(wanted: &Clip, got: &Clip, radius: i64) -> Clip {
+fn overcorrect<P: Pixel>(wanted: &Clip<P>, got: &Clip<P>, radius: i64) -> Clip<P> {
     const SIMILARITY: f64 = 0.5;
     let gain = if radius == 1 { 2.0 / (1.0 + SIMILARITY) } else { 8.0 / (3.0 + 5.0 * SIMILARITY) };
     let (more, less) = ((gain + 1.0) as f32, gain as f32);

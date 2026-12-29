@@ -11,21 +11,24 @@ The same seed gives the same cases again. They run in a child process: if a plug
 draw goes on with the next case.
 
 Left aside (see `out_of_scope`), because VapourSynth stops dead or does not give the same answer twice: grids
-of two rows of blocks, ThSCD1=0, Overlap=0 when MCompensate is used and, except with --noise, denoising. Two
-differences are intended, and are not counted as such: the port accepts a few videos that VapourSynth refuses
-(SPARED), and from InputType=1 on it takes the input for progressive, whatever its flag says.
+of two rows of blocks, ThSCD1=0, Overlap=0 when MCompensate is used and, except with --noise, denoising; above
+8 bits, FFT3DFilter after motion compensation too. Two differences are intended, and are not counted as such:
+the port accepts a few videos that VapourSynth refuses (SPARED), and from InputType=1 on it takes the input for
+progressive, whatever its flag says.
 
 With --noise, the video keeps a fixed size, that of the FFTW plans frozen in tools/fftwf-wisdom.txt, and its
 left columns are white; with --cuts, every video changes shot, and the --scene-cuts option of the port is
-judged (see tools/compare_havsfunc.py for both).
+judged; with --bits, the video has more than 8 bits, and havsfunc is corrected (see tools/compare_havsfunc.py
+for all three).
 
 Usage, with the Python of the reference environment:
     python -I tools/fuzz_havsfunc.py HAVSFUNC_DIR target/release/qtgmc.exe WORK_DIR \\
-        [--seed=1] [--count=300] [--only=17] [--noise] [--cuts]
+        [--seed=1] [--count=300] [--only=17] [--noise] [--cuts] [--bits=10]
 To replay a case, as the tool wrote it:
     ... --video="w=146 h=164 frames=2 format=420jpeg" --settings='TFF=True BlockSize=4'
 """
 import argparse
+import array
 import ctypes
 import functools
 import os
@@ -81,12 +84,17 @@ WRONG = {
 }
 
 # Ce que VapourSynth refuse et que le port accepte à dessein : une vidéo d'une
-# seule image, et SrchClipPP=1 sur une chroma de largeur impaire.
-SPARED = ("SCDetect: clip must have more than one frame", "Resize error 1027")
+# seule image, SrchClipPP=1 sur une chroma de largeur impaire, et mv.Mask au-delà
+# de 8 bits.
+SPARED = ("SCDetect: clip must have more than one frame", "Resize error 1027", "Mask: input clip must be GRAY8")
 
 # L'emplacement de la chroma que nomme chaque jeton de y4m, pour _ChromaLocation.
 # En 4:2:2 le jeton n'en dit rien, et le port la tient pour centrée.
 SITING = {"420jpeg": 1, "420mpeg2": 0, "420paldv": 2, "422": 1}
+SITES = ("left", "center", "top_left")
+# Ce que NoisePreset choisit : le débruiteur, s'il suit le mouvement, et sur combien d'images voisines.
+DENOISERS = {"Slower": ("dfttest", True, 2), "Slow": ("dfttest", True, 1), "Medium": ("dfttest", False, 1),
+             "Fast": ("fft3df", False, 1), "Faster": ("fft3df", False, 0)}
 
 
 def draw(args, n):
@@ -123,14 +131,24 @@ def draw(args, n):
     return video, kw
 
 
-def out_of_scope(video, kw, noise):
+def out_of_scope(video, kw, args):
     """Les cas où la référence s'arrête net, ou n'est pas déterministe.
 
     MVTools divise par ThSCD1 et, pour des blocs qui se recouvrent, par le nombre
     de rangées moins deux ; à Overlap=0, MCompensate relit de la mémoire non
     écrite ; mv.Mask aussi, sous la dernière rangée de blocs, quand la largeur
     est un multiple de 32 (un seul memcpy, qui se chevauche) ; le débruitage
-    dépend des plans que FFTW choisit."""
+    dépend des plans que FFTW choisit. Au-delà de 8 bits, ShowSettings écrit
+    SOvs autrement, à dessein ; et le blanc des premières colonnes ne reste pas
+    uni quand le débruitage suit le mouvement, si bien que FFT3DFilter y mêle
+    encore l'image d'avant (docs/debruiteurs.md)."""
+    noise = args.noise
+    if args.bits > 8 and noise:
+        denoiser, follows, radius = DENOISERS[kw.get("NoisePreset", "Fast")]
+        if kw.get("Denoiser", denoiser) == "fft3df" and kw.get("DenoiseMC", follows) and kw.get("NoiseTR", radius):
+            return True
+    if args.bits > 8 and kw.get("ShowSettings") and kw.get("SOvs"):
+        return True
     if kw.get("ThSCD1") == 0 or (not noise and kw.get("Preset") in ("Placebo", "Very Slow") and "NoiseProcess" not in kw):
         return True
     if kw.get("Overlap") == 0 and (kw.get("SLMode", 2) in (2, 4) or noise):
@@ -210,8 +228,8 @@ def make_plane(r, w, h, video, low, high):
     return out
 
 
-def make_video(video, noise):
-    """Les images (une liste par plan) et le clip de VapourSynth."""
+def make_video(video, args):
+    """Le clip de VapourSynth."""
     form = str(video["format"])
     fmt = {"420": vs.YUV420P8, "422": vs.YUV422P8, "444": vs.YUV444P8, "mon": vs.GRAY8}[form[:3]]
     num, den = map(int, video["rate"].split(":"))
@@ -221,11 +239,7 @@ def make_video(video, noise):
     for p in range(blank.format.num_planes):
         w = video["w"] >> (blank.format.subsampling_w if p else 0)
         h = video["h"] >> (blank.format.subsampling_h if p else 0)
-        frames = make_plane(r, w, h, video, 60 if p else 16, 200 if p else 236)
-        if noise:
-            white = 32 if p and blank.format.subsampling_w else 64
-            frames = [b"".join(b"\xff" * white + f[y * w + white:(y + 1) * w] for y in range(h)) for f in frames]
-        planes.append((w, h, frames))
+        planes.append((w, h, make_plane(r, w, h, video, 60 if p else 16, 200 if p else 236)))
 
     def fill(n, f):
         g = f.copy()
@@ -238,15 +252,36 @@ def make_video(video, noise):
     clip = core.std.ModifyFrame(blank, blank, fill)
     if form in SITING:
         clip = core.std.SetFrameProp(clip, prop="_ChromaLocation", intval=SITING[form])
-    return core.std.SetFieldBased(clip, 0 if video["flag"] == "progressive" else 2 if video["tff"] else 1), planes
+    if args.bits > 8:
+        clip = havsfunc_deep.deepen(clip, args.bits)
+    if args.noise:
+        clip = havsfunc_deep.white_left(clip)
+    return core.std.SetFieldBased(clip, 0 if video["flag"] == "progressive" else 2 if video["tff"] else 1)
 
 
-def write_y4m(video, planes, path):
+def pixels(clip):
+    """Les images d'un clip, plan après plan, sans ce que VapourSynth laisse au bout des lignes."""
+    images = []
+    for f in clip.frames(close=True):
+        planes = []
+        for p in range(clip.format.num_planes):
+            w = (f.width >> (clip.format.subsampling_w if p else 0)) * clip.format.bytes_per_sample
+            h, stride = f.height >> (clip.format.subsampling_h if p else 0), f.get_stride(p)
+            raw = ctypes.string_at(f.get_read_ptr(p), stride * (h - 1) + w)
+            planes.append(b"".join(raw[y * stride:y * stride + w] for y in range(h)))
+        images.append(b"".join(planes))
+    return images
+
+
+def write_y4m(video, clip, path):
     letter = "p" if video["flag"] == "progressive" else "t" if video["tff"] else "b"
+    token, bits = str(video["format"]), clip.format.bits_per_sample
+    if bits > 8:
+        token = f"mono{bits}" if token == "mono" else f"{token[:3]}p{bits}"
     with open(path, "wb") as f:
-        f.write(f"YUV4MPEG2 W{video['w']} H{video['h']} F{video['rate']} I{letter} A1:1 C{video['format']}\n".encode())
-        for n in range(video["frames"]):
-            f.write(b"FRAME\n" + b"".join(frames[n] for _, _, frames in planes))
+        f.write(f"YUV4MPEG2 W{video['w']} H{video['h']} F{video['rate']} I{letter} A1:1 C{token}\n".encode())
+        for image in pixels(clip):
+            f.write(b"FRAME\n" + image)
 
 
 # ---------------------------------------------------------------------------
@@ -258,15 +293,7 @@ def run_havsfunc(clip, kw):
     """(taille et cadence, images), ou (None, raison du refus)."""
     try:
         out = haf.QTGMC(clip, **kw)
-        frames = []
-        for f in out.frames(close=True):
-            planes = []
-            for p in range(out.format.num_planes):
-                w, h, stride = f.width >> (out.format.subsampling_w if p else 0), f.height >> (out.format.subsampling_h if p else 0), f.get_stride(p)
-                raw = ctypes.string_at(f.get_read_ptr(p), stride * (h - 1) + w)
-                planes.append(b"".join(raw[y * stride:y * stride + w] for y in range(h)))
-            frames.append(b"".join(planes))
-        return (out.width, out.height, out.fps.numerator, out.fps.denominator), frames
+        return (out.width, out.height, out.fps.numerator, out.fps.denominator), pixels(out)
     except Exception as e:
         return None, f"{type(e).__name__}: {e}".split("\n")[0][:230]
 
@@ -286,6 +313,8 @@ def run_port(exe, path, kw):
         head = {t[:1]: t[1:] for t in f.readline().decode().split()[1:]}
         w, h, c = int(head["W"]), int(head["H"]), head["C"]
         size = w * h if c.startswith("mono") else w * h + 2 * ((w + 1) // 2 if c[:3] in ("420", "422") else w) * ((h + 1) // 2 if c[:3] == "420" else h)
+        if c.startswith("mono") and c != "mono" or c[3:4] == "p" and c[4:].isdigit():
+            size *= 2
         frames = []
         while f.readline() == b"FRAME\n":
             frames.append(f.read(size))
@@ -295,9 +324,12 @@ def run_port(exe, path, kw):
 SAME = ("identical", "refused by both", "accepted on purpose")
 
 
-def verdict(exe, clip, path, kw):
+def verdict(args, clip, path, kw):
     """Le verdict d'un cas, et ce qui l'explique."""
-    (ref, a), (got, b) = run_havsfunc(clip, kw), run_port(exe, path, kw)
+    # Au-delà de 8 bits, le jeton de y4m ne dit rien de l'emplacement de la chroma.
+    site = clip.get_frame(0).props.get("_ChromaLocation") if args.bits > 8 else None
+    told = kw if site is None else {"ChromaLoc": SITES[site], **kw}
+    (ref, a), (got, b) = run_havsfunc(clip, kw), run_port(args.exe, path, told)
     if got is None and b.startswith(("PANIC", "STUCK")):
         return "panic", b
     if ref is None:
@@ -309,22 +341,23 @@ def verdict(exe, clip, path, kw):
     wrong = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
     if not wrong:
         return "identical", ""
-    gaps = [abs(x - y) for i in wrong for x, y in zip(a[i], b[i]) if x != y]
+    read = functools.partial(array.array, "B" if clip.format.bytes_per_sample == 1 else "H")
+    gaps = [abs(x - y) for i in wrong for x, y in zip(read(a[i]), read(b[i])) if x != y]
     return "different", f"frames {wrong} of {len(a)}, {len(gaps)} pixels, {max(gaps)} levels at most"
 
 
 def try_case(args, video, kw):
     """Calcule un cas ; s'il échoue, l'écrit avec les seuls réglages qui comptent."""
-    clip, planes = make_video(video, args.noise)
+    clip = make_video(video, args)
     path = os.path.join(args.work_dir, "fuzz_in.y4m")
-    write_y4m(video, planes, path)
-    what, why = verdict(args.exe, clip, path, kw)
+    write_y4m(video, clip, path)
+    what, why = verdict(args, clip, path, kw)
     if what in SAME:
         return what, ""
     for k in list(kw):
         fewer = {a: b for a, b in kw.items() if a != k}
-        if k != "TFF" and not out_of_scope(video, fewer, args.noise):
-            again = verdict(args.exe, clip, path, fewer)
+        if k != "TFF" and not out_of_scope(video, fewer, args):
+            again = verdict(args, clip, path, fewer)
             if again[0] == what:
                 kw, why = fewer, again[1]
     return what, f"{what}: --video='{write_out(video)}' --settings='{write_out(kw)}'\n      {why}"
@@ -340,8 +373,9 @@ def average_frames(clip, weights, scenechange=None, planes=None):
 
 def load(args):
     """VapourSynth et havsfunc, avec les plans de FFTW figés pour le débruitage."""
-    global vs, haf, core
-    sys.path.insert(0, args.havsfunc)
+    global vs, haf, havsfunc_deep, core
+    sys.path[:0] = [args.havsfunc, os.path.dirname(os.path.abspath(__file__))]
+    import havsfunc_deep
     import vapoursynth as vs
     if args.noise:
         fftw = ctypes.CDLL(os.path.join(os.path.dirname(vs.__file__), "plugins", "vsrepo", "libfftw3f-3.dll"))
@@ -349,7 +383,7 @@ def load(args):
         fftw.fftwf_make_planner_thread_safe()
         if not fftw.fftwf_import_wisdom_from_filename(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fftwf-wisdom.txt").encode()):
             sys.exit("the wisdom file was refused by FFTW")
-    import havsfunc as haf
+    haf = havsfunc_deep.load(args.havsfunc, args.bits)
     core = vs.core
     if args.noise:
         core.num_threads = 1
@@ -362,7 +396,7 @@ def child(args):
     for n in range(args.child, args.count):
         print(f"case {n}", flush=True)
         video, kw = draw(args, n)
-        what, text = ("out of scope", "") if out_of_scope(video, kw, args.noise) else try_case(args, video, kw)
+        what, text = ("out of scope", "") if out_of_scope(video, kw, args) else try_case(args, video, kw)
         if text:
             print(f"[{n}] {text}", flush=True)
         print(f"verdict {what}", flush=True)
@@ -403,6 +437,7 @@ def main():
     p.add_argument("--only", type=int, help="a single case of the draw")
     p.add_argument("--noise", action="store_true", help="draw denoising settings too")
     p.add_argument("--cuts", action="store_true", help="judge --scene-cuts, on videos that change shot")
+    p.add_argument("--bits", type=int, default=8, choices=(8, 9, 10, 12, 16), help="bits per component of the videos")
     p.add_argument("--video", help="one given case: its video")
     p.add_argument("--settings", default="TFF=True", help="one given case: its settings")
     p.add_argument("--child", type=int, help=argparse.SUPPRESS)

@@ -62,8 +62,9 @@ i3-8130U, deux cœurs), la station de travail de 2017 (Xeon E3-1505M v6, quatre 
 | havsfunc, sous VapourSynth | 29 | 65 |
 | QTGMC sous AviSynth+ | 30 | 56 |
 
-`Preset=Faster` va trois fois plus vite, et qtgmc y reste en tête. La
-[mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la refaire.
+`Preset=Faster` va trois fois plus vite, et qtgmc y reste en tête, comme sur les vidéos de 10 et de
+16 bits. La [mesure](docs/verification.md#la-vitesse) porte sur un extrait public, et chacun peut la
+refaire.
 
 **Il sait aussi partager le travail avec la carte graphique**, et les images restent les mêmes, à
 l'octet près. Ajoutez `opencl=True` : même la puce modeste du petit portable le fait aller un tiers
@@ -73,7 +74,8 @@ de la station de travail ne lui fait gagner qu'un sixième, car plus de la moiti
 processeur. Avant de lui confier le film, le programme fait passer un examen à la carte : elle doit
 rendre les pixels du processeur, et assez vite pour l'aider. Sinon il s'en passe, et le dit. [Une
 page](docs/carte-graphique.md) raconte ce qu'on lui confie, comment on sait qu'elle le fait bien, et
-ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA.
+ce qui la retient. Nous avons essayé deux puces d'Intel et une carte de NVIDIA. Elle n'a sa part que
+dans les vidéos de 8 bits, celles des cassettes, des caméscopes et des DVD.
 
 **Il dit ce qu'il fait.** Un réglage inconnu, une vidéo qu'il ne sait pas lire, un ordre des
 trames qui manque : il s'arrête, et une phrase explique quoi changer. Le [guide](docs/comprendre.md)
@@ -83,8 +85,8 @@ manque au port, ou qu'il fait autrement.
 Si QTGMC n'est qu'une étape d'une restauration plus longue, faite d'autres filtres, qu'on règle en
 regardant l'image dans une fenêtre d'aperçu, restez dans AviSynth ou VapourSynth : qtgmc [y va
 aussi](#dans-votre-logiciel-de-montage-avisynth-ou-vapoursynth). Gardez le script d'origine si votre
-vidéo a plus de 8 bits par composante, ou si votre installation marche et vous suffit. Si vous
-préférez les boutons aux commandes, [StaxRip](https://github.com/staxrip/staxrip), sous Windows, et
+installation marche et vous suffit. Si vous préférez les boutons aux commandes,
+[StaxRip](https://github.com/staxrip/staxrip), sous Windows, et
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), sous Windows, macOS et Linux, font
 tourner QTGMC pour vous. Et si vous avez une puissante carte graphique, et voulez tout lui confier,
 quitte à ne pas avoir exactement les images de QTGMC, voyez les encodeurs de rigaya,
@@ -200,6 +202,17 @@ Si votre logiciel de montage ne le lit pas, mettez `prores_ks -profile:v 3`, c'e
 la place de `ffv1 -level 3 -g 1` : la perte ne se voit pas. Comptez une cinquantaine de gigaoctets
 par heure. Le projet se règle alors sur 50 images par seconde ; s'il doit rester à 25, ajoutez
 `FPSDivisor=2` avant les deux tirets.
+
+**Une capture en 10 bits ou plus**, en ProRes ou en v210 par exemple, passe avec toutes ses nuances.
+Il faut seulement l'enregistrer dans un format qui sache les garder, ce que ne sait pas le mp4 fait
+par défaut :
+
+```
+qtgmc capture.mov capture-50p.mkv -- -c:v ffv1 -level 3 -g 1 -c:a copy
+```
+
+Une vidéo de 10 bits demande moitié plus de temps qu'une de 8, et une vidéo de 16 bits deux tiers de
+plus.
 
 **Une vidéo déjà progressive qui scintille**, parce qu'on l'a mal désentrelacée autrefois, ou
 réduite sans soin :
@@ -353,6 +366,9 @@ QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il trav
   Video > Field Dominance: Progressive*), et donnez au montage la taille de la vidéo, car Resolve y
   met le clip avant d'appliquer l'effet. Dans VEGAS Pro, choisissez *Deinterlace method: None* et
   *Resample mode: Disable* ;
+- si la vidéo a 10 bits ou davantage, cochez *16 bits* dans les réglages de l'effet. Ce que donne un
+  logiciel de montage ne laisse pas voir la profondeur du fichier, et le greffon travaillerait sur 8
+  bits ;
 - si le mouvement va et vient par saccades, les trames sont prises à l'envers : choisissez l'autre
   ordre dans le menu *Field order*. Une cassette DV demande *Bottom field first* quand le logiciel
   n'en dit rien.
@@ -369,9 +385,9 @@ quelle vitesse, et comment on sait que ses images sont justes.
 
 ## Ce qu'il ne fait pas
 
-- **Plus de 8 bits par composante.** Le programme s'arrête, et donne l'option qui fait convertir la
-  vidéo par ffmpeg. Dans AviSynth+ et VapourSynth, il faut d'abord convertir le clip ; dans un
-  logiciel de montage, le greffon s'en charge.
+- **Les nombres à virgule.** Il calcule sur des nombres entiers, de 8 à 16 bits par composante.
+  ffmpeg lui convertit les autres vidéos, et dans un logiciel de montage le greffon s'en charge ;
+  dans AviSynth+ et VapourSynth, il faut d'abord convertir le clip.
 - **Deux des réglages du bruit** : `Denoiser=knlmeanscl`, un débruiteur fait pour les cartes
   graphiques, et `NoiseDeint=generate`, qui tire un bruit au hasard, si bien que l'original lui-même
   ne rend pas deux fois le même.
@@ -390,9 +406,15 @@ leurs sorties octet par octet : 433 cas choisis, chaque réglage y ayant son tou
 seul interpolateur, NNEDI3 ; 4 200 tirés au sort, la vidéo comme les réglages. Partout où
 l'original a une réponse, le port donne la même. Les outils sont dans [`tools/`](tools), pour qui
 voudrait [refaire l'expérience](docs/verification.md). Et pour qui n'a pas VapourSynth, `cargo test`
-dessine deux petits films, les désentrelace de cinquante façons, et retrouve l'empreinte des images
-de havsfunc. Le greffon passe par les mêmes cinquante façons dans un vrai VapourSynth, sur chacune
-des cinq sortes de machines pour lesquelles nous publions.
+dessine quatre petits films, de 8, 10 et 16 bits, les désentrelace de cinquante façons, et retrouve
+l'empreinte des images de havsfunc. Le greffon passe par les mêmes cinquante façons dans un vrai
+VapourSynth, sur chacune des cinq sortes de machines pour lesquelles nous publions.
+
+Au-delà de 8 bits, l'original lui-même fait quelques erreurs : certains de ses seuils ne grandissent
+pas comme les nombres, et l'image sort un peu trop claire, ou garde presque tout son bruit. Là, le
+port ne le suit pas. On le compare à un havsfunc corrigé aux mêmes endroits, et nulle part ailleurs.
+[Une page](docs/ecarts.md#au-delà-de-8-bits) dit lesquels, et comment on sait que la correction est
+la bonne.
 
 Une nuance : certains greffons de l'original arrondissent autrement d'une famille de processeurs
 à l'autre. Le port suit leur calcul AVX2, celui de presque tous les PC, et s'y tient partout :

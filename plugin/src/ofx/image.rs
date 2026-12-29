@@ -6,6 +6,7 @@
 use super::api::{EffectSuite, Handle, OK, PropertySuite, Props};
 use super::colour::{Matrix, Sample, halve, widen};
 use qtgmc::clip::Format;
+use qtgmc::pixel::{self, Pixel};
 use qtgmc::plane::{Frame, Plane};
 use std::ptr::{null, null_mut};
 use std::slice::{from_raw_parts, from_raw_parts_mut};
@@ -31,11 +32,11 @@ pub struct Layout {
 }
 
 /// Ce que reçoit QTGMC : un point de chroma pour deux de luma, comme dans presque toutes les vidéos entrelacées.
-pub const FORMAT: Format = Format { w: 0, h: 0, ssx: 1, ssy: 0, planes: 3 };
+pub const FORMAT: Format = Format { w: 0, h: 0, ssx: 1, ssy: 0, planes: 3, depth: pixel::Depth::EIGHT };
 
 impl Layout {
-    /// La forme des images qu'on tire de celles de l'hôte. Une largeur impaire ne se partage pas en deux : on y garde
-    /// toute la chroma.
+    /// La forme des images qu'on tire de celles de l'hôte, à la profondeur près. Une largeur impaire ne se partage pas
+    /// en deux : on y garde toute la chroma.
     pub fn format(&self) -> Format {
         Format { ssx: u32::from(self.w.is_multiple_of(2)), ..FORMAT }.with_size(self.w, self.h)
     }
@@ -102,62 +103,64 @@ impl<'a> Image<'a> {
     }
 
     /// L'image en YUV, ses lignes remises de haut en bas.
-    pub fn read(&self, matrix: &Matrix) -> Frame {
+    pub fn read<P: Pixel>(&self, matrix: &Matrix) -> Frame<P> {
         match (self.layout.depth, self.layout.channels) {
-            (Depth::Byte, 3) => self.read_as::<u8, 3>(matrix),
-            (Depth::Byte, _) => self.read_as::<u8, 4>(matrix),
-            (Depth::Short, 3) => self.read_as::<u16, 3>(matrix),
-            (Depth::Short, _) => self.read_as::<u16, 4>(matrix),
-            (Depth::Float, 3) => self.read_as::<f32, 3>(matrix),
-            (Depth::Float, _) => self.read_as::<f32, 4>(matrix),
+            (Depth::Byte, 3) => self.read_as::<P, u8, 3>(matrix),
+            (Depth::Byte, _) => self.read_as::<P, u8, 4>(matrix),
+            (Depth::Short, 3) => self.read_as::<P, u16, 3>(matrix),
+            (Depth::Short, _) => self.read_as::<P, u16, 4>(matrix),
+            (Depth::Float, 3) => self.read_as::<P, f32, 3>(matrix),
+            (Depth::Float, _) => self.read_as::<P, f32, 4>(matrix),
         }
     }
 
     /// Écrit ici l'image `from`, avec les couleurs de `frame` si on en donne une, et son opacité dans tous les cas.
-    pub fn write(&self, from: &Image, frame: Option<(&Frame, &Matrix)>) -> Result<(), String> {
+    pub fn write<P: Pixel>(&self, from: &Image, frame: Option<(&Frame<P>, &Matrix)>) -> Result<(), String> {
         let (a, b) = (&self.layout, &from.layout);
         if (a.depth, a.channels) != (b.depth, b.channels) {
             return Err("the output is not in the format of the source".into());
         }
         match (a.depth, a.channels) {
-            (Depth::Byte, 3) => self.write_as::<u8, 3>(from, frame),
-            (Depth::Byte, _) => self.write_as::<u8, 4>(from, frame),
-            (Depth::Short, 3) => self.write_as::<u16, 3>(from, frame),
-            (Depth::Short, _) => self.write_as::<u16, 4>(from, frame),
-            (Depth::Float, 3) => self.write_as::<f32, 3>(from, frame),
-            (Depth::Float, _) => self.write_as::<f32, 4>(from, frame),
+            (Depth::Byte, 3) => self.write_as::<P, u8, 3>(from, frame),
+            (Depth::Byte, _) => self.write_as::<P, u8, 4>(from, frame),
+            (Depth::Short, 3) => self.write_as::<P, u16, 3>(from, frame),
+            (Depth::Short, _) => self.write_as::<P, u16, 4>(from, frame),
+            (Depth::Float, 3) => self.write_as::<P, f32, 3>(from, frame),
+            (Depth::Float, _) => self.write_as::<P, f32, 4>(from, frame),
         }
         Ok(())
     }
 
-    fn read_as<S: Sample, const N: usize>(&self, matrix: &Matrix) -> Frame {
+    fn read_as<P: Pixel, S: Sample, const N: usize>(&self, matrix: &Matrix) -> Frame<P> {
         let (format, h) = (self.layout.format(), self.layout.h);
         let (w, chroma_w) = (format.w, format.plane_dims(1).0);
-        let [mut y, mut u, mut v] = [w, chroma_w, chroma_w].map(|w| vec![0; w * h]);
-        let (mut wide_u, mut wide_v) = (vec![0; w], vec![0; w]);
-        let rows = y.chunks_exact_mut(w).zip(u.chunks_exact_mut(chroma_w)).zip(v.chunks_exact_mut(chroma_w));
-        for (line, ((y, u), v)) in rows.enumerate() {
+        let [mut y, mut u, mut v] = [w, chroma_w, chroma_w].map(|w| Plane::filled(w, h, P::default()));
+        let (mut wide_u, mut wide_v) = (vec![P::default(); w], vec![P::default(); w]);
+        let [ys, us, vs] = [&mut y, &mut u, &mut v].map(|plane| {
+            let w = plane.w;
+            plane.data_mut().chunks_exact_mut(w)
+        });
+        for (line, ((y, u), v)) in ys.zip(us).zip(vs).enumerate() {
             let from = self.row(h - 1 - line);
             if chroma_w == w {
-                matrix.read_row::<S, N>(from, [y, u, v]);
+                matrix.read_row::<P, S, N>(from, [y, u, v]);
             } else {
-                matrix.read_row::<S, N>(from, [y, &mut wide_u, &mut wide_v]);
+                matrix.read_row::<P, S, N>(from, [y, &mut wide_u, &mut wide_v]);
                 halve(&wide_u, u);
                 halve(&wide_v, v);
             }
         }
-        let planes = [(w, y), (chroma_w, u), (chroma_w, v)];
-        Frame { planes: planes.into_iter().map(|(w, plane)| Plane::from_vec(w, h, plane)).collect() }
+        Frame { planes: vec![y, u, v] }
     }
 
-    fn write_as<S: Sample, const N: usize>(&self, from: &Image, frame: Option<(&Frame, &Matrix)>) {
+    fn write_as<P: Pixel, S: Sample, const N: usize>(&self, from: &Image, frame: Option<(&Frame<P>, &Matrix)>) {
         let (to, of) = (&self.layout, &from.layout);
         // D'ordinaire les deux images se superposent. Sinon, on n'écrit que là où la source a des pixels.
         let left = to.left.max(of.left);
         let right = (to.left + to.w as i32).min(of.left + of.w as i32).max(left);
         let columns = |layout: &Layout| (left - layout.left) as usize..(right - layout.left) as usize;
         let samples = |layout: &Layout| columns(layout).start * N..columns(layout).end * N;
-        let (mut u, mut v) = (vec![0; of.w], vec![0; of.w]);
+        let (mut u, mut v) = (vec![P::default(); of.w], vec![P::default(); of.w]);
         for row in 0..to.h {
             let out = self.row_mut::<S>(row);
             out.fill(S::default());
@@ -174,7 +177,7 @@ impl<'a> Image<'a> {
                     if from.len() == wide.len() { wide.copy_from_slice(from) } else { widen(from, wide) }
                 }
                 let luma = &frame.planes[0].row(line)[columns(of)];
-                matrix.write_row::<S, N>([luma, &u[columns(of)], &v[columns(of)]], out);
+                matrix.write_row::<P, S, N>([luma, &u[columns(of)], &v[columns(of)]], out);
             }
         }
     }

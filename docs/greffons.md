@@ -67,8 +67,8 @@ les images voisines.
 
 ### Le temps
 
-QTGMC rend deux images pour une ; or, dans un montage, un effet n'a pas le droit de changer la
-cadence. L'hôte demande une image par instant du montage, et n'en veut pas d'autres.
+QTGMC rend d'ordinaire deux images pour une ; or, dans un montage, un effet n'a pas le droit de
+changer la cadence. L'hôte demande une image par instant du montage, et n'en veut pas d'autres.
 
 Mais posez une vidéo de 25 images par seconde dans un montage qui en a 50. Le logiciel montre
 chacune deux fois de suite, et appelle l'effet à chaque fois. Cela suffit : au premier appel, on
@@ -121,6 +121,11 @@ bits, ses gris sombres se confondraient. Chez Natron et chez Nuke, qui comptent 
 le greffon repasse donc par la courbe de la vidéo. Ailleurs, le menu *Light* permet de le demander,
 si le projet est réglé en lumière linéaire.
 
+Dans les nombres à virgule de l'hôte, on ne voit plus si le fichier avait huit bits ou davantage. Le
+greffon suppose qu'il en avait huit, comme presque toutes les vidéos entrelacées. Pour une capture
+de dix bits, cochez *16 bits* : sans quoi ses clartés se confondraient quatre par quatre. Pour une
+cassette, la case ne ferait qu'allonger le calcul.
+
 ### Ce qui change en amont
 
 On retouche l'étalonnage du clip, placé avant l'effet, et l'hôte ne nous en prévient pas. Nous
@@ -146,8 +151,8 @@ Un logiciel fait volontiers plusieurs copies d'un même effet, une par fil. Quan
 fichier, il en a deux, et l'une reçoit les images paires, l'autre les impaires. Chacune ayant sa
 chaîne, presque tout était calculé deux fois. Les chaînes appartiennent maintenant au greffon, et
 les copies qui regardent le même endroit du même film s'en partagent une. On rend celles qui n'ont
-pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient un
-demi-gigaoctet, et cinq fois plus en 1080i.
+pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient
+quelques centaines de mégaoctets, et cinq fois plus en 1080i.
 
 ### Qui attend qui
 
@@ -242,10 +247,10 @@ images octet par octet : les préréglages, le débruitage, `SourceMatch`, `Shut
 formats de chroma, les images demandées à l'envers, au hasard ou par vingt filtres à la fois. Aucune
 ne diffère. [`tools/check_plugin.py`](../tools/check_plugin.py) refait ensuite, sur les cinq sortes
 de machines pour lesquelles nous publions, les cinquante cas dont `cargo test` connaît les
-empreintes.
+empreintes, sur ses quatre films de 8, 10 et 16 bits.
 
 **Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
-`Prefetch`, dans l'ordre et dans le désordre. Aucune ne diffère.
+`Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
@@ -261,9 +266,9 @@ un aperçu, et rendent une image pendant que l'autre attend.
 
 ## Ce qu'il ne fait pas
 
-- **Plus de 8 bits par composante.** AviSynth+ et VapourSynth doivent d'abord convertir le clip, et
-  le message le dit. Un logiciel de montage donne des nombres à virgule, et c'est le greffon qui les
-  range sur huit bits.
+- **Les nombres à virgule**, dans AviSynth+ et VapourSynth. Il y prend les clips de 8 à 16 bits, et
+  pour les autres, le message dit quoi faire. Un logiciel de montage ne donne guère que des nombres
+  à virgule : le greffon les range sur huit bits, ou sur seize si l'on a coché *16 bits*.
 - **`EdiExt`**, qui désigne un fichier pour le programme et un clip chez havsfunc.
 - **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth et Natron. Dans un logiciel de
   montage, `FPSDivisor` est donc refusé : c'est le menu *Images* qui décide.

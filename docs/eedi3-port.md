@@ -26,8 +26,10 @@ bout à bout dans un même tampon, et c'est le début de la ligne suivante. Le p
 
 **La vérification** (`vcheck`) mélange le pixel deviné et la valeur sûre par
 `(1.0f - a) * d + a * c`, que le compilateur de la référence, GCC, transforme en `fma(1 - a, d, a·c)`.
-Cela ne change rien : avec les seuils par défaut, les seuls que QTGMC emploie, `a` est un multiple de
-1/64, et tout le calcul est exact. Le port compte donc en soixante-quatrièmes, sans virgule
+Sur 8 bits, cela ne change rien : avec les seuils par défaut, les seuls que QTGMC emploie, `a` est un
+multiple de 1/64, et tout le calcul est exact. Avec plus de bits, `a` prend des valeurs plus fines, la
+somme s'arrondit, et l'instruction compte. Le port la fait donc comme le greffon. Mais il garde `a` en
+nombre entier, en soixante-quatrièmes sur 8 bits et en parts plus petites au-delà
 (`src/eedi3/check.rs`) ; un essai le confronte à la formule du greffon.
 
 **Deux façons de prolonger l'image** coexistent, et il faut garder les deux. Pour chercher les
@@ -53,8 +55,9 @@ de cinq pixels, entre trois couples de lignes. Le port n'en fait que trois. La s
 une somme glissante, qui sert à tous les points de la ligne, et les deux voisinages supplémentaires sont
 ceux de la même direction en d'autres points, déjà calculés.
 
-Les pixels restent sur 8 bits et leurs sommes sur 16, ce qui suffit : trois voisinages de sept pixels,
-entre trois couples de lignes, font 16 065 au plus. Une direction qui sortirait de l'image reçoit un coût
+Les pixels d'une vidéo de 8 bits restent sur 8 bits et leurs sommes sur 16, ce qui suffit : trois
+voisinages de sept pixels, entre trois couples de lignes, font 16 065 au plus. Avec plus de bits, il
+en faut 16 pour les uns et 32 pour les autres. Une direction qui sortirait de l'image reçoit un coût
 infini, et aucune boucle n'a de cas particulier. Ces deux idées viennent du noyau écrit pour ARM
 (`src/eedi3/neon.rs`). Le code commun les a reprises, et un Intel qui a AVX2 y a gagné un cinquième du
 temps de toute la chaîne.

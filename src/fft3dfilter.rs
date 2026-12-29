@@ -22,18 +22,28 @@ mod window;
 
 use crate::clip::{Clip, Node, node};
 use crate::fftw::Complex;
+use crate::pixel::Pixel;
 use crate::plane::Plane;
 use blocks::{Blocks, STEP};
 
-/// FFT3DFilter(c, sigma, bt = images, planes). `sigma` est la force du bruit, en niveaux de pixel, et
-/// l'on juge une image sur une, trois ou cinq. Les plans qu'on ne demande pas passent tels quels.
-pub fn fft3dfilter(c: &Clip, sigma: f64, images: usize, planes: &[usize]) -> Result<Clip, String> {
+/// FFT3DFilter(c, sigma, bt = images, planes). `sigma` est la force du bruit, et l'on juge une image sur
+/// une, trois ou cinq. Les plans qu'on ne demande pas passent tels quels.
+///
+/// FFT3DFilter compte `sigma` en niveaux du clip, et sur 16 bits le bruit lui paraîtrait 256 fois plus
+/// fort que ce qu'on annonce : il ne retirerait rien. Ici `sigma` est en niveaux de 8 bits, comme partout
+/// dans QTGMC.
+pub fn fft3dfilter<P: Pixel>(
+    c: &Clip<P>,
+    sigma: f64,
+    images: usize,
+    planes: &[usize],
+) -> Result<Clip<P>, String> {
     if !matches!(images, 1 | 3 | 5) {
         return Err(format!("FFT3DFilter: bt={images}, expected 1, 3 or 5"));
     }
     let filter = |p: usize| planes.contains(&p).then(|| PlaneFilter::new(c, p)).transpose();
     let filters = (0..c.fmt.planes).map(filter).collect::<Result<Vec<_>, _>>()?;
-    let (source, sigma, len) = (c.clone(), sigma as f32, c.len());
+    let (source, sigma, len) = (c.clone(), sigma as f32 * c.fmt.depth.scale(1) as f32, c.len());
     Ok(Clip::new(c.fmt, c.fps, len, move |n| {
         // Aux deux bouts du clip, où il lui manquerait des voisines, une image se juge seule.
         let radius = images / 2;
@@ -57,20 +67,21 @@ struct PlaneFilter {
 }
 
 impl PlaneFilter {
-    fn new(c: &Clip, p: usize) -> Result<PlaneFilter, String> {
+    fn new<P: Pixel>(c: &Clip<P>, p: usize) -> Result<PlaneFilter, String> {
         let (w, h) = c.fmt.plane_dims(p);
         if w <= STEP || h <= STEP {
             return Err(format!("FFT3DFilter: plane {p} is too small ({w} x {h})"));
         }
-        let blocks = Blocks::new(w, h);
-        let base = if p > 0 { 128 } else { 0 };
+        let depth = c.fmt.depth;
+        let blocks = Blocks::new(w, h, depth);
+        let base = if p > 0 { depth.neutral() } else { 0 };
         let (source, cut) = (c.clone(), blocks.clone());
         let spectra = node(c.len(), move |n| cut.spectra(&source.get(n).planes[p], base));
-        Ok(PlaneFilter { blocks, spectra, flat: Blocks::flat(), base })
+        Ok(PlaneFilter { blocks, spectra, flat: Blocks::flat::<P>(depth), base })
     }
 
     /// Le plan de l'image n, débruité avec l'aide des `radius` images d'avant et d'après.
-    fn plane(&self, n: usize, radius: usize, sigma: f32) -> Plane {
+    fn plane<P: Pixel>(&self, n: usize, radius: usize, sigma: f32) -> Plane<P> {
         let spectra: Vec<_> = (n - radius..=n + radius).map(|n| self.spectra.get(n)).collect();
         self.blocks.join(wiener::clean(&spectra, &self.flat, sigma), self.base)
     }
@@ -80,6 +91,7 @@ impl PlaneFilter {
 mod tests {
     use super::*;
     use crate::clip::Format;
+    use crate::pixel::Depth;
     use crate::plane::Frame;
     use crate::test_util::{Fnv, Lcg};
 
@@ -88,7 +100,7 @@ mod tests {
     /// gauche y cache le défaut de FFT3DFilter R2 (docs/debruiteurs.md).
     #[test]
     fn fft3dfilter_matches_vapoursynth() {
-        let fmt = Format { w: 112, h: 96, ssx: 1, ssy: 1, planes: 3 };
+        let fmt = Format { w: 112, h: 96, ssx: 1, ssy: 1, planes: 3, depth: Depth::EIGHT };
         let mut draws = Lcg(77);
         let mut plane = |n: usize, p: usize| {
             let (w, h) = fmt.plane_dims(p);

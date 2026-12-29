@@ -226,6 +226,13 @@ Why stop at 255? Because a number from 0 to 255 fits in one **byte**, the smalle
 machine ordinarily handles. A picture from a tape has about four hundred thousand pixels; there
 are fifty pictures a second. One understands why we are fond of small boxes.
 
+Yet they are sometimes too small. An evening sky darkens so slowly that it may have only a few of
+these numbers to itself, and one sees steps in it. A byte is made of eight **bits**, eight digits
+that are worth 0 or 1. With ten bits instead of eight, as good equipment gives, there are 1,024
+degrees of brightness from black to white; with sixteen, 65,536. The steps are no longer to be seen,
+and each pixel takes two bytes. The program treats these videos like the others, in more time, and
+here we shall keep to the scale from 0 to 255.
+
 ### Brightness and colour, kept apart
 
 Colour asks for two more numbers. One might think that red, green and blue are then stored;
@@ -823,7 +830,8 @@ nearly all of them will stand waiting.
 Our chain holds both kinds of work. NNEDI3 guesses each pixel by itself, asking nothing of the others:
 that is a matter for the crowd. The search from place to place goes from one square to the next, and
 each starts from what the last one found: that is one for the craftsman. With the setting
-`opencl=True`, the program shares the work in just that way, and the two go on at the same time.
+`opencl=True`, the program shares the work in just that way, and the two go on at the same time. It
+does so for videos of eight bits only; with the others, the craftsman keeps everything.
 [OpenCL](https://www.khronos.org/opencl/) is the language that all these chips have in common; Apple
 proposed it in 2008.
 
@@ -873,8 +881,8 @@ more in several thousand trials. What the program cannot do, and what it does di
 purpose, is written in [`ecarts.md`](ecarts.md), in French.
 
 Lastly, everyone had to be able to make sure of it at home, without installing the original
-scripts. So the repository knows how to draw two little films, always the same, and keeps the
-fingerprint of the pictures they must give in fifty ways: sixteen characters computed from all
+scripts. So the repository knows how to draw four little films, always the same, and keeps the
+fingerprint of the pictures they must give in fifty ways: eight characters computed from all
 their bytes, which change altogether if a single pixel differs. One command is enough,
 `cargo test`, and GitHub runs it again on five kinds of machines at every change of the program.
 
@@ -989,6 +997,7 @@ are those named by the programs themselves; the other names and the dates can be
 
 - **ARM**: the family of processors of recent Macs and of telephones, which has its own
   language.
+- **Bit**: a digit that is worth 0 or 1. Eight bits make a byte.
 - **Bob**: doubling the lines of each field to make a whole picture of it. One goes from
   twenty-five pictures a second to fifty.
 - **Byte**: a box of memory, holding a number from 0 to 255.

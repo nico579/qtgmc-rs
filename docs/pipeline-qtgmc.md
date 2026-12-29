@@ -227,8 +227,9 @@ structure vient de ces briques, pas de l'algorithme.
   pondéré calcule la même chose.
 - Le flou gaussien est un redimensionnement détourné (vers w+ε), le maximum vertical un
   Maximum à masque de coordonnées.
-- Les différences signées sont stockées en 8 bits décalées de 128 (MakeDiff, MergeDiff).
-  Le long de la chaîne, l'image est arrondie à 8 bits une vingtaine de fois.
+- Les différences signées sont stockées comme des pixels, décalées du milieu, 128 sur 8 bits
+  (MakeDiff, MergeDiff). Le long de la chaîne, l'image est arrondie à un niveau entier une
+  vingtaine de fois.
 - Le résultat d'une expression dépend du processeur. Le compilateur de std.Expr de
   VapourSynth R76 réordonne les formules et fusionne `a + b*c` en une instruction FMA
   quand le processeur la connaît : le réaffûtage `x + (x - y)·k` n'y est arrondi qu'une
@@ -334,8 +335,8 @@ la référence :
 
 Le port a suivi une partie de ce programme, sous une contrainte plus stricte que « aux
 arrondis près » : sa sortie reste identique, octet pour octet, à celle de havsfunc.
-Chacun des arrondis à 8 bits de la référence doit donc se retrouver à sa place, et le
-calcul en flottant avec un seul arrondi, qui changerait des pixels, est exclu. Restent le
+Chacun des arrondis de la référence à un niveau entier doit donc se retrouver à sa place, et
+le calcul en flottant avec un seul arrondi, qui changerait des pixels, est exclu. Restent le
 nombre de fois qu'on parcourt la mémoire, le travail fait pour rien et les instructions
 employées.
 
@@ -390,10 +391,12 @@ MAnalyse a besoin ensuite, et les libérait tous à la fin. Le tas de Windows re
 ces blocs au système, et la passe suivante les reprenait page par page, à quelque 3 µs le
 défaut de page : MSuper y perdait près de la moitié de son temps. Le pipeline, lui, n'en
 paie presque pas, parce que son cache libère une image quand il en crée une autre et que
-le tas recycle la mémoire. On le vérifie en comptant : 197 000 défauts de page pour
-50 images de la capture, 200 000 pour 200, la montée vers la mémoire de pointe et rien de
-plus. Le banc remplace désormais chaque super clip par celui de la passe suivante, comme
-le cache. VapourSynth recycle de même les images de ses filtres : la comparaison est juste.
+le tas recycle la mémoire. (Celle des petites images, du moins : les grandes ont mené plus
+tard à [la réserve](#la-réserve-de-mémoire).) On le vérifie en comptant : 197 000 défauts
+de page pour 50 images de la capture, 200 000 pour 200, la montée vers la mémoire de pointe
+et rien de plus. Le banc remplace désormais chaque super clip par celui de la passe suivante,
+comme le cache. VapourSynth recycle de même les images de ses filtres : la comparaison est
+juste.
 
 En millisecondes, sur un fil, pour les douze images (MAnalyse : vingt appels à l'écart 1,
 seize à l'écart 2), les deux bancs passés l'un après l'autre :
@@ -910,6 +913,74 @@ blocs chevauchés. Désormais, une image d'un autre graphe attend que celles du 
 soient toutes remises, et le premier rend sa mémoire avant que le second ne remplisse la
 sienne. Le pic tombe à 685 Mo, 689 derrière ffmpeg, soit la fenêtre de lecture de plus
 que le fichier, et le temps ne bouge pas (32,34 s contre 32,35 par l'entrée standard).
+
+### La réserve de mémoire
+
+Chaque étape gardait ses 24 derniers résultats, sur toutes les machines. C'est ce qu'il faut
+à celle qui mène 24 images de front. Un portable de quatre fils en mène huit, et deux
+résultats sur trois dormaient là pour rien. Tant que les pixels tenaient sur un octet, cela
+ne gênait guère : un demi-gigaoctet pour une cassette. Mais un pixel de 16 bits en pèse
+deux, une image de 1080i compte cinq fois plus de pixels, et les deux ensemble auraient pris
+plus de six gigaoctets.
+
+Combien en garder ? Autant qu'on mène d'images de front, car chacune en est à un autre point
+du calcul : deux par fil, donc huit sur ce portable. À six, l'étape a déjà oublié ce qu'on
+lui redemande, il faut le refaire, et le film prend presque deux fois plus de temps. À huit,
+avec `Preset=Slower` ou `Preset=Faster`, plus rien ne se calcule deux fois. Il en va de même
+de seize résultats sur huit fils, et de vingt-quatre sur douze.
+
+Certains réglages regardent plus loin, et un logiciel de montage peut mener plus d'images de
+front que nous. L'étape ne le sait pas d'avance, mais elle l'apprend, comme les caches de
+VapourSynth. Elle retient le rang des résultats qu'elle oublie. Qu'on lui en redemande un, et
+elle voit combien il fallait en garder pour l'avoir encore : elle les garde désormais, jusqu'à
+24. La leçon ne coûte que quelques résultats refaits, au début du film.
+
+La mémoire était divisée par trois, mais le film prenait de 3 à 7 % de temps en plus, et ce
+n'était pas dans nos noyaux. C'était encore le système. Sur 400 images, les défauts de page
+passaient de 130 000 à 416 000. On a dit plus haut que le pipeline n'en payait presque pas,
+parce que le tas recycle la mémoire : ce n'était vrai que d'une petite image, et tant que
+beaucoup d'autres restaient en vie. Au-delà d'un mégaoctet, le tas de Windows ne recycle
+rien : il [demande chaque bloc au système][heapcreate], et le lui rend aussitôt libéré. La
+luma d'une image de 1080i en fait deux. Un huitième du temps du processeur y passait, dans
+les versions publiées comme dans celle-ci.
+
+Le remède est connu, et les logiciels de vidéo l'ont presque tous. ffmpeg a son
+[AVBufferPool][avbufferpool], dont la documentation donne justement les images pour exemple,
+et VapourSynth son MemoryUse. Le port a maintenant `src/pool.rs`. La mémoire d'un plan
+qu'on oublie ne retourne plus au système : elle attend, et le prochain plan de la même
+taille s'y écrit. La réserve garde moins d'un quart de ce qui sert. Quand un film finit,
+elle se vide donc avec lui, et le logiciel de montage qui tenait le greffon retrouve sa
+place.
+
+Voici le match de football de [`verification.md`](verification.md), sur le même portable.
+Les deux programmes sont passés à tour de rôle, et l'on garde le meilleur de six passages.
+Le premier nombre est celui d'avant, le second celui de maintenant :
+
+| Réglages | Bits | Images | Mémoire (Mo) | Défauts de page | Temps (s) |
+|---|---|---|---|---|---|
+| ordinaires (`Preset=Slower`) | 8 | 400 | 504 et 168 | 133 000 et 44 000 | 10,42 et 10,04 |
+| | 16 | 100 | 1 007 et 328 | 293 000 et 86 000 | 4,76 et 4,42 |
+| `Preset=Faster` | 8 | 800 | 228 et 77 | 60 000 et 21 000 | 4,04 et 3,98 |
+| | 16 | 100 | 453 et 151 | 119 000 et 41 000 | 1,61 et 1,49 |
+
+Avec huit fils au lieu de quatre, le premier de ces films prend 331 Mo, et 496 avec douze : la
+mémoire suit le nombre d'images menées de front.
+
+Elle suit aussi leur taille, et c'est en haute définition qu'on y gagne le plus. Un film 1080i
+de 8 bits prenait 2,5 Go avec les réglages ordinaires, il en prend 0,83 ; le même en 16 bits
+en prenait 5, il en prend 1,7. Ce portable n'aurait pas pu mener l'essai sans gêner tout le
+reste : on l'a confié aux machines de GitHub, sous Linux et sous Windows, avec quatre fils
+chacune. Le calcul y finit de 4 à 15 % plus tôt.
+
+Il ne reste que les pages qu'on touche pour la première fois. Les spectres de FFT3DFilter,
+dont se servent les deux préréglages les plus lents, ne passent pas par la réserve : ce ne
+sont pas des plans, et l'on n'y gagnerait qu'un ou deux centièmes. Quant à arrondir la
+taille des blocs, ou à décaler leurs débuts pour que deux plans ne se disputent pas les
+mêmes places du cache, le calcul y perdait dans le premier cas, et n'y gagnait rien dans le
+second.
+
+[heapcreate]: https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapcreate
+[avbufferpool]: https://ffmpeg.org/doxygen/trunk/group__lavu__bufferpool.html
 
 ## La détection de changement de scène
 

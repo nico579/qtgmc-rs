@@ -6,11 +6,12 @@
 //! deux : l'une reçoit les images paires, l'autre les impaires. Si chacune avait sa chaîne, presque tout serait calculé
 //! deux fois. Elles se la partagent donc, et l'une trouve tout prêt ce qu'a déjà fait l'autre.
 //!
-//! Et puis un montage compte parfois cent clips, quand une chaîne tient un demi-gigaoctet, ou plusieurs en haute
-//! définition. On ne garde que celles dont on se sert.
+//! Et puis un montage compte parfois cent clips, quand une chaîne tient quelques centaines de mégaoctets, et cinq fois
+//! plus en 1080i. On ne garde que celles dont on se sert.
 
 use super::image::Layout;
-use super::{Wish, lock, looks_like};
+use super::{Level, Wish, lock, looks_like};
+use qtgmc::clip::Format;
 use qtgmc::hosted::{Hosted, Loan};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
@@ -35,25 +36,25 @@ pub struct Purpose {
 }
 
 /// Une chaîne, et ce qu'on lui a montré du film.
-pub struct Chain {
-    hosted: Hosted,
+pub struct Chain<P: Level> {
+    hosted: Hosted<P>,
     /// L'empreinte de chaque image de la source qu'elle a reçue. Elle ne garde en main que les dernières ; mais ce
     /// qu'elle a tiré des autres lui sert encore, et ne vaut plus rien si l'une d'elles a changé.
     prints: Mutex<HashMap<usize, u64>>,
 }
 
-impl Deref for Chain {
-    type Target = Hosted;
+impl<P: Level> Deref for Chain<P> {
+    type Target = Hosted<P>;
 
-    fn deref(&self) -> &Hosted {
+    fn deref(&self) -> &Hosted<P> {
         &self.hosted
     }
 }
 
-impl Chain {
+impl<P: Level> Chain<P> {
     /// Lui montre l'image `n` de la source, et la range dans `loan` si elle ne l'a pas. Est-ce, à un arrondi près,
     /// celle qu'elle connaît ? Si elle ne la connaît pas, c'est oui.
-    pub fn recognises(&self, loan: &mut Loan, n: usize, frame: &Frame) -> Result<bool, String> {
+    pub fn recognises(&self, loan: &mut Loan<P>, n: usize, frame: &Frame<P>) -> Result<bool, String> {
         if let Some(theirs) = loan.get(n) {
             return Ok(looks_like(theirs, frame));
         }
@@ -75,19 +76,18 @@ impl Chain {
     }
 }
 
-fn fingerprint(frame: &Frame) -> u64 {
+fn fingerprint<P: Level>(frame: &Frame<P>) -> u64 {
     let mut hasher = DefaultHasher::new();
     frame.planes.iter().for_each(|plane| plane.data.hash(&mut hasher));
     hasher.finish()
 }
 
-struct Entry {
+/// Une chaîne du registre ([`Level::chains`]).
+pub struct Entry<P: Level> {
     purpose: Purpose,
-    chain: Arc<Chain>,
+    chain: Arc<Chain<P>>,
     used: Instant,
 }
-
-static CHAINS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
 /// On rend une chaîne dont personne ne s'est servi depuis ce temps-là. Y revenir ne coûte que de la remonter.
 const IDLE: Duration = Duration::from_secs(10);
@@ -96,8 +96,8 @@ const IDLE: Duration = Duration::from_secs(10);
 ///
 /// Ceux qui se la partagent doivent en être au même endroit du film. Celui qui s'en va au loin en prend une autre : il
 /// ferait oublier aux premiers ce qu'ils viennent de calculer.
-pub fn again(chain: &Weak<Chain>, n: usize) -> Option<Arc<Chain>> {
-    let mut chains = lock(&CHAINS);
+pub fn again<P: Level>(chain: &Weak<Chain<P>>, n: usize) -> Option<Arc<Chain<P>>> {
+    let mut chains = lock(P::chains());
     let ours = chains.iter_mut().find(|known| Arc::as_ptr(&known.chain) == chain.as_ptr())?;
     if Arc::weak_count(&ours.chain) > 1 && !ours.chain.is_near(n) {
         return None;
@@ -111,18 +111,18 @@ pub fn again(chain: &Weak<Chain>, n: usize) -> Option<Arc<Chain>> {
 /// De quoi rendre l'image `n`, quand la source montre `now`, sa `image`-ième image : la chaîne d'une autre copie de
 /// l'effet, si elle en est là et n'a rien vu de différent ; à défaut, une chaîne neuve. Jamais l'une de celles qu'on a
 /// déjà prises en défaut (`refused`).
-pub fn open(
+pub fn open<P: Level>(
     purpose: &Purpose,
     params: &Params,
     n: usize,
-    (image, now): (usize, &Frame),
-    refused: &[Arc<Chain>],
-) -> Result<Arc<Chain>, String> {
+    (image, now): (usize, &Frame<P>),
+    refused: &[Arc<Chain<P>>],
+) -> Result<Arc<Chain<P>>, String> {
     // Le registre reste fermé jusqu'au bout : deux copies qui commencent en même temps monteraient chacune la sienne.
-    let mut chains = lock(&CHAINS);
+    let mut chains = lock(P::chains());
     sweep(&mut chains);
-    let shows = |known: &Entry| known.chain.held(image).map(|theirs| looks_like(&theirs, now));
-    let fits = |known: &Entry| {
+    let shows = |known: &Entry<P>| known.chain.held(image).map(|theirs| looks_like(&theirs, now));
+    let fits = |known: &Entry<P>| {
         let refused = refused.iter().any(|chain| Arc::ptr_eq(chain, &known.chain));
         !refused && known.purpose == *purpose && known.chain.is_near(n) && shows(known) != Some(false)
     };
@@ -131,7 +131,8 @@ pub fn open(
         known.used = Instant::now();
         return Ok(known.chain.clone());
     }
-    let hosted = Hosted::new(purpose.layout.format(), (25, 1), purpose.len, params)?;
+    let format = Format { depth: P::DEPTH, ..purpose.layout.format() };
+    let hosted = Hosted::new(format, (25, 1), purpose.len, params)?;
     let chain = Arc::new(Chain { hosted, prints: Mutex::default() });
     // Elle a dès à présent une image : c'est à cela que l'autre copie reconnaîtra son film.
     chain.recognises(&mut chain.lend(image..image + 1), image, now)?;
@@ -141,11 +142,12 @@ pub fn open(
 
 /// Rend les chaînes qui ne servent plus.
 pub fn tidy() {
-    sweep(&mut lock(&CHAINS));
+    sweep(&mut lock(u8::chains()));
+    sweep(&mut lock(u16::chains()));
 }
 
 /// Celles dont l'effet n'est plus là, et celles où il n'est pas revenu.
-fn sweep(chains: &mut Vec<Entry>) {
+fn sweep<P: Level>(chains: &mut Vec<Entry<P>>) {
     chains.retain(|known| {
         let rendering = Arc::strong_count(&known.chain) > 1;
         rendering || (Arc::weak_count(&known.chain) > 0 && known.used.elapsed() < IDLE)
@@ -154,14 +156,14 @@ fn sweep(chains: &mut Vec<Entry>) {
 
 /// Combien il y en a pour des clips de `len` images.
 #[cfg(test)]
-pub fn count(len: usize) -> usize {
-    lock(&CHAINS).iter().filter(|known| known.purpose.len == len).count()
+pub fn count<P: Level>(len: usize) -> usize {
+    lock(P::chains()).iter().filter(|known| known.purpose.len == len).count()
 }
 
 /// Comme si l'on n'était pas revenu depuis longtemps sur les clips de `len` images.
 #[cfg(test)]
 pub fn forget(len: usize) {
-    let mut chains = lock(&CHAINS);
+    let mut chains = lock(u8::chains());
     chains.iter_mut().filter(|known| known.purpose.len == len).for_each(|known| known.used -= IDLE);
     sweep(&mut chains);
 }

@@ -37,6 +37,7 @@ pub use settings::{EdiSettings, Settings, resolve};
 use crate::clip::Clip;
 use crate::havs;
 use crate::mvtools::VectorClip;
+use crate::pixel::Pixel;
 use interpolate::Fields;
 use motion::Motion;
 use sharpen::Limit;
@@ -46,7 +47,7 @@ use sharpen::Limit;
 /// Rien ne se calcule ici. Une étape est un `Clip`, qui fera ses images quand la suivante les
 /// lui demandera (`crate::clip`). Si une étape refuse un réglage, `graph` tient celles qui la
 /// précèdent.
-pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, String> {
+pub fn chain<P: Pixel>(input: &Clip<P>, inject: &Inject<P>, graph: &mut Graph<P>) -> Result<Clip<P>, String> {
     let Graph { settings: s, stages, vectors } = graph;
     check_height(input, s)?;
     let source = if s.border { havs::pad_border(input, s.border_by_field) } else { input.clone() };
@@ -80,7 +81,7 @@ pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, S
     if s.lossless > 0 && s.input_type == 1 {
         return Err("QTGMC: Lossless modes are incompatible with InputType=1".into());
     }
-    let with_source_lines = |c: &Clip| havs::make_lossless(c, &source, s.tff, s.input_type > 1);
+    let with_source_lines = |c: &Clip<P>| havs::make_lossless(c, &source, s.tff, s.input_type > 1);
     let image = if s.lossless >= 2 { with_source_lines(&image) } else { image };
     stages.keep("lossed1", &image);
 
@@ -97,7 +98,7 @@ pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, S
 }
 
 /// Une trame prend une ligne sur deux, de la chroma comme de la luma.
-fn check_height(input: &Clip, s: &Settings) -> Result<(), String> {
+fn check_height<P: Pixel>(input: &Clip<P>, s: &Settings) -> Result<(), String> {
     let (h, multiple) = (input.fmt.h, 2 << input.fmt.ssy);
     if s.input_type == 1 || h.is_multiple_of(multiple) {
         return Ok(());
@@ -110,24 +111,24 @@ fn check_height(input: &Clip, s: &Settings) -> Result<(), String> {
 
 /// Ce que la chaîne reçoit, outre l'entrée et les réglages.
 #[derive(Clone, Default)]
-pub struct Inject {
+pub struct Inject<P = u8> {
     /// Le clip d'EdiExt : l'image refaite ailleurs, une par trame, qui remplace `edi`.
-    pub edi: Option<Clip>,
+    pub edi: Option<Clip<P>>,
     /// Calculer aussi ce que personne ne lira, pour que chaque étape gardée soit, jusque dans
     /// sa chroma, celle de havsfunc. La sortie n'en dépend pas.
     pub faithful_stages: bool,
 }
 
 /// Une chaîne montée : ses réglages, et ce qu'on peut y regarder.
-pub struct Graph {
+pub struct Graph<P = u8> {
     pub settings: Settings,
-    pub stages: Stages,
+    pub stages: Stages<P>,
     /// Vers l'image suivante, vers la précédente, puis à deux images, puis à trois.
     pub vectors: Vec<VectorClip>,
 }
 
-impl Graph {
-    pub fn new(settings: Settings) -> Graph {
+impl<P: Pixel> Graph<P> {
+    pub fn new(settings: Settings) -> Self {
         Graph { settings, stages: Stages::default(), vectors: Vec::new() }
     }
 }
@@ -135,14 +136,14 @@ impl Graph {
 /// Le clip de chaque étape, sous le nom de la variable de havsfunc : `--stage` en écrit un, et
 /// l'on peut ainsi comparer les deux programmes étape par étape.
 #[derive(Default)]
-pub struct Stages(Vec<(&'static str, Clip)>);
+pub struct Stages<P = u8>(Vec<(&'static str, Clip<P>)>);
 
-impl Stages {
-    fn keep(&mut self, name: &'static str, clip: &Clip) {
+impl<P: Pixel> Stages<P> {
+    fn keep(&mut self, name: &'static str, clip: &Clip<P>) {
         self.0.push((name, clip.clone()));
     }
 
-    pub fn get(&self, name: &str) -> Option<&Clip> {
+    pub fn get(&self, name: &str) -> Option<&Clip<P>> {
         self.0.iter().find(|(n, _)| *n == name).map(|(_, clip)| clip)
     }
 
@@ -153,4 +154,57 @@ impl Stages {
 
 fn unsupported(what: &str) -> String {
     format!("{what} is not ported")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::Format;
+    use crate::pixel::Depth;
+    use crate::plane::{Frame, Plane};
+    use crate::test_film::{FILM, film, settings};
+    use crate::test_util::Lcg;
+
+    /// Ce que rend QTGMC du petit film, un peu de grain en plus, porté à la profondeur demandée : tous les
+    /// pixels de la sortie, comptés en niveaux de 8 bits.
+    fn levels<P: Pixel>(depth: Depth, given: &[(&str, &str)]) -> Vec<f64> {
+        let mut grain = Lcg(1);
+        let mut deeper = |plane: &Plane| {
+            let seen = |&v: &u8| P::new(depth.scale(i32::from(v) + grain.below(13) as i32 - 6));
+            Plane::from_vec(plane.w, plane.h, plane.data.iter().map(seen).collect())
+        };
+        let frames = film(12).iter().map(|f| Frame { planes: f.planes.iter().map(&mut deeper).collect() }).collect();
+        let clip = Clip::from_frames(Format { depth, ..FILM }, (25, 1), frames);
+        let out = chain(&clip, &Inject::default(), &mut Graph::new(resolve(&settings(given)).unwrap())).unwrap();
+        let level = |v: &P| f64::from(v.real()) / f64::from(depth.scale(1));
+        let seen = |n| out.get(n).planes.iter().flat_map(|p| p.data.iter().map(level)).collect::<Vec<_>>();
+        (0..out.len()).flat_map(seen).collect()
+    }
+
+    /// Un film porté de 8 à 16 bits revient comme il serait revenu, aux arrondis près. Il n'y faut aucun
+    /// juge, et c'est heureux : au-delà de 8 bits, havsfunc se tait dès qu'un masque de MVTools est en jeu.
+    /// À chaque réglage, l'écart qu'il ne doit pas dépasser, un niveau de 8 bits valant 1.
+    #[test]
+    fn sixteen_bits_say_the_same_as_eight() {
+        for (given, most) in [
+            ("", 0.60),
+            ("Precise=True SOvs=2 SVThin=0.5", 0.68),
+            ("SLMode=4 SOvs=3 Sbb=3", 0.72),
+            ("SrchClipPP=1 TR0=1 Rep0=0 Rep1=41", 0.57),
+            ("SrchClipPP=2 Rep0=3 Rep1=14", 0.57),
+            ("SourceMatch=3 Lossless=2 MatchEnhance=0.5", 0.57),
+            ("NoiseProcess=2 Denoiser=dfttest GrainRestore=0.5 NoiseRestore=0.5", 0.71),
+            ("NoiseProcess=1 Denoiser=fft3df Sigma=3", 0.70),
+            ("EdiMode=EEDI3+NNEDI3", 0.61),
+            ("EdiMode=Bob DCT=5 TrueMotion=True", 0.14),
+            ("InputType=2 ProgSADMask=80", 0.50),
+            ("ShutterBlur=2 ShutterAngleSrc=0 ShutterAngleOut=360 SBlurLimit=1", 0.62),
+        ] {
+            let words: Vec<_> = given.split_whitespace().filter_map(|word| word.split_once('=')).collect();
+            let (eight, sixteen) = (levels::<u8>(Depth::EIGHT, &words), levels::<u16>(Depth::SIXTEEN, &words));
+            assert_eq!(eight.len(), sixteen.len());
+            let gap = eight.iter().zip(&sixteen).map(|(a, b)| (a - b).abs()).sum::<f64>() / eight.len() as f64;
+            assert!(gap < most, "{given} : {gap:.3} niveau d'écart, au lieu de {most}");
+        }
+    }
 }

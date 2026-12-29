@@ -24,14 +24,16 @@ use api::{
     EffectSuite, FAILED, Handle, Host, MISSING_HOST_FEATURE, MessageSuite, OK, ParameterSuite, Plugin, PropertySuite,
     Props, REPLY_DEFAULT, Status,
 };
-use chains::{Chain, Purpose};
+use chains::{Chain, Entry, Purpose};
 use colour::Matrix;
 use image::{FORMAT, Image, Layout};
 use qtgmc::hosted;
+use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::Params;
 use std::collections::{HashSet, VecDeque};
 use std::ffi::{CStr, c_char, c_int};
+use std::hash::Hash;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -129,6 +131,7 @@ const MATRIX: usize = 3;
 const LIGHT: usize = 4;
 
 const SETTINGS: &CStr = c"settings";
+const DEEP: &CStr = c"sixteenBits";
 const OPENCL: &CStr = c"opencl";
 /// Où l'hôte garde pour nous ce qu'on attache à un effet.
 const INSTANCE: &CStr = c"OfxPropInstanceData";
@@ -186,7 +189,10 @@ fn act(action: &CStr, effect: Handle, in_args: Handle, out_args: Handle) -> Resu
         b"OfxImageEffectActionIsIdentity" => instance()?.is_identity(props(in_args), props(out_args)),
         b"OfxImageEffectActionRender" => instance()?.render(props(in_args)),
         b"OfxActionPurgeCaches" => {
-            lock(&instance()?.state).made = None;
+            let instance = instance()?;
+            let mut state = lock(&instance.state);
+            (state.eight, state.sixteen) = (None, None);
+            drop(state);
             chains::tidy();
             Ok(OK)
         }
@@ -294,7 +300,10 @@ fn describe_in_context(suites: &Suites, effect: Handle) -> Result<Status, Status
     }
     let hint = c"Any other setting of QTGMC, written as on the command line: TR2=3 Sharpness=0.8 EZDenoise=2";
     define(c"OfxParamTypeString", SETTINGS, c"More settings", hint)?.set_text(c"OfxParamPropDefault", 0, c"");
-    let hint = c"Let the graphics card do part of the work: the same images, sooner.";
+    let hint = c"Work on 16 bits per component instead of 8, for a video of 10 bits or more: none of its shades is \
+                 lost. It takes twice the memory, and almost twice the time.";
+    define(c"OfxParamTypeBoolean", DEEP, c"16 bits", hint)?.set_int(c"OfxParamPropDefault", 0);
+    let hint = c"Let the graphics card do part of the work: the same images, sooner. It has no part in 16 bits.";
     define(c"OfxParamTypeBoolean", OPENCL, c"Use the graphics card", hint)?.set_int(c"OfxParamPropDefault", 0);
     Ok(OK)
 }
@@ -311,6 +320,7 @@ struct Instance {
     output: Handle,
     menus: [Handle; MENUS.len()],
     settings: Handle,
+    deep: Handle,
     opencl: Handle,
     /// On ne le garde jamais pendant qu'on demande quelque chose à l'hôte. DaVinci Resolve prépare ses images dans un
     /// fil et les rend dans un autre : le second, qui nous tenait ce verrou, attendait une image du premier, et le
@@ -320,8 +330,9 @@ struct Instance {
 
 #[derive(Default)]
 struct State {
-    /// La chaîne dont on se sert, et ce qu'on sait du clip.
-    made: Option<Arc<Made>>,
+    /// La chaîne dont on se sert, et ce qu'on sait du clip : sur huit bits, ou sur seize.
+    eight: Option<Arc<Made<u8>>>,
+    sixteen: Option<Arc<Made<u16>>>,
     /// Jusqu'où il faut lire dans la source, et ce qui l'a décidé : on ne le mesure qu'une fois.
     reach: Option<Reach>,
     /// Quelle image montre l'hôte à quel instant, s'il est de ceux qui le disent.
@@ -335,11 +346,51 @@ struct Reach {
     after: usize,
 }
 
+/// Les nombres dont on fait les images : un octet, ou deux. Tout ce qui suit ne s'écrit qu'une fois pour les deux ;
+/// mais un `static` et un champ n'ont chacun qu'un type, et il en faut un pour chaque sorte.
+trait Level: Pixel + Hash {
+    const DEPTH: Depth;
+
+    /// Les chaînes en service.
+    fn chains() -> &'static Mutex<Vec<Entry<Self>>>;
+
+    /// Ce que cet effet a monté.
+    fn made(state: &mut State) -> &mut Option<Arc<Made<Self>>>;
+}
+
+impl Level for u8 {
+    const DEPTH: Depth = Depth::EIGHT;
+
+    fn chains() -> &'static Mutex<Vec<Entry<u8>>> {
+        static CHAINS: Mutex<Vec<Entry<u8>>> = Mutex::new(Vec::new());
+        &CHAINS
+    }
+
+    fn made(state: &mut State) -> &mut Option<Arc<Made<u8>>> {
+        &mut state.eight
+    }
+}
+
+impl Level for u16 {
+    const DEPTH: Depth = Depth::SIXTEEN;
+
+    fn chains() -> &'static Mutex<Vec<Entry<u16>>> {
+        static CHAINS: Mutex<Vec<Entry<u16>>> = Mutex::new(Vec::new());
+        &CHAINS
+    }
+
+    fn made(state: &mut State) -> &mut Option<Arc<Made<u16>>> {
+        &mut state.sixteen
+    }
+}
+
 /// Ce que demande l'utilisateur.
 #[derive(Clone, PartialEq)]
 struct Wish {
     menus: [c_int; MENUS.len()],
     settings: String,
+    /// Travailler sur seize bits.
+    deep: bool,
     opencl: bool,
 }
 
@@ -372,19 +423,19 @@ impl Wish {
 }
 
 /// Ce que montre l'hôte à un instant, et ce qu'on lui demande d'en faire.
-struct Moment {
+struct Moment<P> {
     wish: Wish,
     rate: f64,
     range: (f64, f64),
     time: f64,
     layout: Layout,
     matrix: Matrix,
-    now: Frame,
+    now: Frame<P>,
     told: Option<Told>,
 }
 
 /// Ce qu'on sait du clip, et la chaîne dont on se sert. Plusieurs fils peuvent s'y fier en même temps.
-struct Made {
+struct Made<P: Level> {
     purpose: Purpose,
     range: (f64, f64),
     timing: Timing,
@@ -392,7 +443,7 @@ struct Made {
     sure: AtomicBool,
     /// La source est entrelacée : elle donne une image par trame, donc deux par image.
     interlaced: bool,
-    chain: Weak<Chain>,
+    chain: Weak<Chain<P>>,
     past: Mutex<Past>,
 }
 
@@ -405,7 +456,7 @@ struct Past {
     recent: VecDeque<usize>,
 }
 
-impl Made {
+impl<P: Level> Made<P> {
     /// L'image de la source que montre cet instant, et le rang de celle qu'on en rend.
     fn position(&self, time: f64) -> (usize, usize) {
         let (image, field) = self.timing.position(time);
@@ -452,6 +503,7 @@ impl Instance {
             output: clip(c"Output")?,
             menus,
             settings: param(SETTINGS)?,
+            deep: param(DEEP)?,
             opencl: param(OPENCL)?,
             state: Mutex::default(),
         };
@@ -493,7 +545,8 @@ impl Instance {
         let status = unsafe { (self.suites.parameter.get_value)(self.settings, &raw mut text) };
         let known = status == OK && !text.is_null();
         let settings = known.then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned());
-        Ok(Wish { menus, settings: settings.unwrap_or_default(), opencl: int(self.opencl)? != 0 })
+        let (deep, opencl) = (int(self.deep)? != 0, int(self.opencl)? != 0);
+        Ok(Wish { menus, settings: settings.unwrap_or_default(), deep, opencl })
     }
 
     fn source_props(&self) -> Result<Props<'_>, Status> {
@@ -610,11 +663,15 @@ impl Instance {
         let shown = shown.ok_or_else(|| "the source gives no image".to_string());
         let done = shown.and_then(|shown| {
             if !is_full_size(in_args) {
-                return output.write(&shown, None);
+                return output.write::<u8>(&shown, None);
             }
-            let moment = self.moment(time, &shown, self.listen(in_args, time))?;
-            let frame = self.frame_at(&moment)?;
-            output.write(&shown, Some((&frame, &moment.matrix)))
+            let told = self.listen(in_args, time);
+            let wish = self.wish().map_err(mute)?;
+            if wish.deep {
+                self.draw::<u16>(wish, time, told, [&shown, &output])
+            } else {
+                self.draw::<u8>(wish, time, told, [&shown, &output])
+            }
         });
         match (&done, self.suites.message) {
             (Ok(()), Some(message)) => {
@@ -631,10 +688,22 @@ impl Instance {
         done.map(|()| OK).map_err(|_| FAILED)
     }
 
-    /// Ce que montre l'hôte à l'instant `time`, et ce qu'on lui demande d'en faire.
-    fn moment(&self, time: f64, shown: &Image, told: Option<Told>) -> Result<Moment, String> {
-        let mute = |_: Status| "the editor does not say what to do".to_string();
-        let (wish, (rate, range)) = (self.wish().map_err(mute)?, self.span().map_err(mute)?);
+    /// Écrit dans `output` ce qu'on fait, à l'instant `time`, de ce que montre l'hôte.
+    fn draw<P: Level>(
+        &self,
+        wish: Wish,
+        time: f64,
+        told: Option<Told>,
+        [shown, output]: [&Image; 2],
+    ) -> Result<(), String> {
+        let moment = self.moment::<P>(wish, time, told, shown)?;
+        let frame = self.frame_at(&moment)?;
+        output.write(shown, Some((&frame, &moment.matrix)))
+    }
+
+    /// Ce que montre l'hôte à l'instant `time`, et ce qu'on nous demande d'en faire.
+    fn moment<P: Level>(&self, wish: Wish, time: f64, told: Option<Told>, shown: &Image) -> Result<Moment<P>, String> {
+        let (rate, range) = self.span().map_err(mute)?;
         let hd = match wish.menus[MATRIX] {
             0 => shown.layout.h > 576,
             choice => choice == 2,
@@ -643,14 +712,14 @@ impl Instance {
             0 => self.suites.linear,
             choice => choice == 2,
         };
-        let matrix = Matrix::new(hd, shown.layout.is_byte(), linear);
+        let matrix = Matrix::new(hd, shown.layout.is_byte(), linear, P::DEPTH);
         Ok(Moment { wish, rate, range, time, layout: shown.layout, matrix, now: shown.read(&matrix), told })
     }
 
     /// L'image à rendre à cet instant.
-    fn frame_at(&self, moment: &Moment) -> Result<Arc<Frame>, String> {
+    fn frame_at<P: Level>(&self, moment: &Moment<P>) -> Result<Arc<Frame<P>>, String> {
         // On reprend la chaîne d'avant, tant que rien n'a changé.
-        let kept = lock(&self.state).made.clone();
+        let kept = P::made(&mut lock(&self.state)).clone();
         let mut refused = Vec::new();
         if let Some(made) = kept
             && self.suits(&made, moment)
@@ -678,17 +747,18 @@ impl Instance {
 
     /// Retient `made` pour les images qui viennent. Si un autre fil vient d'en faire autant, la sienne reste : elle
     /// sait déjà ce qu'il a vu.
-    fn keep(&self, made: Made) -> Arc<Made> {
+    fn keep<P: Level>(&self, made: Made<P>) -> Arc<Made<P>> {
         let mut state = lock(&self.state);
-        let same = |theirs: &&Arc<Made>| {
+        let kept = P::made(&mut state);
+        let same = |theirs: &&Arc<Made<P>>| {
             theirs.chain.ptr_eq(&made.chain) && (theirs.timing, theirs.range) == (made.timing, made.range)
         };
-        let theirs = state.made.as_ref().filter(same).cloned();
-        state.made.insert(theirs.unwrap_or_else(|| Arc::new(made))).clone()
+        let theirs = kept.as_ref().filter(same).cloned();
+        kept.insert(theirs.unwrap_or_else(|| Arc::new(made))).clone()
     }
 
     /// Ce qu'on avait monté convient-il encore ?
-    fn suits(&self, made: &Made, moment: &Moment) -> bool {
+    fn suits<P: Level>(&self, made: &Made<P>, moment: &Moment<P>) -> bool {
         let purpose = &made.purpose;
         if (&purpose.wish, purpose.layout, made.range) != (&moment.wish, moment.layout, moment.range) {
             return false;
@@ -707,7 +777,7 @@ impl Instance {
     }
 
     /// Ce qu'il faut monter pour ce que montre l'hôte à cet instant.
-    fn make(&self, moment: &Moment) -> Result<(Made, Params), String> {
+    fn make<P: Level>(&self, moment: &Moment<P>) -> Result<(Made<P>, Params), String> {
         let wish = &moment.wish;
         // Un réglage impossible se dit avant qu'on demande d'autres images : l'hôte n'a rien préparé.
         wish.params()?;
@@ -731,7 +801,7 @@ impl Instance {
 
     /// Où se trouve la source dans le temps du montage : l'hôte le dit, ou bien on le devine, d'après sa cadence et
     /// trois instants qui se suivent.
-    fn guess(&self, moment: &Moment) -> (Timing, bool) {
+    fn guess<P: Level>(&self, moment: &Moment<P>) -> (Timing, bool) {
         let (time, range) = (moment.time, moment.range);
         if self.doubles(&moment.wish) {
             return (Timing::doubled(range.0), true);
@@ -752,7 +822,12 @@ impl Instance {
     }
 
     /// L'image de cet instant ; ou rien, si la source n'est pas celle que connaît cette chaîne.
-    fn frame_of(&self, made: &Made, chain: &Chain, moment: &Moment) -> Result<Option<Arc<Frame>>, String> {
+    fn frame_of<P: Level>(
+        &self,
+        made: &Made<P>,
+        chain: &Chain<P>,
+        moment: &Moment<P>,
+    ) -> Result<Option<Arc<Frame<P>>>, String> {
         let (image, n) = made.position(moment.time);
         let plan = chain.plan(n);
         let mut loan = chain.lend(plan.sources.clone());
@@ -782,21 +857,28 @@ impl Instance {
     }
 
     /// L'image `n` de la source. Au bout du clip, certains hôtes en promettent une de trop : on répète la dernière.
-    fn source_image(&self, timing: Timing, moment: &Moment, n: usize) -> Result<Frame, String> {
+    fn source_image<P: Level>(&self, timing: Timing, moment: &Moment<P>, n: usize) -> Result<Frame<P>, String> {
         let mut near = (n.saturating_sub(4)..=n).rev();
         let found = near.find_map(|n| self.image(self.source, timing.time_of(n, moment.time)));
         Ok(found.ok_or_else(|| format!("the editor gives no image {n}"))?.read(&moment.matrix))
     }
 }
 
-/// Est-ce la même image, à un niveau près ?
+/// Quand l'hôte ne répond pas à une question toute simple.
+fn mute(_: Status) -> String {
+    "the editor does not say what to do".into()
+}
+
+/// Est-ce la même image, à un niveau de 8 bits près ?
 ///
 /// L'hôte peut la fabriquer de deux façons, selon qu'il la montre ou qu'on la lui demande d'avance : BananaV, par
 /// exemple. De l'une à l'autre, un point sur cent mille est arrondi autrement. On ne s'en émeut pas : un niveau de plus
 /// ou de moins ne se voit pas, et recommencer à chaque image coûterait vingt fois le travail.
-fn looks_like(a: &Frame, b: &Frame) -> bool {
+fn looks_like<P: Level>(a: &Frame<P>, b: &Frame<P>) -> bool {
+    let one = P::new(P::DEPTH.scale(1));
     a.planes.iter().zip(&b.planes).all(|(a, b)| {
-        let near = |(a, b): (&[u8], &[u8])| a.iter().zip(b).fold(0, |gap, (a, b)| a.abs_diff(*b).max(gap)) <= 1;
+        let gap = |a: &[P], b: &[P]| a.iter().zip(b).fold(P::default(), |gap, (a, b)| a.abs_diff(*b).max(gap));
+        let near = |(a, b): (&[P], &[P])| gap(a, b) <= one;
         let alike = || a.data.chunks(4096).zip(b.data.chunks(4096)).all(near);
         (a.w, a.h) == (b.w, b.h) && (Arc::ptr_eq(&a.data, &b.data) || alike())
     })

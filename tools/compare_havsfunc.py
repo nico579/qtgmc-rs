@@ -21,16 +21,24 @@ FFT3DFilter R2 also has a defect: it mirrors the left margin of each line before
 that its first ten columns depend on the frame processed just before. The port does the right computation
 (see docs/debruiteurs.md). With --white-left, the first 64 columns of the source (32 for subsampled chroma)
 are painted white: what the defect reads is then worth what the right mirror puts there, and the reference
-becomes deterministic again. This is how tools/cases/fft3d.txt is run.
+becomes deterministic again. This is how tools/cases/fft3d.txt is run. Above 8 bits, DenoiseMC=True still
+differs by one level in those ten columns: the windows of MCompensate do not always add up to one, and white
+comes out of it a little less white.
 
 With --scene-cuts, the option of the same name is judged. havsfunc hands AverageFrames the scene-change
 threshold (28/255) where the plugin expects yes or no: as an integer it is zero, and the average runs across
 the cuts. Here it is given back the "yes" it meant.
 
+With --bits 10 (up to 16), a source of 8 bits is brought to that depth first, and the bits it lacks are filled
+with a pattern, so that no filter finds them empty. A deeper source is taken as it is. havsfunc makes four
+mistakes of scale above 8 bits, and znedi3 one: tools/havsfunc_deep.py corrects them, and nothing else (see
+docs/ecarts.md).
+
 Usage: python -I tools/compare_havsfunc.py SOURCE FRAMES HAVSFUNC_DIR \\
            target/release/qtgmc.exe target/release/y4mdiff.exe WORK_DIR [CASES]
-           [--export-wisdom] [--white-left] [--scene-cuts]
+           [--bits N] [--export-wisdom] [--white-left] [--scene-cuts]
 """
+import argparse
 import ctypes
 import os
 import shlex
@@ -39,15 +47,20 @@ import subprocess
 import sys
 import time
 
-export_wisdom = "--export-wisdom" in sys.argv
-white_left = "--white-left" in sys.argv
-scene_cuts = "--scene-cuts" in sys.argv
-argv = [a for a in sys.argv if a not in ("--export-wisdom", "--white-left", "--scene-cuts")]
-src, nframes, havs_dir, exe, diff, tmp = argv[1:7]
-exe, diff = os.path.abspath(exe), os.path.abspath(diff)  # CreateProcess de Windows
-cases_path = argv[7] if len(argv) > 7 else None
-sys.path.insert(0, havs_dir)
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+for name in ("source", "frames", "havsfunc_dir", "qtgmc", "y4mdiff", "work_dir"):
+    parser.add_argument(name)
+parser.add_argument("cases", nargs="?")
+parser.add_argument("--bits", type=int, default=8)
+for name in ("--export-wisdom", "--white-left", "--scene-cuts"):
+    parser.add_argument(name, action="store_true")
+given = parser.parse_args()
+export_wisdom, white_left, scene_cuts = given.export_wisdom, given.white_left, given.scene_cuts
+src, nframes, havs_dir, tmp, cases_path = given.source, given.frames, given.havsfunc_dir, given.work_dir, given.cases
+exe, diff = os.path.abspath(given.qtgmc), os.path.abspath(given.y4mdiff)  # CreateProcess de Windows
+sys.path[:0] = [havs_dir, os.path.dirname(os.path.abspath(__file__))]
 
+import havsfunc_deep  # noqa: E402
 import vapoursynth as vs  # noqa: E402
 
 # La sagesse de FFTW, relue avant que les greffons ne chargent la bibliothèque
@@ -61,10 +74,12 @@ if fftw is not None:
     if os.path.exists(WISDOM) and not fftw.fftwf_import_wisdom_from_filename(WISDOM.encode()):
         sys.exit(f"{WISDOM}: refused by FFTW (another machine, or another version of FFTW?)")
 
-import havsfunc as haf  # noqa: E402
-
 core = vs.core
 threads = core.num_threads
+clip = core.bs.VideoSource(src)[:int(nframes)]
+bits = max(given.bits, clip.format.bits_per_sample)
+
+haf = havsfunc_deep.load(havs_dir, bits)
 if scene_cuts:
     def average_frames(clip, weights, scenechange=None, planes=None):
         if scenechange:
@@ -72,10 +87,10 @@ if scene_cuts:
         return clip.misc.AverageFrames(weights=weights, scenechange=bool(scenechange), planes=planes)
 
     haf.AverageFrames = average_frames
-clip = core.bs.VideoSource(src)[:int(nframes)]
+if bits > clip.format.bits_per_sample:
+    clip = havsfunc_deep.deepen(clip, bits)
 if white_left:
-    white = core.std.BlankClip(clip, width=64, color=[255] * clip.format.num_planes)
-    clip = core.std.CopyFrameProps(core.std.StackHorizontal([white, clip.std.Crop(left=64)]), clip)
+    clip = havsfunc_deep.white_left(clip)
 inp = os.path.join(tmp, "bench_in.y4m")
 with open(inp, "wb") as f:
     clip.output(f, y4m=True)
@@ -96,10 +111,9 @@ end = data.index(b"\n")
 head = [tokens.get(token, token) for token in data[:end].decode("ascii").split(" ")]
 with open(inp, "wb") as f:
     f.write(" ".join(head).encode("ascii") + data[end:])
-# En 4:2:2, le jeton ne dit rien de cet emplacement, et le port suppose la chroma centrée, comme dans une
-# capture MJPEG.
+# En 4:2:2, et au-delà de 8 bits, le jeton ne dit rien de cet emplacement.
 siting = []
-if clip.format.subsampling_w == 1 and clip.format.subsampling_h == 0:
+if clip.format.subsampling_w == 1 and (clip.format.subsampling_h == 0 or bits > 8):
     siting = ["ChromaLoc=" + ("left", "center", "top_left", "top", "bottom_left", "bottom")[loc or 0]]
 rpath, opath = os.path.join(tmp, "bench_ref.y4m"), os.path.join(tmp, "bench_out.y4m")
 

@@ -5,11 +5,12 @@
 //! l'idée de Rainer Wittmann, dit Kassandro, dont le greffon d'AviSynth a donné ses noms à ceux-ci.
 //! La première et la dernière ligne, la première et la dernière colonne passent telles quelles.
 
+use crate::pixel::Pixel;
 use crate::plane::Plane;
 
 /// Le parcours commun : chaque pixel de `src` devient `f(ce pixel, le carré de neuf pixels de `nb`
 /// à la même place)`. RemoveGrain est le cas où `nb` est `src`.
-fn rgvs(src: &Plane, nb: &Plane, f: impl Fn(u8, [u8; 9]) -> u8 + Sync) -> Plane {
+fn rgvs<P: Pixel>(src: &Plane<P>, nb: &Plane<P>, f: impl Fn(P, [P; 9]) -> P + Sync) -> Plane<P> {
     let (w, h) = (src.w, src.h);
     Plane::from_rows(w, h, |y, out| {
         let s = src.row(y);
@@ -31,7 +32,7 @@ fn rgvs(src: &Plane, nb: &Plane, f: impl Fn(u8, [u8; 9]) -> u8 + Sync) -> Plane 
 
 /// rgvs.RemoveGrain(mode=2) : le pixel, borné par le deuxième plus petit et le deuxième plus grand
 /// de ses huit voisins. Un voisin aberrant ne compte donc pas.
-pub fn remove_grain2(p: &Plane) -> Plane {
+pub fn remove_grain2<P: Pixel>(p: &Plane<P>) -> Plane<P> {
     rgvs(p, p, |c, n| {
         let (lo, hi) = second_extremes(&n);
         c.max(lo).min(hi)
@@ -40,7 +41,7 @@ pub fn remove_grain2(p: &Plane) -> Plane {
 
 /// rgvs.Repair(src, rep, mode=1) : `src` borné par le plus petit et le plus grand des neuf pixels
 /// de `rep`.
-pub fn repair1(src: &Plane, rep: &Plane) -> Plane {
+pub fn repair1<P: Pixel>(src: &Plane<P>, rep: &Plane<P>) -> Plane<P> {
     rgvs(src, rep, |c, n| {
         let lo = n[0].min(n[1]).min(n[2]).min(n[3]).min(n[5]).min(n[6]).min(n[7]).min(n[8]).min(n[4]);
         let hi = n[0].max(n[1]).max(n[2]).max(n[3]).max(n[5]).max(n[6]).max(n[7]).max(n[8]).max(n[4]);
@@ -50,7 +51,7 @@ pub fn repair1(src: &Plane, rep: &Plane) -> Plane {
 
 /// rgvs.Repair(src, rep, mode=12) : `src` borné par le deuxième plus petit et le deuxième plus
 /// grand des huit voisins dans `rep`, l'intervalle élargi au pixel de `rep`.
-pub fn repair12(src: &Plane, rep: &Plane) -> Plane {
+pub fn repair12<P: Pixel>(src: &Plane<P>, rep: &Plane<P>) -> Plane<P> {
     rgvs(src, rep, |c, n| {
         let (lo, hi) = second_extremes(&n);
         c.max(lo.min(n[4])).min(hi.max(n[4]))
@@ -61,9 +62,9 @@ pub fn repair12(src: &Plane, rep: &Plane) -> Plane {
 /// réseau d'échanges de la version SSE2 du greffon, débarrassé des échanges inutiles : il rend la
 /// même chose que le tri complet de sa version en C, sans branchement.
 #[inline]
-fn second_extremes(n: &[u8; 9]) -> (u8, u8) {
+fn second_extremes<P: Pixel>(n: &[P; 9]) -> (P, P) {
     let [mut a1, mut a2, mut a3, mut a4, _, mut a5, mut a6, mut a7, mut a8] = *n;
-    let sort = |x: &mut u8, y: &mut u8| {
+    let sort = |x: &mut P, y: &mut P| {
         let (lo, hi) = ((*x).min(*y), (*x).max(*y));
         (*x, *y) = (lo, hi);
     };
@@ -88,7 +89,7 @@ fn second_extremes(n: &[u8; 9]) -> (u8, u8) {
 
 /// rgvs.VerticalCleaner(mode=1) : le pixel du milieu, par la valeur, entre un pixel et ses voisins
 /// du dessus et du dessous.
-pub fn vertical_median(p: &Plane) -> Plane {
+pub fn vertical_median<P: Pixel>(p: &Plane<P>) -> Plane<P> {
     let (w, h) = (p.w, p.h);
     Plane::from_rows(w, h, |y, out| {
         if y == 0 || y + 1 >= h {

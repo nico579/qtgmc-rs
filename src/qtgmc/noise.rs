@@ -15,16 +15,17 @@ use crate::fft3dfilter::fft3dfilter;
 use crate::fma::fma_pixel;
 use crate::havs;
 use crate::mvtools::{SubPixel, msuper};
+use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
 
 /// La source sur laquelle travailler, et, si l'on doit en rendre, le bruit retiré, une image
 /// par trame.
-pub fn split(
-    source: &Clip,
-    motion: &Motion,
+pub fn split<P: Pixel>(
+    source: &Clip<P>,
+    motion: &Motion<P>,
     s: &Settings,
-    stages: &mut Stages,
-) -> Result<(Clip, Option<Clip>), String> {
+    stages: &mut Stages<P>,
+) -> Result<(Clip<P>, Option<Clip<P>>), String> {
     if s.noise_process <= 0 {
         return Ok((source.clone(), None));
     }
@@ -46,7 +47,7 @@ pub fn split(
 }
 
 /// La source débruitée, trame par trame si elle est entrelacée.
-fn denoise(source: &Clip, motion: &Motion, s: &Settings) -> Result<Clip, String> {
+fn denoise<P: Pixel>(source: &Clip<P>, motion: &Motion<P>, s: &Settings) -> Result<Clip<P>, String> {
     // Les trames, agrandies à la hauteur de l'image, pour laquelle on a cherché le mouvement.
     let whole = if s.input_type > 0 { source.clone() } else { havs::bob(source, 1.0, s.tff) };
 
@@ -69,7 +70,7 @@ fn denoise(source: &Clip, motion: &Motion, s: &Settings) -> Result<Clip, String>
 }
 
 /// Les images d'avant, la présente, celles d'après, toutes ramenées à la place de celle-ci.
-fn neighbours_in_place(c: &Clip, radius: usize, motion: &Motion, s: &Settings) -> Vec<Clip> {
+fn neighbours_in_place<P: Pixel>(c: &Clip<P>, radius: usize, motion: &Motion<P>, s: &Settings) -> Vec<Clip<P>> {
     // Le filtre de Wiener, que MSuper prend par défaut : SubPelInterp ne compte pas ici.
     let sup = msuper(c, SubPixel::wiener(s.sub_pel as usize), motion.margin, s.chroma_noise);
     let before = (1..=radius).rev().map(|d| motion.compensate(&sup, motion.before(d)));
@@ -78,7 +79,7 @@ fn neighbours_in_place(c: &Clip, radius: usize, motion: &Motion, s: &Settings) -
 }
 
 /// Le bruit que `clean` n'a plus, une image par trame.
-fn removed(source: &Clip, clean: &Clip, motion: &Motion, s: &Settings) -> Clip {
+fn removed<P: Pixel>(source: &Clip<P>, clean: &Clip<P>, motion: &Motion<P>, s: &Settings) -> Clip<P> {
     let planes = planes_of(&source.fmt, s.chroma_noise);
     let noise = havs::make_diff(source, clean, &planes);
     let noise = if s.input_type > 0 {
@@ -93,45 +94,49 @@ fn removed(source: &Clip, clean: &Clip, motion: &Motion, s: &Settings) -> Clip {
         return noise;
     }
     // L'apaiser : de ce bruit et de celui de l'image suivante, remis en place, le plus fort
-    // compte pour quatre cinquièmes. 'x 128 - abs y 128 - abs > x y ? 0.6 * x y + 0.2 * +',
+    // compte pour quatre cinquièmes. 'x zéro - abs y zéro - abs > x y ? 0.6 * x y + 0.2 * +',
     // dont std.Expr fusionne le second produit et la somme en un seul arrondi.
     let next = motion.compensate(&motion.super_clip(&noise, s.chroma_noise), motion.after(1));
-    havs::expr2(&noise, &next, &planes, |x, y| {
-        let strongest = if (x - 128.0).abs() > (y - 128.0).abs() { x } else { y };
+    let zero = noise.fmt.depth.neutral() as f32;
+    havs::expr2(&noise, &next, &planes, move |x, y| {
+        let strongest = if (x - zero).abs() > (y - zero).abs() { x } else { y };
         fma_pixel(x + y, 0.2, strongest * 0.6)
     })
 }
 
 /// Rend à l'image une part du bruit retiré : avant la dernière moyenne, le détail que le
 /// débruiteur avait pris pour du bruit ; après elle, le grain.
-pub fn restore(image: &Clip, noise: Option<&Clip>, share: f64, s: &Settings) -> Clip {
+pub fn restore<P: Pixel>(image: &Clip<P>, noise: Option<&Clip<P>>, share: f64, s: &Settings) -> Clip<P> {
     let Some(noise) = noise.filter(|_| share > 0.0) else {
         return image.clone();
     };
-    // Pour FFT3DFilter, QTGMC place le zéro du bruit un demi-niveau plus haut.
-    let zero = if matches!(s.denoiser.as_str(), "fft3df" | "fft3dfilter") { 128.5 } else { 128.0 };
+    // FFT3DFilter tronque au lieu d'arrondir, et rend les images un demi-niveau trop sombres : QTGMC place
+    // le zéro du bruit d'autant plus haut.
+    let half = if matches!(s.denoiser.as_str(), "fft3df" | "fft3dfilter") { 0.5 } else { 0.0 };
+    let zero = noise.fmt.depth.neutral() as f32 + half;
     let planes = planes_of(&noise.fmt, s.chroma_noise);
     havs::merge_diff(image, &amplify(noise, share, zero, &planes), &planes)
 }
 
 /// ShowNoise : le bruit à la place de l'image, amplifié, pour juger de ce qu'on retire.
-pub fn show(noise: &Clip, s: &Settings) -> Clip {
+pub fn show<P: Pixel>(noise: &Clip<P>, s: &Settings) -> Clip<P> {
     let planes = planes_of(&noise.fmt, s.chroma_noise);
+    let zero = noise.fmt.depth.neutral();
     // Sans ChromaNoise, la chroma de ce clip est celle de la source : on la rend neutre.
-    amplify(noise, s.show_noise, 128.0, &planes).map(move |f| Frame {
+    amplify(noise, s.show_noise, zero as f32, &planes).map(move |f| Frame {
         planes: f
             .planes
             .iter()
             .enumerate()
-            .map(|(i, p)| if planes.contains(&i) { p.clone() } else { Plane::filled(p.w, p.h, 128) })
+            .map(|(i, p)| if planes.contains(&i) { p.clone() } else { Plane::filled(p.w, p.h, P::new(zero)) })
             .collect(),
     })
 }
 
-/// 'x zero - gain * 128 +', calculé comme le fait std.Expr : le produit d'abord distribué,
+/// 'x zero - gain * milieu +', calculé comme le fait std.Expr : le produit d'abord distribué,
 /// x·gain - zero·gain, puis fusionné avec la soustraction.
-fn amplify(noise: &Clip, gain: f64, zero: f32, planes: &[usize]) -> Clip {
+fn amplify<P: Pixel>(noise: &Clip<P>, gain: f64, zero: f32, planes: &[usize]) -> Clip<P> {
     let gain = gain as f32;
-    let offset = zero * gain;
-    havs::expr1(noise, planes, move |x| fma_pixel(x, gain, -offset) + 128.0)
+    let (offset, middle) = (zero * gain, noise.fmt.depth.neutral() as f32);
+    havs::expr1(noise, planes, move |x| fma_pixel(x, gain, -offset) + middle)
 }

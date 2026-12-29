@@ -6,16 +6,17 @@ use super::settings::Settings;
 use super::{Stages, noise};
 use crate::clip::{Clip, planes_of};
 use crate::mvtools::{MaskKind, mflowblur};
+use crate::pixel::Pixel;
 use crate::{havs, text};
 
 /// Ce qui suit la dernière moyenne.
-pub fn finish(
-    image: &Clip,
-    motion: &Motion,
-    noise: Option<&Clip>,
+pub fn finish<P: Pixel>(
+    image: &Clip<P>,
+    motion: &Motion<P>,
+    noise: Option<&Clip<P>>,
     s: &Settings,
-    stages: &mut Stages,
-) -> Result<Clip, String> {
+    stages: &mut Stages<P>,
+) -> Result<Clip<P>, String> {
     let image = motion_blur(image, motion, s, stages)?;
     stages.keep("sblurred", &image);
     let image = if s.fps_divisor > 1 { havs::select_every_offset(&image, s.fps_divisor as usize, 0) } else { image };
@@ -35,7 +36,12 @@ pub fn finish(
 
 /// ShutterBlur : le flou qu'aurait laissé un obturateur ouvert plus longtemps. Il suit les
 /// vecteurs, et ne touche que ce qui bouge de plus de SBlurLimit pixels.
-fn motion_blur(image: &Clip, motion: &Motion, s: &Settings, stages: &mut Stages) -> Result<Clip, String> {
+fn motion_blur<P: Pixel>(
+    image: &Clip<P>,
+    motion: &Motion<P>,
+    s: &Settings,
+    stages: &mut Stages<P>,
+) -> Result<Clip<P>, String> {
     let added = (s.shutter_angle_out * s.fps_divisor as f64 - s.shutter_angle_src) * 100.0 / 360.0;
     if added < 0.0 {
         return Err("QTGMC: Cannot reduce motion blur already in source: increase ShutterAngleOut or FPSDivisor".into());

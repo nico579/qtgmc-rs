@@ -11,10 +11,11 @@ use super::settings::Settings;
 use crate::clip::{Clip, planes_of};
 use crate::fma::fma_pixel;
 use crate::mvtools::{SuperClip, VectorClip};
+use crate::pixel::Pixel;
 use crate::{fused, havs};
 
 /// L'image ravivée, puis bornée si SLMode le demande dès maintenant.
-pub fn revive(image: &Clip, limit: &Limit, s: &Settings, stages: &mut Stages) -> Clip {
+pub fn revive<P: Pixel>(image: &Clip<P>, limit: &Limit<P>, s: &Settings, stages: &mut Stages<P>) -> Clip<P> {
     let sharp = if s.s_mode <= 0 {
         image.clone()
     } else {
@@ -35,24 +36,25 @@ pub fn revive(image: &Clip, limit: &Limit, s: &Settings, stages: &mut Stages) ->
 /// SVThin : l'interpolation étale un trait d'une ligne sur ses voisines. Un trait s'écarte de
 /// sa médiane verticale ; la correction qui l'y ramènerait, on la donne à ses voisines, et à
 /// elles seules. Il reste donc, et ses bavures s'effacent. Luma seule.
-fn thin_lines(sharp: &Clip, image: &Clip, strength: f64) -> Clip {
+fn thin_lines<P: Pixel>(sharp: &Clip<P>, image: &Clip<P>, strength: f64) -> Clip<P> {
     let luma = [0];
     let gain = (strength * 6.0) as f32;
-    // Des différences, dont le zéro est à 128. 'y x - gain * 128 +' : un produit et une somme,
+    // Des différences, dont le zéro est au milieu. 'y x - gain * zéro +' : un produit et une somme,
     // que std.Expr fusionne.
+    let zero = image.fmt.depth.neutral() as f32;
     let median = havs::vertical_cleaner(image, &luma);
-    let to_median = havs::expr2(image, &median, &luma, move |x, y| fma_pixel(y - x, gain, 128.0));
+    let to_median = havs::expr2(image, &median, &luma, move |x, y| fma_pixel(y - x, gain, zero));
     let own = havs::conv121_h(&to_median, &luma);
     let around = havs::conv121(&own, &luma);
-    let correction = havs::expr2(&own, &around, &luma, |own, around| {
-        if (around - 128.0).abs() > (own - 128.0).abs() { around } else { 128.0 }
+    let correction = havs::expr2(&own, &around, &luma, move |own, around| {
+        if (around - zero).abs() > (own - zero).abs() { around } else { zero }
     });
     havs::merge_diff(sharp, &correction, &luma)
 }
 
 /// Sbb : retire de ce que le réaffûtage a ajouté sa part floue. Si toute une région s'est
 /// éclaircie, ce n'était pas du détail. Luma seule.
-fn back_blend(sharp: &Clip, image: &Clip) -> Clip {
+fn back_blend<P: Pixel>(sharp: &Clip<P>, image: &Clip<P>) -> Clip<P> {
     let luma = [0];
     let added = havs::conv121(&havs::make_diff(sharp, image, &luma), &luma);
     havs::make_diff(sharp, &havs::gauss_blur(&added, 5.0, &luma), &luma)
@@ -61,14 +63,19 @@ fn back_blend(sharp: &Clip, image: &Clip) -> Clip {
 /// Ce que le réaffûtage ne doit pas dépasser : le plus petit et le plus grand de ce que
 /// montre `edi`, l'image d'avant les moyennes, autour du pixel (SLMode 1 et 3), ou à sa place
 /// dans les images voisines (2 et 4).
-pub struct Limit {
-    edi: Clip,
+pub struct Limit<P = u8> {
+    edi: Clip<P>,
     /// `edi` et ses voisines, ramenées à sa place.
-    seen: Vec<Clip>,
+    seen: Vec<Clip<P>>,
 }
 
-impl Limit {
-    pub fn new(edi_super: &SuperClip, motion: &Motion, s: &Settings, stages: &mut Stages) -> Result<Limit, String> {
+impl<P: Pixel> Limit<P> {
+    pub fn new(
+        edi_super: &SuperClip<P>,
+        motion: &Motion<P>,
+        s: &Settings,
+        stages: &mut Stages<P>,
+    ) -> Result<Self, String> {
         let edi = &edi_super.clip;
         let mut seen = vec![edi.clone()];
         if s.temporal_limit() {
@@ -80,9 +87,12 @@ impl Limit {
             if s.sl_rad > 1 {
                 // havsfunc prend les images à trois de distance, jamais celles à deux.
                 if motion.reach() < 3 {
-                    return Err("QTGMC: bVec3 n'existe pas (SLRad > 1 exige un rayon temporel de 3, \
-                                comme dans havsfunc)"
-                        .into());
+                    return Err(format!(
+                        "QTGMC: SLRad={} also looks three frames away, as in havsfunc, and the motion is only \
+                         followed over {}: take SLRad=3",
+                        s.sl_rad,
+                        motion.reach()
+                    ));
                 }
                 seen.extend([in_place(motion.before(3)), in_place(motion.after(3))]);
             }
@@ -98,9 +108,11 @@ impl Limit {
     }
 
     /// `c`, chaque pixel ramené entre ses bornes.
-    pub fn hold(&self, c: &Clip, s: &Settings) -> Clip {
+    pub fn hold(&self, c: &Clip<P>, s: &Settings) -> Clip<P> {
         if s.temporal_limit() {
-            fused::temporal_clamp(c, &self.seen, s.s_ovs as f32)
+            // SOvs se donne en niveaux de 8 bits ; havsfunc l'arrondit à un niveau du clip.
+            let level = f64::from(c.fmt.depth.scale(1));
+            fused::temporal_clamp(c, &self.seen, (s.s_ovs * level).round() as i32)
         } else if s.spatial_limit() {
             // Entre les extrêmes des neuf pixels d'`edi` (mode 1 de Repair). Pour voir un pixel
             // plus loin, entre ceux de `c` déjà bornée par les seconds extrêmes (mode 12).

@@ -143,12 +143,12 @@ fn add_avx2<const R: usize, const PAIRS: bool>(to: Target, own: Weighted, refs: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::matches_the_base;
+    use super::super::tests::matches_mvtools;
     use super::*;
 
     /// SSE2 seul : un processeur muni d'AVX2 ne s'en sert que pour les blocs de quatre.
     #[test]
     fn sse2_blocks_match_the_base() {
-        matches_the_base(|to, own, refs, size| add_block_with(false, to, own, refs, size));
+        matches_mvtools::<u8>(8, handles, |to, own, refs, size| add_block_with(false, to, own, refs, size));
     }
 }
