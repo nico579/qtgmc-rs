@@ -138,8 +138,9 @@ impl<P: Pixel> Window<P> {
     }
 }
 
-/// La longueur qu'annonce l'entrée du corps : aucune image n'en approchera la fin.
-const ENDLESS: usize = 1 << 40;
+/// La longueur qu'annonce l'entrée du corps : aucune image n'en approchera la fin. En 32 bits, où un rang ne peut aller
+/// si loin, elle laisse encore passer quatre mois de film.
+const ENDLESS: usize = 1 << if usize::BITS == 64 { 40 } else { 28 };
 
 impl<P: Pixel> Source<Frame<P>> for Window<P> {
     fn len(&self) -> usize {
