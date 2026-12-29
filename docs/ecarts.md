@@ -173,6 +173,12 @@ niveau d'autrefois entier, 256 de part et d'autre du milieu. vs-jetpack, lui, ne
 signe de la différence. La mesure lui a donné raison : avec 32 769 et 32 767, la sortie se rapproche
 de celle de 8 bits, de 0,4 à 0,7 dB sur la luma et de 0,9 à 2,4 sur la chroma, selon le préréglage.
 
+En reste-t-il d'autres ? On nous l'a demandé sur le même forum. Le tableau ne regarde que l'image
+finale, avec deux jeux de réglages. On a donc refait la comparaison à chaque étape du calcul, avec
+vingt-cinq jeux de réglages, en multipliant par 256 les pixels du film de 8 bits. Tout concorde,
+aux arrondis près. Un essai plus court, dans le même esprit, [voyage avec le
+code](verification.md#au-delà-de-8-bits).
+
 Trois choses restent sans juge. `mv.Mask` refuse plus de 8 bits : ce qui passe par lui,
 `ProgSADMask` et `SBlurLimit`, ne peut se comparer, et le port y calcule comme sur 8 bits, à
 l'échelle près. havsfunc refuse les vidéos de 14 bits, que fmtconv ne sait pas écrire : le port les

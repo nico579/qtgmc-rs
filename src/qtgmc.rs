@@ -155,3 +155,56 @@ impl<P: Pixel> Stages<P> {
 fn unsupported(what: &str) -> String {
     format!("{what} is not ported")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clip::Format;
+    use crate::pixel::Depth;
+    use crate::plane::{Frame, Plane};
+    use crate::test_film::{FILM, film, settings};
+    use crate::test_util::Lcg;
+
+    /// Ce que rend QTGMC du petit film, un peu de grain en plus, porté à la profondeur demandée : tous les
+    /// pixels de la sortie, comptés en niveaux de 8 bits.
+    fn levels<P: Pixel>(depth: Depth, given: &[(&str, &str)]) -> Vec<f64> {
+        let mut grain = Lcg(1);
+        let mut deeper = |plane: &Plane| {
+            let seen = |&v: &u8| P::new(depth.scale(i32::from(v) + grain.below(13) as i32 - 6));
+            Plane::from_vec(plane.w, plane.h, plane.data.iter().map(seen).collect())
+        };
+        let frames = film(12).iter().map(|f| Frame { planes: f.planes.iter().map(&mut deeper).collect() }).collect();
+        let clip = Clip::from_frames(Format { depth, ..FILM }, (25, 1), frames);
+        let out = chain(&clip, &Inject::default(), &mut Graph::new(resolve(&settings(given)).unwrap())).unwrap();
+        let level = |v: &P| f64::from(v.real()) / f64::from(depth.scale(1));
+        let seen = |n| out.get(n).planes.iter().flat_map(|p| p.data.iter().map(level)).collect::<Vec<_>>();
+        (0..out.len()).flat_map(seen).collect()
+    }
+
+    /// Un film porté de 8 à 16 bits revient comme il serait revenu, aux arrondis près. Il n'y faut aucun
+    /// juge, et c'est heureux : au-delà de 8 bits, havsfunc se tait dès qu'un masque de MVTools est en jeu.
+    /// À chaque réglage, l'écart qu'il ne doit pas dépasser, un niveau de 8 bits valant 1.
+    #[test]
+    fn sixteen_bits_say_the_same_as_eight() {
+        for (given, most) in [
+            ("", 0.60),
+            ("Precise=True SOvs=2 SVThin=0.5", 0.68),
+            ("SLMode=4 SOvs=3 Sbb=3", 0.72),
+            ("SrchClipPP=1 TR0=1 Rep0=0 Rep1=41", 0.57),
+            ("SrchClipPP=2 Rep0=3 Rep1=14", 0.57),
+            ("SourceMatch=3 Lossless=2 MatchEnhance=0.5", 0.57),
+            ("NoiseProcess=2 Denoiser=dfttest GrainRestore=0.5 NoiseRestore=0.5", 0.71),
+            ("NoiseProcess=1 Denoiser=fft3df Sigma=3", 0.70),
+            ("EdiMode=EEDI3+NNEDI3", 0.61),
+            ("EdiMode=Bob DCT=5 TrueMotion=True", 0.14),
+            ("InputType=2 ProgSADMask=80", 0.50),
+            ("ShutterBlur=2 ShutterAngleSrc=0 ShutterAngleOut=360 SBlurLimit=1", 0.62),
+        ] {
+            let words: Vec<_> = given.split_whitespace().filter_map(|word| word.split_once('=')).collect();
+            let (eight, sixteen) = (levels::<u8>(Depth::EIGHT, &words), levels::<u16>(Depth::SIXTEEN, &words));
+            assert_eq!(eight.len(), sixteen.len());
+            let gap = eight.iter().zip(&sixteen).map(|(a, b)| (a - b).abs()).sum::<f64>() / eight.len() as f64;
+            assert!(gap < most, "{given} : {gap:.3} niveau d'écart, au lieu de {most}");
+        }
+    }
+}

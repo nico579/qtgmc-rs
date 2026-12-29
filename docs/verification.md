@@ -184,6 +184,14 @@ accepte, et les calcule comme les autres. Enfin, quand FFT3DFilter ôte le bruit
 recalées (`DenoiseMC=True`), des pixels des dix premières colonnes diffèrent d'un niveau, et c'est
 sa faute ([`debruiteurs.md`](debruiteurs.md#les-premières-colonnes) dit pourquoi).
 
+Reste une question qu'on peut poser sans juge. Multiplions par 256 tous les pixels d'une vidéo de 8
+bits : c'est la même vidéo, sur 16 bits, et QTGMC doit la rendre pareille, aux arrondis près. `cargo
+test` s'en assure sur un petit film, avec douze jeux de réglages, dont deux qui passent par
+`mv.Mask`. Nous avons mis cet essai-là aussi à l'épreuve : cinquante lignes du port tiennent compte
+de la profondeur, et on les a faussées une à une. Il a pris quarante-deux de ces fautes. Les
+empreintes de la section suivante en ont arrêté quatre autres, et les essais des filtres, trois. La
+dernière ne touchait qu'une étape dont l'image ne dépend pas.
+
 ## Sans VapourSynth
 
 Il ne devrait pas falloir monter tout cet atelier pour savoir si une machine calcule juste. Le
