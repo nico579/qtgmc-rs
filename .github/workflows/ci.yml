@@ -1,7 +1,7 @@
 name: CI
 
 # Les essais du projet, refaits à chaque envoi sur les cinq sortes de machines pour lesquelles nous
-# publions un programme. Le plus parlant est tests/images.rs : il dessine deux petits films, les
+# publions un programme. Le plus parlant est tests/images.rs : il dessine quatre petits films, les
 # désentrelace de cinquante façons, et retrouve les empreintes des images de havsfunc.
 #
 # Ce qui n'est pas fait ici : la comparaison avec havsfunc lui-même. Il y faut des greffons que ces

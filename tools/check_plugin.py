@@ -20,7 +20,7 @@ from pathlib import Path
 import vapoursynth as vs
 
 CASES = Path(__file__).with_name("cases") / "images.txt"
-FORMATS = {"420": vs.YUV420P8, "422": vs.YUV422P8, "444": vs.YUV444P8}
+CHROMA = {"420": (1, 1), "422": (1, 0), "444": (0, 0)}
 FIELDS = {"p": vs.FIELD_PROGRESSIVE, "b": vs.FIELD_BOTTOM, "t": vs.FIELD_TOP}
 
 
@@ -46,11 +46,14 @@ def open_film(path):
     header, _, body = Path(path).read_bytes().partition(b"\n")
     tags = {tag[:1]: tag[1:] for tag in header.decode().split()[1:]}
     rate, scale = map(int, tags["F"].split(":"))
-    blank = vs.core.std.BlankClip(width=int(tags["W"]), height=int(tags["H"]), format=FORMATS[tags["C"][:3]],
+    form, depth = tags["C"][:3], tags["C"][4:] if tags["C"][3:4] == "p" else ""
+    bits = int(depth) if depth.isdigit() else 8  # 422p10, but also 420paldv
+    form = vs.core.query_video_format(vs.YUV, vs.INTEGER, bits, *CHROMA[form])
+    blank = vs.core.std.BlankClip(width=int(tags["W"]), height=int(tags["H"]), format=form.id,
                                   length=1, fpsnum=rate, fpsden=scale)
-    form = blank.format
-    sizes = [(blank.width >> form.subsampling_w * (plane > 0), blank.height >> form.subsampling_h * (plane > 0))
-             for plane in range(form.num_planes)]
+    # In bytes, and in lines.
+    sizes = [((blank.width >> form.subsampling_w * (plane > 0)) * form.bytes_per_sample,
+              blank.height >> form.subsampling_h * (plane > 0)) for plane in range(form.num_planes)]
     step = len(b"FRAME\n") + sum(width * height for width, height in sizes)
 
     def draw(n, f):
