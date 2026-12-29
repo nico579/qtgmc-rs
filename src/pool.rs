@@ -60,7 +60,7 @@ impl<T> Pool<T> {
         let found = last.and_then(|i| blocks.idle.remove(i));
         blocks.waiting -= found.as_ref().map_or(0, Vec::capacity);
         drop(blocks);
-        found.unwrap_or_else(|| Vec::with_capacity(n))
+        found.unwrap_or_else(|| new_block(n))
     }
 
     /// Note qu'un bloc sert, d'où qu'il vienne.
@@ -89,6 +89,60 @@ impl<T> Pool<T> {
     fn blocks(&self) -> MutexGuard<'_, Blocks<T>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Ce que dit la panique d'un calcul à qui la mémoire a manqué.
+pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
+    "not enough memory: a 32-bit program has 2 GB in all, and this video needs more. Use the 64-bit version."
+} else {
+    "not enough memory"
+};
+
+/// Un bloc neuf.
+///
+/// `Vec::with_capacity` arrêterait net le programme quand la mémoire manque, et avec lui le logiciel de montage où l'on
+/// travaille depuis une heure. Une panique se rattrape : l'hôte dit ce qui ne va pas, et garde la main.
+fn new_block<T>(n: usize) -> Vec<T> {
+    let mut block = Vec::new();
+    if !fits(n.saturating_mul(size_of::<T>())) || block.try_reserve_exact(n).is_err() {
+        panic!("{NO_ROOM}");
+    }
+    block
+}
+
+/// Peut-on prendre `bytes` octets de plus ? Un programme de 32 bits n'a que 2 Go, et nous les partageons avec l'hôte :
+/// on lui en laisse un huitième, car il ne saurait peut-être pas, lui, se passer de ce qu'il demande.
+#[cfg(all(windows, target_pointer_width = "32"))]
+fn fits(bytes: usize) -> bool {
+    const LEFT_TO_THE_HOST: u64 = 256 << 20;
+
+    /// MEMORYSTATUSEX, dans l'API de Windows. Des adresses : combien il y en a, et combien sont libres.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Status {
+        size: u32,
+        load: u32,
+        physical: [u64; 2],
+        page_file: [u64; 2],
+        addresses: [u64; 2],
+        extended: u64,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
+    }
+
+    let mut status = Status { size: size_of::<Status>() as u32, ..Status::default() };
+    // SAFETY : Windows ne remplit que cette structure, dont on lui dit la taille.
+    let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    !known || status.addresses[1] >= bytes as u64 + LEFT_TO_THE_HOST
+}
+
+/// En 64 bits, les adresses ne manquent pas : seul le système sait s'il a encore de la mémoire.
+#[cfg(not(all(windows, target_pointer_width = "32")))]
+fn fits(_bytes: usize) -> bool {
+    true
 }
 
 /// Les pixels d'un plan, qui se lisent comme une tranche. Quand plus personne ne s'en sert, leur
@@ -193,5 +247,12 @@ mod tests {
             assert!(waiting < lent / SHARE || (lent, waiting) == (0, 0), "{waiting} pour {lent}");
         }
         assert!(film.is_empty() && i64::pool().blocks().idle.is_empty());
+    }
+
+    /// Un bloc que nul système n'a : une panique, que l'hôte rattrape, et non la fin du programme.
+    #[test]
+    fn a_block_too_large_is_a_panic_and_nothing_more() {
+        let panic = std::panic::catch_unwind(|| new_block::<u8>(isize::MAX as usize)).unwrap_err();
+        assert_eq!(crate::hosted::reason(&*panic), NO_ROOM);
     }
 }

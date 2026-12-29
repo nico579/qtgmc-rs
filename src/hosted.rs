@@ -15,8 +15,10 @@
 use crate::clip::{Clip, Format, Source, scale_fps, usual_requests};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Frame;
+use crate::pool::NO_ROOM;
 use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
 use crate::stream;
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -166,11 +168,8 @@ impl<P: Pixel> Hosted<P> {
             });
         }
         // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
-        catch_unwind(AssertUnwindSafe(|| self.out.get(plan.n))).map_err(|panic| {
-            let text = panic.downcast_ref::<String>().map(String::as_str);
-            let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown");
-            format!("internal error on frame {}: {text}", plan.n)
-        })
+        let done = catch_unwind(AssertUnwindSafe(|| self.out.get(plan.n)));
+        done.map_err(|panic| format!("frame {}: {}", plan.n, reason(&*panic)))
     }
 
     fn batch(&self) -> usize {
@@ -190,6 +189,14 @@ impl<P: Pixel> Drop for Hosted<P> {
 pub fn reach(format: Format, p: &Params) -> Result<(usize, usize), String> {
     let reach = Reach::measure(format, 1, p)?;
     Ok((reach.before, reach.after + (usual_requests() * reach.mul).div_ceil(reach.div)))
+}
+
+/// Pourquoi un calcul s'est arrêté. Que la mémoire manque n'est pas une faute du programme ; toute autre panique en
+/// est une.
+pub fn reason(panic: &(dyn Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown");
+    if text == NO_ROOM { text.into() } else { format!("internal error: {text}") }
 }
 
 fn build<P: Pixel>(input: &Clip<P>, p: &Params) -> Result<Clip<P>, String> {

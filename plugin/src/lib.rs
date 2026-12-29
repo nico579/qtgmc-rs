@@ -20,6 +20,7 @@ mod vapoursynth;
 #[cfg(windows)]
 mod virtualdub;
 
+use qtgmc::hosted::reason;
 use qtgmc::pixel::Pixel;
 use qtgmc::plane::Plane;
 use qtgmc::qtgmc::Params;
@@ -63,7 +64,7 @@ fn read_settings(text: &str, p: &mut Params) -> Result<(), String> {
 
 /// Une panique ne doit pas remonter chez l'hôte, qui ne saurait qu'en faire : elle devient une erreur.
 fn guarded<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| Err("internal error".into()))
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| Err(reason(&*panic)))
 }
 
 /// Un plan de l'hôte, recopié.
