@@ -8,6 +8,7 @@
 use super::filter::{Filter, ONE, SHIFT};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
+use crate::pool::Pooled;
 use crate::simd::multiversion;
 
 /// Ce que lit une passe : un pixel, ou un échantillon d'entre les deux passes.
@@ -30,7 +31,7 @@ impl Sample for i16 {
 }
 
 /// Ce qu'elle écrit, d'après une somme de produits, sans dépasser `white`, le blanc.
-pub trait Store: Copy + Default + Send + Sync {
+pub trait Store: Pooled + Send + Sync {
     fn store(sum: i32, white: i32) -> Self;
 }
 

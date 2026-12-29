@@ -6,8 +6,8 @@
 //! deux : l'une reçoit les images paires, l'autre les impaires. Si chacune avait sa chaîne, presque tout serait calculé
 //! deux fois. Elles se la partagent donc, et l'une trouve tout prêt ce qu'a déjà fait l'autre.
 //!
-//! Et puis un montage compte parfois cent clips, quand une chaîne tient un demi-gigaoctet, ou plusieurs en haute
-//! définition. On ne garde que celles dont on se sert.
+//! Et puis un montage compte parfois cent clips, quand une chaîne tient quelques centaines de mégaoctets, et cinq fois
+//! plus en 1080i. On ne garde que celles dont on se sert.
 
 use super::image::Layout;
 use super::{Level, Wish, lock, looks_like};

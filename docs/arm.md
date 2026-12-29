@@ -160,10 +160,10 @@ deux restaient sans travail. Images par seconde selon ce nombre, au premier pass
 | Draft | 10 457 | 11 314 | 11 436 |
 
 À 48, le débit s'effondre : 74 images par seconde, pour six fois plus de calcul. C'est que chaque
-étape garde ses 24 derniers résultats (`KEPT`, dans `clip/node.rs`), et qu'elle les a oubliés
-quand on les lui redemande de trop loin : tout se refait. Fallait-il alors garder davantage ? Le
-second passage l'a essayé. Le premier nombre dit combien d'images se calculent à la fois, le
-second combien de résultats garde chaque étape :
+étape gardait ses 24 derniers résultats, et qu'elle les avait oubliés quand on les lui redemandait
+de trop loin : tout se refaisait. Fallait-il alors en garder davantage ? Le second passage l'a
+essayé. Le premier nombre dit combien d'images se calculent à la fois, le second combien de
+résultats garde chaque étape :
 
 | Réglages | 16 et 24 | 24 et 24 | 24 et 36 | 32 et 48 | 40 et 60 | 54 et 80 |
 |---|---|---|---|---|---|---|
@@ -177,7 +177,9 @@ second combien de résultats garde chaque étape :
 Vingt-quatre images au lieu de seize valent 9 à 14 % de vitesse, presque toujours sans mémoire de
 plus (SourceMatch=3 en prend un quart de plus), et garder plus de résultats n'y ajoute rien. Le
 programme calcule donc à présent deux images par fil, 24 au plus. Sur une machine de 8 fils ou
-moins, rien ne change.
+moins, rien ne change. (Depuis la 0.5.0, 24 résultats sont un plafond, `MOST` dans `clip/node.rs` :
+une étape en garde d'abord deux par fil, et [apprend s'il lui en faut
+davantage](pipeline-qtgmc.md#la-réserve-de-mémoire).)
 
 La colonne « 40 et 60 » intrigue, car elle gagne encore. Le nombre d'images y dépasse deux fois
 celui des fils : chaque fil en prend alors deux de suite, et réemploie pour la seconde ce qu'il

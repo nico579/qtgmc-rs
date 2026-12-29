@@ -67,8 +67,8 @@ les images voisines.
 
 ### Le temps
 
-QTGMC rend deux images pour une ; or, dans un montage, un effet n'a pas le droit de changer la
-cadence. L'hôte demande une image par instant du montage, et n'en veut pas d'autres.
+QTGMC rend d'ordinaire deux images pour une ; or, dans un montage, un effet n'a pas le droit de
+changer la cadence. L'hôte demande une image par instant du montage, et n'en veut pas d'autres.
 
 Mais posez une vidéo de 25 images par seconde dans un montage qui en a 50. Le logiciel montre
 chacune deux fois de suite, et appelle l'effet à chaque fois. Cela suffit : au premier appel, on
@@ -151,8 +151,8 @@ Un logiciel fait volontiers plusieurs copies d'un même effet, une par fil. Quan
 fichier, il en a deux, et l'une reçoit les images paires, l'autre les impaires. Chacune ayant sa
 chaîne, presque tout était calculé deux fois. Les chaînes appartiennent maintenant au greffon, et
 les copies qui regardent le même endroit du même film s'en partagent une. On rend celles qui n'ont
-pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient un
-demi-gigaoctet, et cinq fois plus en 1080i.
+pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient
+quelques centaines de mégaoctets, et cinq fois plus en 1080i.
 
 ### Qui attend qui
 

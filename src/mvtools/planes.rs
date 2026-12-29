@@ -14,6 +14,7 @@ use super::subpel::SubPixel;
 use crate::clip::{Clip, Format, Node};
 use crate::pixel::{Depth, Pixel, Wide};
 use crate::plane::Plane;
+use crate::pool::Pixels;
 
 /// Les images d'un clip, préparées pour ce qui se sert des vecteurs : MDegrain, MCompensate et
 /// MFlowBlur. Ils savent où aller, et n'ont pas besoin de la pyramide.
@@ -134,7 +135,6 @@ impl<P> Level<P> {
 /// Pour les vecteurs, un pixel se divise en `pel` parts dans chaque sens. L'image vue de chacune des
 /// pel² positions est calculée d'avance, et rangée dans un sous-plan : au demi-pixel, le plan
 /// lui-même, puis le plan décalé d'un demi-pixel à droite, en bas, et des deux à la fois.
-#[derive(Clone)]
 pub struct PelPlane<P = u8, const C: usize = 1> {
     /// La taille de l'image et ses marges, en pixels.
     pub w: usize,
@@ -146,7 +146,7 @@ pub struct PelPlane<P = u8, const C: usize = 1> {
     pub rows: usize,
     pub pel: usize,
     /// Les sous-plans, rangés par décalage à droite, puis en bas.
-    pub sub: Vec<Vec<P>>,
+    pub sub: Vec<Pixels<P>>,
 }
 
 impl<P: Pixel, const C: usize> PelPlane<P, C> {
@@ -165,7 +165,7 @@ impl<P: Pixel, const C: usize> PelPlane<P, C> {
         mut row: impl FnMut(usize, &mut [P]),
     ) -> Self {
         let (pitch, rows) = (C * (w + 2 * hpad), h + 2 * vpad);
-        let mut buf = Vec::with_capacity(pitch * rows);
+        let mut buf = P::pool().room(pitch * rows);
         for y in 0..h {
             let start = buf.len();
             let (left, rest) = grow(&mut buf, pitch).split_at_mut(C * hpad);
@@ -179,7 +179,7 @@ impl<P: Pixel, const C: usize> PelPlane<P, C> {
                 buf.extend_from_within(start..start + pitch);
             }
         }
-        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub: vec![buf] }
+        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub: vec![buf.into()] }
     }
 
     /// Le bloc qui commence à la position (x, y), comptée en parts de pixel depuis le coin de l'image
@@ -211,7 +211,7 @@ impl<const C: usize> Layout<C> {
     /// Le bloc à x et y parts de pixel du coin, dans le plan de sous-plans `sub`. Les bits bas de chaque
     /// coordonnée, la place dans le pixel, désignent le sous-plan ; les autres, le pixel.
     #[inline(always)]
-    pub(super) fn patch<P>(self, sub: &[Vec<P>], x: i32, y: i32) -> Patch<'_, P> {
+    pub(super) fn patch<P>(self, sub: &[Pixels<P>], x: i32, y: i32) -> Patch<'_, P> {
         let Layout { corner, bits, pitch } = self;
         let pel = 1 << bits;
         let (right, down) = (x & (pel - 1), y & (pel - 1));
@@ -365,6 +365,12 @@ pub(super) mod tests {
     use super::*;
     use crate::test_util::Lcg;
 
+    impl<P: Pixel, const C: usize> Clone for PelPlane<P, C> {
+        fn clone(&self) -> Self {
+            PelPlane { sub: self.sub.clone(), ..*self }
+        }
+    }
+
     /// Des pixels au hasard, dont un sur cinq est tout noir ou tout blanc, pour éprouver les saturations.
     pub(in crate::mvtools) fn random_pixels<P: Pixel>(n: usize, depth: Depth, rng: &mut Lcg) -> Vec<P> {
         let mut pixel = || match rng.below(5) {
@@ -388,7 +394,8 @@ pub(super) mod tests {
         rng: &mut Lcg,
     ) -> PelPlane<P> {
         let (pitch, rows) = (w + 2 * hpad, h + 2 * vpad);
-        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub: vec![random_pixels(pitch * rows, depth, rng)] }
+        let sub = vec![random_pixels(pitch * rows, depth, rng).into()];
+        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub }
     }
 
     /// L'image `body` posée dans un cadre noir : c'est ainsi que MVTools commence.
@@ -402,7 +409,7 @@ pub(super) mod tests {
         for (y, line) in body.chunks_exact(w).enumerate() {
             buf[(vpad + y) * pitch + hpad..][..w].copy_from_slice(line);
         }
-        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub: vec![buf] }
+        PelPlane { w, h, hpad, vpad, pitch, rows, pel: 1, sub: vec![buf.into()] }
     }
 
     /// Il en prolonge ensuite les lignes, puis les colonnes.
@@ -428,7 +435,9 @@ pub(super) mod tests {
 
     /// U et V en alternance, comme `Super` les range.
     pub(in crate::mvtools) fn interleaved<P: Pixel>(u: &PelPlane<P>, v: &PelPlane<P>) -> PelPlane<P, 2> {
-        let mix = |(u, v): (&Vec<P>, &Vec<P>)| u.iter().zip(v).flat_map(|(&u, &v)| [u, v]).collect();
+        let mix = |(u, v): (&Pixels<P>, &Pixels<P>)| -> Pixels<P> {
+            u.iter().zip(v.iter()).flat_map(|(&u, &v)| [u, v]).collect::<Vec<P>>().into()
+        };
         let PelPlane { w, h, hpad, vpad, pitch, rows, pel, .. } = *u;
         PelPlane { w, h, hpad, vpad, pitch: 2 * pitch, rows, pel, sub: u.sub.iter().zip(&v.sub).map(mix).collect() }
     }

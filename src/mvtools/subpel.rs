@@ -11,6 +11,7 @@
 use super::planes::{PelPlane, average, average_rows, grow};
 use super::wiener::wiener;
 use crate::pixel::{Depth, Pixel, Wide};
+use crate::pool::Pixels;
 
 /// Les filtres au demi-pixel, dans l'ordre de leurs numéros (`sharp` dans MSuper).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,7 +107,7 @@ crate::simd::multiversion! {
 fn sweep<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>, sharp: Sharp, depth: Depth) {
     let (pitch, rows) = (plane.pitch, plane.rows);
     let row = |y: usize| &plane.sub[0][y * pitch..][..pitch];
-    let [mut right, mut below, mut both] = [(); 3].map(|()| Vec::with_capacity(pitch * rows));
+    let [mut right, mut below, mut both] = [(); 3].map(|()| P::pool().room(pitch * rows));
     for y in 0..rows {
         let below = grow(&mut below, pitch);
         between_columns::<_, C>(sharp, grow(&mut right, pitch), row(y), depth);
@@ -117,7 +118,7 @@ fn sweep<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>, sharp: Sharp, dep
             between_columns::<_, C>(sharp, grow(&mut both, pitch), below, depth);
         }
     }
-    plane.sub.extend([right, below, both]);
+    plane.sub.extend([right, below, both].map(Pixels::from));
     plane.pel = 2;
 }
 
@@ -180,52 +181,57 @@ fn between_four<P: Pixel, const C: usize>(out: &mut [P], row: &[P], next: &[P]) 
 crate::simd::multiversion! {
     /// Du demi-pixel au quart (mvpRefine).
     ///
-    /// Les seize sous-plans sont rangés par x + 4y, où x et y sont le décalage en quarts de pixel. On en
-    /// a déjà quatre : 0, 2, 8 et 10. Chacun des autres est la moyenne de ses deux voisins, d'abord
-    /// entre deux lignes, puis entre deux colonnes. Au troisième quart, le second voisin est le plan
-    /// d'où l'on est parti, un pixel plus loin.
+    /// On a déjà quatre des seize sous-plans, ceux que séparent des demi-pixels. Chacun des autres est la
+    /// moyenne de ses deux voisins, d'abord entre deux lignes, puis entre deux colonnes. Au troisième
+    /// quart, le second voisin est le plan d'où l'on est parti, un pixel plus loin.
     fn quarter_pel<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>) {
         let pitch = plane.pitch;
-        let mut sub: [Vec<P>; 16] = Default::default();
-        for (at, known) in [0, 2, 8, 10].into_iter().zip(plane.sub.drain(..)) {
-            sub[at] = known;
+        let Ok([full, right, below, both]) = <[_; 4]>::try_from(std::mem::take(&mut plane.sub)) else {
+            unreachable!("le quart de pixel part du demi-pixel");
+        };
+        let one = [middle(&full, &below), middle(&right, &both)];
+        let three = [middle_below(&full, &below, pitch), middle_below(&right, &both, pitch)];
+        for [left, right] in [[full, right], one, [below, both], three] {
+            let (one, three) = (middle(&left, &right), middle_right::<_, C>(&left, &right, pitch));
+            plane.sub.extend([left, one, right, three]);
         }
-        for x in [0, 2] {
-            sub[x + 4] = middle(&sub[x], &sub[x + 8]);
-            sub[x + 12] = middle_below(&sub[x], &sub[x + 8], pitch);
-        }
-        for y in [0, 4, 8, 12] {
-            sub[y + 1] = middle(&sub[y], &sub[y + 2]);
-            sub[y + 3] = middle_right::<_, C>(&sub[y], &sub[y + 2], pitch);
-        }
-        plane.sub = sub.into();
         plane.pel = 4;
     }
 }
 
 /// À mi-chemin de deux plans.
 #[inline(always)]
-fn middle<P: Pixel>(a: &[P], b: &[P]) -> Vec<P> {
-    a.iter().zip(b).map(|(&a, &b)| average(a, b)).collect()
+fn middle<P: Pixel>(a: &[P], b: &[P]) -> Pixels<P> {
+    let mut out = P::pool().room(a.len());
+    put_averages(&mut out, a, b);
+    out.into()
 }
 
 /// `a` se lit une ligne plus bas. La dernière n'en a pas : MVTools ne l'écrit pas, et elle reste à
 /// zéro.
 #[inline(always)]
-fn middle_below<P: Pixel>(a: &[P], b: &[P], pitch: usize) -> Vec<P> {
-    let mut out = vec![P::default(); a.len()];
-    average_rows(&mut out, &a[pitch..], b);
-    out
+fn middle_below<P: Pixel>(a: &[P], b: &[P], pitch: usize) -> Pixels<P> {
+    let mut out = P::pool().room(a.len());
+    put_averages(&mut out, &a[pitch..], b);
+    grow(&mut out, pitch);
+    out.into()
 }
 
 /// `a` se lit une colonne plus à droite, et c'est la dernière qui reste à zéro.
 #[inline(always)]
-fn middle_right<P: Pixel, const C: usize>(a: &[P], b: &[P], pitch: usize) -> Vec<P> {
-    let mut out = vec![P::default(); a.len()];
-    for ((out, a), b) in out.chunks_exact_mut(pitch).zip(a.chunks_exact(pitch)).zip(b.chunks_exact(pitch)) {
-        average_rows(out, &a[C..], b);
+fn middle_right<P: Pixel, const C: usize>(a: &[P], b: &[P], pitch: usize) -> Pixels<P> {
+    let mut out = P::pool().room(a.len());
+    for (a, b) in a.chunks_exact(pitch).zip(b.chunks_exact(pitch)) {
+        put_averages(&mut out, &a[C..], b);
+        grow(&mut out, C);
     }
-    out
+    out.into()
+}
+
+/// Ajoute à `out` la moyenne de chaque pixel de `a` et de `b`.
+#[inline(always)]
+fn put_averages<P: Pixel>(out: &mut Vec<P>, a: &[P], b: &[P]) {
+    out.extend(a.iter().zip(b).map(|(&a, &b)| average(a, b)));
 }
 
 #[cfg(test)]
@@ -290,12 +296,12 @@ pub(super) mod tests {
         let (mut rng, depth) = (Lcg(5), Depth::new(bits).unwrap());
         for ((pitch, rows), sharp) in SIZES.iter().flat_map(|&size| SHARPS.map(|sharp| (size, sharp))) {
             let mut plane: PelPlane<P> = random_plane((pitch, rows), (0, 0), depth, &mut rng);
-            let full = plane.sub[0].clone();
+            let full = plane.sub[0].to_vec();
             let [right, below, both] = half_pel_naive(sharp, &full, pitch, rows, depth);
             plane.refine(SubPixel { pel: 2, sharp }, depth);
             assert_eq!(plane.pel, 2);
             for (got, want) in plane.sub.iter().zip([full, right, below, both]) {
-                assert!(*got == want, "{sharp:?}, {pitch}x{rows}, {bits} bits");
+                assert!(got[..] == want[..], "{sharp:?}, {pitch}x{rows}, {bits} bits");
             }
         }
     }
@@ -351,7 +357,7 @@ pub(super) mod tests {
             plane.refine(SubPixel { pel: 4, sharp }, depth);
             assert_eq!((plane.pel, plane.sub.len()), (4, 16));
             for (i, (got, want)) in plane.sub.iter().zip(&want).enumerate() {
-                assert!(got == want, "{sharp:?}, plan {i}, {pitch}x{rows}, {bits} bits");
+                assert!(got[..] == want[..], "{sharp:?}, plan {i}, {pitch}x{rows}, {bits} bits");
             }
             for (y, x) in (0..4 * rows).flat_map(|y| (0..4 * pitch).map(move |x| (y, x))) {
                 let there = plane.at(x as i32, y as i32);

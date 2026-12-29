@@ -9,7 +9,7 @@
 //! lignes et de quatre colonnes, aux poids (1, 3, 3, 1)/8 dans chaque sens. C'est le filtre
 //! `rfilter=2` de MSuper (RB2BilinearFiltered).
 
-use super::planes::{Level, PelPlane, average, average_rows};
+use super::planes::{Level, PelPlane, average, average_rows, grow};
 use crate::pixel::{Pixel, Wide};
 
 /// Les `count` niveaux de la pyramide, du plus fin, que voici, au plus grossier. Tous ont des marges
@@ -55,12 +55,13 @@ impl<P: Pixel> Level<P> {
 
 impl<P: Pixel, const C: usize> PelPlane<P, C> {
     fn without_margins(&self) -> Self {
-        let mut bare = PelPlane { sub: vec![vec![P::default(); self.pitch * self.rows]], pel: 1, ..*self };
+        let mut bare = P::pool().room(self.pitch * self.rows);
+        grow(&mut bare, self.pitch * self.rows);
         for y in self.vpad..self.vpad + self.h {
             let used = y * self.pitch + C * self.hpad..y * self.pitch + C * (self.hpad + self.w);
-            bare.sub[0][used.clone()].copy_from_slice(&self.sub[0][used]);
+            bare[used.clone()].copy_from_slice(&self.sub[0][used]);
         }
-        bare
+        PelPlane { sub: vec![bare.into()], pel: 1, ..*self }
     }
 }
 

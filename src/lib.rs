@@ -12,7 +12,7 @@
 //! - Dessous, l'ossature : [`pixel`], d'un octet ou de deux ; [`plane`], un plan ou une image ;
 //!   [`clip`], une suite d'images, qu'on ne calcule que si on les demande ; [`y4m`], pour les lire et
 //!   les écrire ; [`stream`], pour le faire sans en connaître la fin ; [`hosted`], pour travailler chez
-//!   un autre programme, qui mène le film.
+//!   un autre programme, qui mène le film ; [`pool`], qui fait resservir la mémoire des images.
 //! - Enfin les outils du calcul : `simd` et `fma`, qui s'adaptent au processeur, et [`fftw`], la
 //!   transformée de Fourier.
 //!
@@ -35,6 +35,7 @@ pub mod nnedi3;
 mod opencl;
 pub mod pixel;
 pub mod plane;
+pub mod pool;
 pub mod qtgmc;
 pub mod simd;
 pub mod stream;

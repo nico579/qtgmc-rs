@@ -6,15 +6,23 @@
 //!
 //! Quand deux fils demandent ensemble le même résultat, un seul le calcule, et l'autre attend.
 
-use super::profile;
-use std::collections::BTreeMap;
+use super::{profile, usual_requests};
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// Combien de résultats garde une étape. C'est assez pour les fenêtres de QTGMC, quatre images au plus
-/// de part et d'autre, même quand 24 images se calculent à la fois : en garder 36 n'accélère rien, et
-/// prend moitié plus de mémoire (`docs/arm.md`).
-const KEPT: usize = 24;
+/// Combien de résultats garde une étape, au moins et au plus.
+///
+/// Elle en garde d'abord autant qu'on mène d'images de front, car chacune en est à un autre point du calcul,
+/// mais huit au moins, car toutes regardent leurs voisines. S'il en faut davantage, elle l'apprend : quand on
+/// lui redemande un résultat qu'elle vient d'oublier, elle en garde désormais assez pour que cela n'arrive
+/// plus. Les caches de VapourSynth grandissent de même.
+///
+/// Vingt-quatre suffisent aux fenêtres de QTGMC, quatre images au plus de part et d'autre, même quand 24
+/// images se calculent à la fois : en garder 36 n'accélère rien, et prend moitié plus de mémoire
+/// (`docs/arm.md`).
+const LEAST: usize = 8;
+const MOST: usize = 24;
 
 /// Une suite de résultats qu'on demande par leur rang : des images, des vecteurs, des pyramides.
 pub trait Source<T>: Send + Sync {
@@ -38,13 +46,14 @@ pub fn node<T: Send + Sync + 'static>(
     len: usize,
     compute: impl Fn(usize) -> T + Send + Sync + 'static,
 ) -> Node<T> {
-    Arc::new(Computed { len, compute, kept: Mutex::default(), site: Location::caller() })
+    let room = usual_requests().clamp(LEAST, MOST);
+    Arc::new(Computed { len, compute, kept: Mutex::new(Kept::new(room)), site: Location::caller() })
 }
 
 struct Computed<T, F> {
     len: usize,
     compute: F,
-    kept: Mutex<BTreeMap<usize, Place<T>>>,
+    kept: Mutex<Kept<T>>,
     /// La ligne qui a créé l'étape, pour le relevé des temps.
     site: &'static Location<'static>,
 }
@@ -52,23 +61,41 @@ struct Computed<T, F> {
 /// La place d'un résultat, vide tant qu'un fil le calcule.
 type Place<T> = Arc<OnceLock<Arc<T>>>;
 
-impl<T, F> Computed<T, F> {
+/// Ce qu'une étape garde de ses derniers résultats.
+struct Kept<T> {
+    places: BTreeMap<usize, Place<T>>,
+    /// Les rangs de ceux qu'elle vient d'oublier.
+    forgotten: BTreeSet<usize>,
+    /// Combien elle en garde.
+    room: usize,
+}
+
+impl<T> Kept<T> {
+    fn new(room: usize) -> Self {
+        Kept { places: BTreeMap::new(), forgotten: BTreeSet::new(), room }
+    }
+
     /// La place du résultat `n`, prise au besoin sur les plus anciens : le rendu avance dans le temps,
     /// et ne revient guère en arrière. Sauf chez un hôte qui joue le film à l'envers : `n` est alors le
     /// plus ancien, et c'est par l'autre bout qu'on oublie, avec un peu de retard.
-    fn place(&self, n: usize) -> Place<T> {
-        let mut kept = self.kept.lock().unwrap();
-        if let Some(place) = kept.get(&n) {
+    fn place(&mut self, n: usize) -> Place<T> {
+        if let Some(place) = self.places.get(&n) {
             return place.clone();
         }
+        if self.forgotten.contains(&n) {
+            // Il serait encore là, si l'on avait gardé tous ceux qui l'ont suivi.
+            let needed = self.places.range(n..).count() + self.forgotten.range(n..).count();
+            self.room = needed.clamp(self.room, MOST);
+        }
         let place = Place::default();
-        kept.insert(n, place.clone());
-        while kept.len() > KEPT && kept.first_key_value().is_some_and(|(&first, _)| first != n) {
-            kept.pop_first();
+        self.places.insert(n, place.clone());
+        while self.places.len() > self.room && self.places.first_key_value().is_some_and(|(&first, _)| first != n) {
+            self.forgotten.extend(self.places.pop_first().map(|(k, _)| k));
         }
-        while kept.len() > 2 * KEPT {
-            kept.pop_last();
+        while self.places.len() > 2 * self.room {
+            self.forgotten.extend(self.places.pop_last().map(|(k, _)| k));
         }
+        self.forgotten.retain(|&k| k != n && k.abs_diff(n) <= MOST);
         place
     }
 }
@@ -81,7 +108,7 @@ impl<T: Send + Sync, F: Fn(usize) -> T + Send + Sync> Source<T> for Computed<T, 
     fn get(&self, n: usize) -> Arc<T> {
         assert!(self.len > 0, "clip vide");
         let n = n.min(self.len - 1);
-        let place = self.place(n);
+        let place = self.kept.lock().unwrap().place(n);
         let compute = || Arc::new((self.compute)(n));
         if profile::enabled() {
             profile::timed(self.site, &place, compute).clone()
@@ -109,35 +136,58 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn results_are_computed_once_and_the_oldest_forgotten() {
+    /// Une étape de `len` résultats, chacun le double de son rang, et combien elle en a calculé. Elle commence par
+    /// en garder huit, sur toutes les machines.
+    fn doubles(len: usize) -> (Computed<usize, impl Fn(usize) -> usize>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
-        let double = node(100, move |n| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            n * 2
-        });
-        for n in 0..KEPT + 2 {
-            assert_eq!([*double.get(n), *double.get(n)], [n * 2; 2]);
+        let compute = move |n: usize| (counter.fetch_add(1, Ordering::SeqCst), 2 * n).1;
+        (Computed { len, compute, kept: Mutex::new(Kept::new(LEAST)), site: Location::caller() }, calls)
+    }
+
+    #[test]
+    fn results_are_computed_once_and_the_oldest_forgotten() {
+        let (step, calls) = doubles(100);
+        for n in 0..LEAST + 2 {
+            assert_eq!([*step.get(n), *step.get(n)], [2 * n; 2]);
         }
-        assert_eq!(calls.load(Ordering::SeqCst), KEPT + 2);
-        double.get(2);
-        assert_eq!(calls.load(Ordering::SeqCst), KEPT + 2, "le troisième résultat est encore là");
-        double.get(0);
-        assert_eq!(calls.load(Ordering::SeqCst), KEPT + 3, "le premier a été oublié");
+        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 2);
+        step.get(2);
+        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 2, "le troisième résultat est encore là");
+        step.get(0);
+        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 3, "le premier a été oublié");
+    }
+
+    /// On relit chaque résultat quand les `window` suivants sont faits.
+    #[test]
+    fn a_step_learns_how_many_results_to_keep() {
+        for window in [LEAST - 1, LEAST, 13, MOST - 1, MOST + 6] {
+            let (step, calls) = doubles(500);
+            for n in 0..500 {
+                step.get(n);
+                if n >= window {
+                    assert_eq!(*step.get(n - window), 2 * (n - window));
+                }
+            }
+            let (again, kept) = (calls.load(Ordering::SeqCst) - 500, step.kept.lock().unwrap());
+            if window < MOST {
+                // Une seule leçon suffit. Restent à refaire ceux qu'on avait oubliés avant elle.
+                assert_eq!((kept.room, again), (window + 1, (window + 1).saturating_sub(LEAST)));
+            } else {
+                // Une fenêtre trop large pour elle lui fait tout refaire, sans emplir la mémoire.
+                assert!(kept.places.len() <= MOST + 1 && kept.forgotten.len() <= 2 * MOST + 1);
+            }
+        }
     }
 
     /// Joué à l'envers, un film n'emplit pas la mémoire, et l'étape n'en calcule pas davantage.
     #[test]
     fn a_step_also_forgets_when_the_film_runs_backwards() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counter = calls.clone();
-        let compute = move |n: usize| (counter.fetch_add(1, Ordering::SeqCst), n).1;
-        let step = Computed { len: 500, compute, kept: Mutex::default(), site: Location::caller() };
+        let (step, calls) = doubles(500);
         for n in (0..500).rev() {
-            assert_eq!([*step.get(n), *step.get(n + 1)], [n, (n + 1).min(499)]);
+            assert_eq!([*step.get(n), *step.get(n + 1)], [n, (n + 1).min(499)].map(|n| 2 * n));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 500);
-        assert!(step.kept.lock().unwrap().len() <= 2 * KEPT);
+        assert!(step.kept.lock().unwrap().places.len() <= 2 * LEAST);
     }
 }

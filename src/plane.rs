@@ -9,6 +9,7 @@
 //! `clip`), comme dans VapourSynth.
 
 use crate::pixel::Pixel;
+use crate::pool::{Pixels, Pooled};
 use crate::simd::multiversion;
 use std::sync::Arc;
 
@@ -20,17 +21,31 @@ use std::sync::Arc;
 pub struct Plane<T = u8> {
     pub w: usize,
     pub h: usize,
-    pub data: Arc<Vec<T>>,
+    pub data: Arc<Pixels<T>>,
 }
 
-impl<T: Copy + Default> Plane<T> {
+impl<T: Copy> Plane<T> {
+    #[inline]
+    pub fn row(&self, y: usize) -> &[T] {
+        &self.data[y * self.w..(y + 1) * self.w]
+    }
+
+    #[inline]
+    pub fn get(&self, x: usize, y: usize) -> T {
+        self.data[y * self.w + x]
+    }
+}
+
+impl<T: Pooled> Plane<T> {
     pub fn from_vec(w: usize, h: usize, data: Vec<T>) -> Self {
         assert_eq!(data.len(), w * h);
-        Self { w, h, data: Arc::new(data) }
+        Self { w, h, data: Arc::new(data.into()) }
     }
 
     pub fn filled(w: usize, h: usize, value: T) -> Self {
-        Self::from_vec(w, h, vec![value; w * h])
+        let mut data = T::pool().room(w * h);
+        data.resize(w * h, value);
+        Self::from_vec(w, h, data)
     }
 
     /// Construit un plan ligne par ligne : `f` reçoit la hauteur d'une ligne, et la ligne à remplir.
@@ -39,7 +54,7 @@ impl<T: Copy + Default> Plane<T> {
     /// cache du processeur : le faire d'avance pour tout le plan coûtait presque autant qu'un filtre
     /// simple.
     pub fn from_rows(w: usize, h: usize, mut f: impl FnMut(usize, &mut [T])) -> Self {
-        let mut data = Vec::with_capacity(w * h);
+        let mut data = T::pool().room(w * h);
         // Un plan sans largeur n'a rien à calculer, et `f` ne reçoit jamais de ligne vide.
         if w > 0 {
             for y in 0..h {
@@ -54,17 +69,7 @@ impl<T: Copy + Default> Plane<T> {
     /// Les pixels, pour y écrire. Si une autre image les partage, ce plan en prend d'abord une copie
     /// à lui, comme getWritePtr dans VapourSynth.
     pub fn data_mut(&mut self) -> &mut [T] {
-        Arc::make_mut(&mut self.data).as_mut_slice()
-    }
-
-    #[inline]
-    pub fn row(&self, y: usize) -> &[T] {
-        &self.data[y * self.w..(y + 1) * self.w]
-    }
-
-    #[inline]
-    pub fn get(&self, x: usize, y: usize) -> T {
-        self.data[y * self.w + x]
+        &mut *Arc::make_mut(&mut self.data)
     }
 
     /// Le plan dans un plus grand, de w x h, où il se replie sur ses bords (`folded`). Son premier pixel
@@ -171,7 +176,7 @@ mod tests {
 
     #[test]
     fn planes_are_shared_until_written() {
-        let a = Plane::from_vec(3, 2, vec![1, 2, 3, 4, 5, 6]);
+        let a = Plane::from_vec(3, 2, vec![1u8, 2, 3, 4, 5, 6]);
         let mut b = a.clone();
         assert!(Arc::ptr_eq(&a.data, &b.data));
         b.data_mut()[4] = 50;

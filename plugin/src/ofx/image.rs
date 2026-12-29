@@ -134,10 +134,13 @@ impl<'a> Image<'a> {
     fn read_as<P: Pixel, S: Sample, const N: usize>(&self, matrix: &Matrix) -> Frame<P> {
         let (format, h) = (self.layout.format(), self.layout.h);
         let (w, chroma_w) = (format.w, format.plane_dims(1).0);
-        let [mut y, mut u, mut v] = [w, chroma_w, chroma_w].map(|w| vec![P::default(); w * h]);
+        let [mut y, mut u, mut v] = [w, chroma_w, chroma_w].map(|w| Plane::filled(w, h, P::default()));
         let (mut wide_u, mut wide_v) = (vec![P::default(); w], vec![P::default(); w]);
-        let rows = y.chunks_exact_mut(w).zip(u.chunks_exact_mut(chroma_w)).zip(v.chunks_exact_mut(chroma_w));
-        for (line, ((y, u), v)) in rows.enumerate() {
+        let [ys, us, vs] = [&mut y, &mut u, &mut v].map(|plane| {
+            let w = plane.w;
+            plane.data_mut().chunks_exact_mut(w)
+        });
+        for (line, ((y, u), v)) in ys.zip(us).zip(vs).enumerate() {
             let from = self.row(h - 1 - line);
             if chroma_w == w {
                 matrix.read_row::<P, S, N>(from, [y, u, v]);
@@ -147,8 +150,7 @@ impl<'a> Image<'a> {
                 halve(&wide_v, v);
             }
         }
-        let planes = [(w, y), (chroma_w, u), (chroma_w, v)];
-        Frame { planes: planes.into_iter().map(|(w, plane)| Plane::from_vec(w, h, plane)).collect() }
+        Frame { planes: vec![y, u, v] }
     }
 
     fn write_as<P: Pixel, S: Sample, const N: usize>(&self, from: &Image, frame: Option<(&Frame<P>, &Matrix)>) {

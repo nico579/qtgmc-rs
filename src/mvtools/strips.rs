@@ -41,6 +41,7 @@ use super::degrain::Degrain;
 use super::{Mv, PelPlane};
 use crate::pixel::{Pixel, recast};
 use crate::plane::Plane;
+use crate::pool::Pixels;
 use kernels::{Block, Lanes, Windows};
 
 /// Les grilles que traite ce module, sur ce processeur.
@@ -118,7 +119,7 @@ fn compensate_n<P: Lanes, const C: usize, const W: usize>(
 /// dans l'un sert pour tous, et ne se calcule qu'une fois.
 #[derive(Clone, Copy)]
 struct Places<'a, P, const C: usize, const N: usize> {
-    planes: [&'a [Vec<P>]; N],
+    planes: [&'a [Pixels<P>]; N],
     layout: Layout<C>,
     grid: Grid,
 }
@@ -192,7 +193,7 @@ fn strips<P: Lanes, const C: usize, const W: usize, const R: usize, const MIX: b
     places.win.resize(NO_WINDOWS + 3, vec![0; W * g.bsy]);
     let windows = Windows::new::<P>(&places.win, W);
     let mut band = vec![P::default(); rows * width];
-    let mut out = src.map(|p| Vec::with_capacity(p.data.len()));
+    let mut out = src.map(|p| P::pool().room(p.data.len()));
     let absent = Row { blocks: vec![Block::copy(own.address((width, height))); g.nbx], windows: NO_WINDOWS };
     let (mut above, mut below) = (absent.clone(), absent);
     for by in 0..=g.nby {
@@ -297,7 +298,7 @@ mod tests {
         let src = src.each_ref();
         let planes = [(); 7].map(|()| {
             let (pitch, rows) = (C * (w + 2 * pad), h + 2 * pad);
-            let sub = vec![pixels(pitch * rows)];
+            let sub = vec![pixels(pitch * rows).into()];
             let mut plane = PelPlane::<P, C> { w, h, hpad: pad, vpad: pad, pitch, rows, pel: 1, sub };
             plane.refine(SubPixel::wiener(pel), depth);
             plane

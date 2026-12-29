@@ -193,7 +193,7 @@ pub(super) fn obmc_planes<P: Pixel, const C: usize>(
     let windows = OverlapWindows::of(g);
     let mut sums = vec![P::Sum::default(); g.bsy * pitch];
     let mut line = vec![P::default(); pitch];
-    let mut out = src.map(|p| Vec::with_capacity(p.data.len()));
+    let mut out = src.map(|p| P::pool().room(p.data.len()));
     for by in 0..g.nby {
         if by > 0 {
             // Les lignes que cette rangée partage avec la précédente remontent en tête.

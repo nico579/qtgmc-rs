@@ -12,6 +12,7 @@
 //! De la profondeur elle-même, un filtre n'a que trois choses à savoir, et `Depth` les dit : où est le
 //! blanc, où est le milieu, et combien vaut un niveau de 8 bits.
 
+use crate::pool::Pooled;
 use std::any::Any;
 use std::fmt::Debug;
 use std::ops::{Add, BitAnd, Div, Mul, Shl, Shr, Sub};
@@ -183,7 +184,7 @@ impl Sum for u32 {
 }
 
 /// Un pixel : `u8` sur 8 bits, `u16` au-delà.
-pub trait Pixel: Copy + Default + Ord + Debug + Send + Sync + 'static {
+pub trait Pixel: Pooled + Ord + Debug + Send + Sync {
     /// `i16` pour un octet, `i32` pour deux.
     type Wide: Wide;
     /// `u16` pour un octet, `u32` pour deux.
