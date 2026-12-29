@@ -10,6 +10,8 @@ use super::rows::MARGIN;
 use super::screen::New;
 use crate::fma::HwFma;
 use crate::simd::x86::*;
+#[cfg(target_arch = "x86")]
+use std::mem::MaybeUninit;
 
 pub(super) fn available() -> bool {
     std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
@@ -133,38 +135,29 @@ pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Wi
 /// `Network::answer` en 32 bits, où le même processeur n'offre que huit de ses seize registres : six sommes, un poids
 /// et un pixel les prennent tous. Huit neurones à la fois, donc, et non plus seize.
 ///
-/// Les adresses sont aussi à l'étroit. Les pixels des six fenêtres se rangent d'abord à la file, colonne par colonne :
-/// une seule adresse les suit tous.
+/// La boucle ne fait qu'une colonne par tour. Quand elle en faisait quatre, le compilateur mêlait leurs lectures,
+/// n'avait plus assez de registres, et reprenait des sommes en mémoire : le noyau durait moitié plus longtemps.
 #[cfg(target_arch = "x86")]
 #[target_feature(enable = "avx2,fma")]
 pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Window; GROUP], out: &mut [f32]) {
     let (weights, bias) = (&network.weights[..], &network.bias[..]);
     let neurons = bias.len();
-    assert!(neurons.is_multiple_of(8) && out.len() == GROUP * neurons && w.is_multiple_of(4));
+    assert!(neurons.is_multiple_of(8) && out.len() == GROUP * neurons);
     assert!(weights.len() == rows.len() * w * neurons);
     // La plus grande fenêtre a quarante-huit colonnes de six lignes.
-    let mut pixels = [[0f32; GROUP]; 48 * 6];
-    let pixels = &mut pixels[..rows.len() * w];
-    for (row, pixels) in rows.iter().zip(pixels.chunks_exact_mut(w)) {
-        for (p, window) in windows.iter().enumerate() {
-            for (column, &v) in pixels.iter_mut().zip(&row[window.left..][..w]) {
-                column[p] = v;
-            }
-        }
-    }
+    let mut room = [const { MaybeUninit::uninit() }; 48 * 6];
+    let pixels = in_line(rows, w, windows, &mut room[..rows.len() * w]);
     for n in (0..neurons).step_by(8) {
         let mut sums = [_mm256_setzero_ps(); GROUP];
         let mut weights = weights[n..].as_ptr();
-        for columns in pixels.as_chunks::<4>().0 {
-            for column in columns {
-                // SAFETY : on avance de `neurons` poids à chaque colonne, et il y a autant de colonnes de poids
-                // que de pixels ; n + 8 <= neurons.
-                let w = unsafe { _mm256_loadu_ps(weights) };
-                for (sum, &v) in sums.iter_mut().zip(column) {
-                    *sum = _mm256_fmadd_ps(w, _mm256_set1_ps(v), *sum);
-                }
-                weights = weights.wrapping_add(neurons);
+        for column in pixels {
+            // SAFETY : on avance de `neurons` poids à chaque colonne, et il y a autant de colonnes de poids que de
+            // pixels ; n + 8 <= neurons.
+            let w = unsafe { _mm256_loadu_ps(weights) };
+            for (sum, &v) in sums.iter_mut().zip(column) {
+                *sum = _mm256_fmadd_ps(w, _mm256_set1_ps(v), *sum);
             }
+            weights = weights.wrapping_add(neurons);
         }
         for (p, (&sum, window)) in sums.iter().zip(windows).enumerate() {
             // SAFETY : n + 8 <= neurons, et `out` tient GROUP fois `neurons`.
@@ -174,6 +167,43 @@ pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Wi
             }
         }
     }
+}
+
+/// Les pixels des six fenêtres à la file : la première colonne de chacune, puis la deuxième, et ainsi de suite. Une
+/// seule adresse les suit alors tous, quand il en faudrait six, et que les registres d'adresses manquent aussi.
+#[cfg(target_arch = "x86")]
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn in_line<'a>(
+    rows: &[&[f32]],
+    w: usize,
+    windows: &[Window; GROUP],
+    room: &'a mut [MaybeUninit<[f32; GROUP]>],
+) -> &'a [[f32; GROUP]] {
+    assert!(w.is_multiple_of(4) && room.len() == rows.len() * w);
+    let mut out = room.as_mut_ptr().cast::<f32>();
+    for row in rows {
+        let from = windows.each_ref().map(|window| row[window.left..][..w].as_ptr());
+        for c in (0..w).step_by(4) {
+            // SAFETY : quatre colonnes de fenêtres qu'on vient de découper, dans les quatre places suivantes de `room`,
+            // qui en a une par colonne.
+            unsafe {
+                let [a, b, c, d, e, f] = from.map(|from| _mm_loadu_ps(from.add(c)));
+                let first = [_mm_unpacklo_ps(a, b), _mm_unpacklo_ps(c, d), _mm_unpacklo_ps(e, f)];
+                let last = [_mm_unpackhi_ps(a, b), _mm_unpackhi_ps(c, d), _mm_unpackhi_ps(e, f)];
+                // Deux colonnes, l'une dans les moitiés basses et l'autre dans les hautes.
+                for [ab, cd, ef] in [first, last] {
+                    _mm_storeu_ps(out, _mm_movelh_ps(ab, cd));
+                    _mm_storel_pd(out.add(4).cast(), _mm_castps_pd(ef));
+                    _mm_storeu_ps(out.add(6), _mm_movehl_ps(cd, ab));
+                    _mm_storeh_pd(out.add(10).cast(), _mm_castps_pd(ef));
+                    out = out.add(12);
+                }
+            }
+        }
+    }
+    // SAFETY : chaque place vient d'être remplie.
+    unsafe { room.assume_init_ref() }
 }
 
 /// `predict::conclude`, huit paires à la fois.
