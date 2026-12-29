@@ -302,11 +302,13 @@ VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux
 plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. Pas un pixel ne diffère.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
-programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
-déjà à 55 décibels de sa source ; avec nous, il est à 49,5 décibels des images du programme en
-`Slower`, à 54,5 en `Faster`, ce que l'œil ne voit pas. DaVinci Resolve compte en nombres à virgule,
-mais il éclaircit l'image de trois millièmes avant de nous la donner : un film exporté de là est à
-51 décibels de celui du programme.
+programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le
+projet compte en lumière linéaire, un point sur douze s'écarte, de deux niveaux sur 65 535 au plus.
+BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est déjà à 55 décibels de sa
+source ; avec nous, il est à 49,5 décibels des images du programme en `Slower`, à 54,5 en `Faster`,
+ce que l'œil ne voit pas. DaVinci Resolve compte en nombres à virgule, mais il éclaircit l'image de
+trois millièmes avant de nous la donner : un film exporté de là est à 51 décibels de celui du
+programme.
 
 Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
 clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
