@@ -134,8 +134,8 @@ pub fn open(parent: Window, choices: &Mutex<Choices>, preview: *mut Preview) -> 
 unsafe extern "system" fn procedure(dialog: Window, message: u32, wide: usize, long: isize) -> isize {
     const INITIALIZE: u32 = 0x110;
     const COMMAND: u32 = 0x111;
-    /// La place que Windows laisse à qui a ouvert le dialogue.
-    const USER: i32 = 16;
+    /// La place que Windows laisse à qui a ouvert le dialogue, après deux adresses qu'il se garde.
+    const USER: i32 = 2 * size_of::<usize>() as i32;
 
     let done = guarded(|| unsafe {
         if message == INITIALIZE {
