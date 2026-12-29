@@ -62,6 +62,24 @@ impl<P: Pixel> Hosted<P> {
         &self.out
     }
 
+    /// La même chaîne, chez un hôte qui ne donne pas plus de `most` images à la fois : elle prend moins d'avance, s'il
+    /// le faut.
+    pub fn fed_by(mut self, most: usize) -> Result<Self, String> {
+        let Reach { mul, div, before, after, .. } = self.reach;
+        let least = before + 1 + after;
+        let spare = most.checked_sub(least);
+        let spare = spare.ok_or_else(|| format!("these settings need {least} source frames at a time, not {most}"))?;
+        self.ahead = self.ahead.min(spare * div / mul);
+        Ok(self)
+    }
+
+    /// Les images de la source que peut réclamer l'image `n`, avance comprise. C'est ce que demande un hôte qui veut
+    /// tout savoir avant qu'on commence.
+    pub fn window(&self, n: usize) -> Range<usize> {
+        let n = n.min(self.out.len() - 1);
+        self.reach.sources(n..(n + 1 + self.ahead).min(self.out.len()))
+    }
+
     /// L'image de la source dont vient l'image `n`, celle dont elle hérite les propriétés.
     pub fn origin(&self, n: usize) -> usize {
         self.reach.middle(n)
@@ -402,6 +420,25 @@ mod tests {
         // Au bout du film, l'avance s'arrête avec lui.
         hosted.plan(118);
         assert_eq!(hosted.plan(119).launch.len(), 0);
+    }
+
+    /// VirtualDub n'apporte que trente-deux images à la fois, et l'avance se règle là-dessus. Au plus juste, il n'en
+    /// reste rien, et les images sont les mêmes. En deçà, on dit combien il en faut.
+    #[test]
+    fn the_lead_shrinks_for_a_host_that_gives_few_frames() {
+        let film = film(28);
+        let expected = whole(&film, &settings(&[]));
+        for most in [7, 8, 11, 32] {
+            let fed = hosted(&film, &[]).fed_by(most).unwrap();
+            for n in 0..expected.len() {
+                let (window, plan) = (fed.window(n), fed.plan(n));
+                assert!(window.len() <= most, "{window:?} pour l'image {n}, au lieu de {most} au plus");
+                assert!(window.start <= plan.sources.start && plan.sources.end <= window.end);
+                assert!(*fed.render(&plan, |i| Ok(film[i].clone())).unwrap() == expected[n], "image {n}");
+            }
+        }
+        let refused = hosted(&film, &[]).fed_by(6).err().unwrap();
+        assert!(refused.contains("7 source frames"), "{refused}");
     }
 
     /// L'hôte n'a pas pu donner une image : il le sait, et la redonne quand on la lui redemande.

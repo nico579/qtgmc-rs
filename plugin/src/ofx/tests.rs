@@ -8,10 +8,10 @@ use super::api::*;
 use super::chains::{count, forget};
 use super::colour::{Matrix, Sample, halve, widen};
 use super::{Level, OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
-use qtgmc::clip::{Clip, Format};
+use crate::sample;
+use qtgmc::clip::Format;
 use qtgmc::pixel::Depth;
 use qtgmc::plane::{Frame, Plane};
-use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -27,19 +27,8 @@ const BAD_HANDLE: Status = 9;
 
 const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3, depth: Depth::EIGHT };
 
-/// Des motifs qui glissent, un peu plus clairs si l'on veut, assez doux pour qu'on puisse les suivre, et peu colorés :
-/// des couleurs vives ne tiendraient pas dans le rouge, le vert et le bleu d'un hôte sur huit bits.
 fn film(len: usize, light: usize) -> Vec<Arc<Frame>> {
-    let pixel = |n: usize, plane: usize, x: usize, y: usize| {
-        let (x, y) = ((x + 2 * n + plane) as i32, (y + n) as i32);
-        let bumps = (x % 32 - 16).pow(2) / 3 + (y % 24 - 12).pow(2) / 3;
-        if plane == 0 { (50 + light as i32 + bumps) as u8 } else { (120 + bumps / 8) as u8 }
-    };
-    let plane = |n, i| {
-        let (w, h) = FILM.plane_dims(i);
-        Plane::from_rows(w, h, |y, row| (0..w).for_each(|x| row[x] = pixel(n, i, x, y)))
-    };
-    (0..len).map(|n| Arc::new(Frame { planes: (0..3).map(|i| plane(n, i)).collect() })).collect()
+    sample::film(FILM, len, light)
 }
 
 /// La même image, à quelques arrondis près.
@@ -49,22 +38,14 @@ fn roughened(frame: &Frame) -> Arc<Frame> {
     Arc::new(frame)
 }
 
-/// La même, sur seize bits, dont les huit derniers ne sont pas vides.
+/// La même, sur seize bits.
 fn deepened(frame: &Frame) -> Arc<Frame<u16>> {
-    let deepen = |plane: &Plane| {
-        let values = plane.data.iter().enumerate().map(|(i, &v)| 256 * u16::from(v) + (89 * i % 251) as u16);
-        Plane::from_vec(plane.w, plane.h, values.collect())
-    };
-    Arc::new(Frame { planes: frame.planes.iter().map(deepen).collect() })
+    sample::deepened(frame, Depth::SIXTEEN)
 }
 
 /// Ce que le programme fait de ce film.
 fn whole<P: Level>(film: &[Arc<Frame<P>>], given: &[(&str, &str)]) -> Vec<Arc<Frame<P>>> {
-    let mut p = Params { tff: Some(true), interlaced: true, ..Params::default() };
-    given.iter().for_each(|(key, value)| p.set(key, value).unwrap());
-    let input = Clip::from_shared(Format { depth: P::DEPTH, ..FILM }, (25, 1), film.to_vec());
-    let out = chain(&input, &Inject::default(), &mut Graph::new(resolve(&p).unwrap())).unwrap();
-    (0..out.len()).map(|n| out.get(n)).collect()
+    sample::whole(Format { depth: P::DEPTH, ..FILM }, film, given)
 }
 
 /// Les lignes d'une image dans les couleurs de l'hôte : il élargit la chroma, et range tout de bas en haut.
