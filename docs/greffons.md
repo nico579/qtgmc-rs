@@ -299,7 +299,9 @@ empreintes, sur ses quatre films de 8, 10 et 16 bits.
 **Dans VirtualDub2** (la version 44282), on exporte le film par un script, et l'on compare encore :
 YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et du RGB, que
 VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux ordres de trames, et
-plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. Pas un pixel ne diffère.
+plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. On a rogné l'image, exporté un
+morceau du film, mis deux QTGMC à la file, et fait passer les filtres sur plusieurs fils, ce que les
+préférences de VirtualDub permettent. Pas un pixel ne diffère.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le
