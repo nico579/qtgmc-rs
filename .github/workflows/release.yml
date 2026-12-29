@@ -13,7 +13,7 @@ name: Release
 #   qtgmc-linux-arm64.tar.gz
 #   qtgmc-macos-arm64.zip
 #   qtgmc-macos-x86_64.zip
-# et, pour les logiciels de montage, AviSynth+ et VapourSynth :
+# et, pour les logiciels de montage, AviSynth+, VapourSynth et VirtualDub2 :
 #   qtgmc-plugins-windows-x86_64.zip
 #   qtgmc-plugins-linux-x86_64.tar.gz
 #   qtgmc-plugins-linux-arm64.tar.gz
@@ -158,9 +158,10 @@ jobs:
           path: ${{ matrix.asset }}.${{ matrix.archive }}
           if-no-files-found: error
 
-      # Un même fichier pour tous les hôtes (docs/greffons.md) : sous son nom pour AviSynth+ et VapourSynth, et
-      # dans le dossier que veut la norme OpenFX pour les logiciels de montage. Sur Mac, elle n'en veut qu'un pour
-      # les deux sortes de puces : cette machine n'en fait que la moitié, et le travail suivant les réunit.
+      # Un même fichier pour tous les hôtes (docs/greffons.md) : sous son nom pour AviSynth+ et VapourSynth, sous
+      # celui de qtgmc.vdf pour VirtualDub2, qui n'existe que sous Windows, et dans le dossier que veut la norme
+      # OpenFX pour les logiciels de montage. Sur Mac, elle n'en veut qu'un pour les deux sortes de puces : cette
+      # machine n'en fait que la moitié, et le travail suivant les réunit.
       - name: Compiler et ranger le greffon
         run: |
           cargo build --release --locked -p qtgmc-plugin
@@ -181,7 +182,9 @@ jobs:
           cp README.md README.fr.md LICENSE CREDITS.md THIRD-PARTY-LICENSES.txt "$folder"
           case "$RUNNER_OS" in
             Linux) tar czf "greffon/$folder.tar.gz" "$folder" ;;
-            Windows) 7z a -tzip "greffon/$folder.zip" "$folder" ;;
+            Windows)
+              cp "target/release/$from" "$folder/qtgmc.vdf"
+              7z a -tzip "greffon/$folder.zip" "$folder" ;;
           esac
           echo "PLUGIN=$folder/$to" >> "$GITHUB_ENV"
 

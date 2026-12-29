@@ -4,7 +4,7 @@ name = "qtgmc-plugin"
 version = "0.0.0"
 edition = "2024"
 license = "GPL-2.0-only"
-description = "qtgmc inside video editors (OpenFX), AviSynth+ and VapourSynth"
+description = "qtgmc inside video editors (OpenFX), AviSynth+, VapourSynth and VirtualDub2"
 publish = false
 
 [lib]

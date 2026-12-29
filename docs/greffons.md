@@ -6,11 +6,11 @@ fabriquer d'abord un gros fichier intermédiaire. C'est le rôle d'un **greffon*
 qu'un autre programme, son **hôte**, charge dans sa propre mémoire et appelle quand il en a besoin.
 
 Le nôtre est un seul fichier. Il s'appelle `QTGMC.ofx` pour les logiciels de montage, `qtgmc_rs.dll`
-(`.so` sous Linux, `.dylib` sous macOS) pour AviSynth+ et VapourSynth, mais on peut comparer les
-deux : ce sont les mêmes octets. Il a une porte par famille d'hôtes, et chacun cherche la sienne par
-son nom, sans voir les autres. Derrière, il n'y a qu'un moteur, celui du programme. Où ranger ce
-fichier et comment l'appeler, le [README](../README.fr.md) le dit ; voici comment il travaille, ce
-qui le gêne, et comment on sait que ses images sont justes.
+(`.so` sous Linux, `.dylib` sous macOS) pour AviSynth+ et VapourSynth, `qtgmc.vdf` pour VirtualDub2,
+mais on peut comparer les trois : ce sont les mêmes octets. Il a une porte par famille d'hôtes, et
+chacun cherche la sienne par son nom, sans voir les autres. Derrière, il n'y a qu'un moteur, celui
+du programme. Où ranger ce fichier et comment l'appeler, le [README](../README.fr.md) le dit ; voici
+comment il travaille, ce qui le gêne, et comment on sait que ses images sont justes.
 
 ## Qui mène le film
 
@@ -56,12 +56,50 @@ son, enfin, traverse AviSynth sans qu'on y touche.
 La porte d'AviSynth n'existe que sous Windows, et demande au moins AviSynth+ 3.7.1. Celle de
 VapourSynth est ouverte partout.
 
+## VirtualDub2
+
+Avery Lee publia VirtualDub en 2000, et bien des cassettes ont été capturées puis nettoyées avec
+lui. [VirtualDub2](https://github.com/shekh/VirtualDub2), de shekh, en est la suite. Un filtre y
+trouve ce qu'il faut à QTGMC : VirtualDub lui donne plusieurs images de la source à la fois, et le
+laisse changer la cadence. *Bob doubler*, un filtre livré avec le programme, la double déjà.
+
+On pose QTGMC dans la liste des filtres. Son dialogue a les réglages courants, et une ligne où
+écrire les autres comme pour le programme. Un script le règle de même :
+
+    VirtualDub.video.filters.BeginUpdate();
+    VirtualDub.video.filters.Clear();
+    VirtualDub.video.filters.Add("QTGMC");
+    VirtualDub.video.filters.instance[0].Config("Preset=Slower TFF=True");
+    VirtualDub.video.filters.EndUpdate();
+    VirtualDub.video.SetRange();
+
+`BeginUpdate`, `EndUpdate` et `SetRange` n'y sont pas pour l'ornement : sans eux, VirtualDub ne voit
+pas que le film a doublé, et s'arrête au milieu.
+
+Avant chaque image, VirtualDub demande lesquelles de la source il y faudra, les apporte toutes
+ensemble, et attend la nôtre. Pour que tous les cœurs travaillent, le greffon lui fait donc apporter
+aussi celles des images suivantes. Mais VirtualDub n'en donne pas plus de trente-deux. Avec les
+réglages ordinaires, il en faut sept pour une image, et l'avance se contente des autres. Avec des
+réglages qui regardent plus loin, elle se raccourcit, et les images restent les mêmes.
+
+Une vidéo de 10 bits arrive dans des nombres de 16, et ce n'est qu'à la première image qu'on sait
+combien de bits comptent : VirtualDub2 l'écrit sur elle, par la valeur du blanc. Le greffon l'attend
+donc pour monter sa chaîne. Nous avions prévu 1 023, le plus grand nombre de 10 bits. Or VirtualDub2
+dit 1 020, quatre fois 255, quand la vidéo suit les niveaux de la télévision, et c'est presque
+toujours le cas. Le greffon n'y reconnut rien, crut avoir affaire à 16 bits, et du premier film de
+10 bits qu'on lui donna, pas une image n'était juste. Le VirtualDub que jouent nos essais se
+trompait comme nous ; il dit maintenant ce que dit le vrai.
+
+La porte n'existe que sous Windows, et en 64 bits, car les noyaux du port ne sont écrits que pour
+ces processeurs. Le VirtualDub d'origine, depuis sa version 1.10, trouverait aussi la sienne dans ce
+fichier, pour les vidéos de 8 bits ; nous ne l'y avons pas encore essayé.
+
 ## Les logiciels de montage
 
 Pendant longtemps, chaque logiciel eut sa propre façon d'accueillir des effets, et leurs auteurs
 devaient tout réécrire pour chacun. Au début des années 2000, Bruno Nicoletti, de The Foundry, mena
 l'effort d'où sortit une norme commune, **OpenFX**, que DaVinci Resolve, Nuke, VEGAS Pro, Fusion et
-Natron suivent aujourd'hui. C'est la troisième porte, et la plus délicate, car un désentrelaceur
+Natron suivent aujourd'hui. C'est la dernière porte, et la plus délicate, car un désentrelaceur
 demande deux choses qu'un effet n'a guère l'habitude de demander : changer la cadence, et regarder
 les images voisines.
 
@@ -234,6 +272,12 @@ domine : pour écrire un fichier, BananaV et Natron prennent déjà de 75 à 90 
 quand ils n'ont rien à désentrelacer. QTGMC y ajoute de 8 à 32 millisecondes avec `Slower`, et une
 dizaine au plus avec `Faster`.
 
+VirtualDub2 est venu plus tard, et l'on n'a comparé que le programme et lui, à tour de rôle, sur le
+film en 4:2:0. Avec `Slower`, ils rendent l'un comme l'autre 53 images par seconde ; avec `Faster`,
+le programme en rend 140, et VirtualDub 129. Cet écart est d'un tiers de seconde sur tout le film.
+Or il en faut deux fois plus à VirtualDub, sans aucun filtre, pour s'ouvrir, lire le film et se
+fermer : le greffon lui-même n'y ajoute rien.
+
 En 1080i, avec `Faster`, le programme rend 31 images par seconde, le greffon 28 dans AviSynth+ comme
 dans VapourSynth, et 25 en OpenFX.
 
@@ -252,6 +296,11 @@ empreintes, sur ses quatre films de 8, 10 et 16 bits.
 **Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
 `Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère.
 
+**Dans VirtualDub2** (la version 44282), on exporte le film par un script, et l'on compare encore :
+YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et du RGB, que
+VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux ordres de trames, et
+plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. Pas un pixel ne diffère.
+
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. BananaV, lui, passe par des couleurs sur huit bits. Sans nous, il est
 déjà à 55 décibels de sa source ; avec nous, il est à 49,5 décibels des images du programme en
@@ -262,7 +311,8 @@ mais il éclaircit l'image de trois millièmes avant de nous la donner : un film
 Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
 clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
 font deux copies de l'effet, comptent les voisines à la façon de Resolve, en donnent de fausses dans
-un aperçu, et rendent une image pendant que l'autre attend.
+un aperçu, et rendent une image pendant que l'autre attend. Ils jouent aussi VirtualDub, lui font
+proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
 
 ## Ce qu'il ne fait pas
 
@@ -270,16 +320,16 @@ un aperçu, et rendent une image pendant que l'autre attend.
   pour les autres, le message dit quoi faire. Un logiciel de montage ne donne guère que des nombres
   à virgule : le greffon les range sur huit bits, ou sur seize si l'on a coché *16 bits*.
 - **`EdiExt`**, qui désigne un fichier pour le programme et un clip chez havsfunc.
-- **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth et Natron. Dans un logiciel de
-  montage, `FPSDivisor` est donc refusé : c'est le menu *Images* qui décide.
+- **Changer la cadence** ailleurs que dans AviSynth+, VapourSynth, VirtualDub2 et Natron. Dans un
+  logiciel de montage, `FPSDivisor` est donc refusé : c'est le menu *Images* qui décide.
 
 ## Le compiler
 
     cargo build --release -p qtgmc-plugin
 
-La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+ et
-VapourSynth, il suffit de la renommer. Pour les logiciels de montage, la norme veut un dossier qui
-dise à quel système elle est destinée :
+La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+,
+VapourSynth et VirtualDub2, il suffit de la renommer. Pour les logiciels de montage, la norme veut
+un dossier qui dise à quel système elle est destinée :
 
 ```text
 QTGMC.ofx.bundle/Contents/Win64/QTGMC.ofx

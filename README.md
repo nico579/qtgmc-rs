@@ -121,7 +121,7 @@ will do.
 On macOS, the system refuses downloaded programs it does not know, and the command in the table
 lifts that refusal. On Linux, a distribution from 2019 or later will do.
 
-Inside a video editor, AviSynth+ or VapourSynth, it is [the
+Inside a video editor, VirtualDub2, AviSynth+ or VapourSynth, it is [the
 plugin](#in-your-editor-avisynth-or-vapoursynth) you need.
 
 ## Examples
@@ -335,6 +335,12 @@ QTGMC_rs(Preset="Slower")
 
 The function is called `QTGMC_rs` so that it can live beside the original script. The sound goes
 through untouched, and `Prefetch` is not needed: the work is already shared between the cores.
+
+**In VirtualDub2**, on Windows, put `qtgmc.vdf` in `plugins64`, beside `VirtualDub64.exe`. QTGMC is
+then in the list of filters (*Video > Filters > Add*). Put it first, before whatever crops or
+resizes the picture. It doubles the frame rate by itself; its dialog has the usual settings, and a
+line for the others. A 32-bit VirtualDub cannot take it in: deinterlace the capture with the
+program, and open the result there.
 
 **In a video editor** that takes OpenFX effects, put the folder `QTGMC.ofx.bundle` where the editor
 looks for them:
