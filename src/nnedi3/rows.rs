@@ -12,6 +12,7 @@
 use super::aligned::Aligned;
 use crate::pixel::Pixel;
 use crate::plane::{Plane, nearest};
+use crate::simd::multiversion;
 
 /// Le pixel x d'une ligne est à la place MARGIN + x.
 pub const MARGIN: usize = 32;
@@ -44,8 +45,14 @@ impl<'a, P: Pixel> Rows<'a, P> {
     #[inline(always)]
     fn load(&mut self, i: usize) {
         let line = nearest(i as isize - 2 - self.parity as isize, self.src.h / 2);
-        let from = self.src.row(2 * line + self.parity);
         let to = &mut self.ring[i % 6 * self.pitch..][..self.pitch];
+        extended(self.src.row(2 * line + self.parity), to);
+    }
+}
+
+multiversion! {
+    /// Une ligne de l'image, prolongée des deux côtés.
+    fn extended<P: Pixel>(from: &[P], to: &mut [f32]) {
         let (left, right) = to.split_at_mut(MARGIN);
         let (middle, right) = right.split_at_mut(from.len());
         left.fill(from[0].real());

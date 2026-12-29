@@ -21,6 +21,7 @@ use super::blend::{add_back, make_diff};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
 use crate::simd::multiversion;
+use std::hint::select_unpredictable;
 
 /// Ce que veut dire un réglage Rep0, Rep1 ou Rep2. Il a un ou deux chiffres : le premier dit ce
 /// qu'on efface, le second de combien ce qui reste doit déborder.
@@ -114,11 +115,15 @@ fn wide_changes<P: Pixel>(smooth: &Plane<P>, before: &Plane<P>, rep: u32, depth:
 /// Au-delà de 8 bits, havsfunc multiplie ces deux bornes comme si c'étaient des grandeurs : sur 16,
 /// tout écart au milieu de moins de 385 au-dessus, ou de 129 au-dessous, passe sans être examiné. On
 /// s'en tient ici à la question.
+///
+/// `select_unpredictable` demande de calculer les deux réponses, puis d'en garder une. Avec un `if`, le
+/// compilateur voit que ces deux questions s'excluent, il en fait des aiguillages, et ne mène plus qu'un
+/// pixel à la fois : vingt fois moins vite.
 #[inline(always)]
 fn give_back<P: Pixel>(d: P, crest: P, hollow: P, depth: Depth) -> P {
     let middle = P::new(P::depth(depth).neutral());
-    let d = if d > middle { crest.max(middle) } else { d };
-    if d < middle { hollow.min(middle) } else { d }
+    let d = select_unpredictable(d > middle, crest.max(middle), d);
+    select_unpredictable(d < middle, hollow.min(middle), d)
 }
 
 multiversion! {

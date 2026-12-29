@@ -97,7 +97,7 @@ pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Wi
         let mut sums = [[_mm256_setzero_ps(); 2]; GROUP];
         let mut weights = weights[n..].as_ptr();
         for row in rows {
-            let mut pixels = windows.each_ref().map(|window| row[window.left..].as_ptr());
+            let mut pixels = windows.each_ref().map(|window| row.as_ptr().wrapping_add(window.left));
             for _ in 0..w / 4 {
                 for c in 0..4 {
                     // SAFETY : on avance de w colonnes, dans des fenêtres qu'on vient de vérifier, et de
