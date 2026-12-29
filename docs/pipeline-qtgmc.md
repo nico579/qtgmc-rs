@@ -227,8 +227,9 @@ structure vient de ces briques, pas de l'algorithme.
   pondéré calcule la même chose.
 - Le flou gaussien est un redimensionnement détourné (vers w+ε), le maximum vertical un
   Maximum à masque de coordonnées.
-- Les différences signées sont stockées en 8 bits décalées de 128 (MakeDiff, MergeDiff).
-  Le long de la chaîne, l'image est arrondie à 8 bits une vingtaine de fois.
+- Les différences signées sont stockées comme des pixels, décalées du milieu, 128 sur 8 bits
+  (MakeDiff, MergeDiff). Le long de la chaîne, l'image est arrondie à un niveau entier une
+  vingtaine de fois.
 - Le résultat d'une expression dépend du processeur. Le compilateur de std.Expr de
   VapourSynth R76 réordonne les formules et fusionne `a + b*c` en une instruction FMA
   quand le processeur la connaît : le réaffûtage `x + (x - y)·k` n'y est arrondi qu'une
@@ -334,8 +335,8 @@ la référence :
 
 Le port a suivi une partie de ce programme, sous une contrainte plus stricte que « aux
 arrondis près » : sa sortie reste identique, octet pour octet, à celle de havsfunc.
-Chacun des arrondis à 8 bits de la référence doit donc se retrouver à sa place, et le
-calcul en flottant avec un seul arrondi, qui changerait des pixels, est exclu. Restent le
+Chacun des arrondis de la référence à un niveau entier doit donc se retrouver à sa place, et
+le calcul en flottant avec un seul arrondi, qui changerait des pixels, est exclu. Restent le
 nombre de fois qu'on parcourt la mémoire, le travail fait pour rien et les instructions
 employées.
 

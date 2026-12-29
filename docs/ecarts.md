@@ -61,9 +61,6 @@ qu'on y a ajoutés depuis, dont on parle à la fin.
 
 Le port s'arrête alors avec un message qui nomme ce qui manque.
 
-- **Plus de 8 bits par composante.** havsfunc traite les vidéos de 8 à 16 bits, le port
-  celles de 8 bits seulement. C'est le manque le plus sensible pour qui numérise en
-  10 bits ; le QTGMC de 2010, lui, ne connaissait que les 8 bits.
 - **`NoiseDeint='generate'`**, qui donne aux lignes manquantes un bruit inventé. C'est le
   défaut de `NoisePreset='Slower'`. havsfunc demande ce bruit au greffon AddGrain sans lui
   donner de graine, et AddGrain prend alors l'heure : deux lancements de havsfunc ne se
@@ -105,7 +102,9 @@ débruiteur la plus longue des fenêtres.
 
 Une différence tient à la marque d'entrelacement. Sous VapourSynth, chaque image dit si
 elle est entrelacée, et dans quel ordre ; znedi3 croit cette marque plutôt que `TFF`, et
-`InputType=3` sur des images marquées entrelacées devient sans le dire `InputType=2`.
+`InputType=3` sur des images marquées entrelacées devient sans le dire `InputType=2`. Le
+redimensionneur aussi la croit : avec `SrchClipPP=1`, il réduit trame par trame une image
+qu'on lui a dite progressive.
 Dans le port, comme dans le QTGMC d'AviSynth, le réglage l'emporte : `TFF` donné est
 obéi, et une entrée d'`InputType` 1 à 3 est tenue pour progressive.
 
@@ -119,6 +118,66 @@ La dernière ne concerne que [le greffon](greffons.md), dans VapourSynth et AviS
 image porte sa durée. QTGMC en rend d'ordinaire deux pour une, et havsfunc, comme le script
 d'AviSynth, leur laisse celle de la source ; le greffon la partage entre elles. Cela ne compte que
 pour une vidéo à cadence variable.
+
+## Au-delà de 8 bits
+
+Une vidéo de 8 bits connaît 256 clartés. Avec 10 bits il y en a 1 024, et chaque niveau d'autrefois
+en vaut quatre ; avec 16 bits, il en vaut 256. QTGMC fut écrit pour des octets, et ses formules sont
+pleines de nombres qui comptent des niveaux. Pour qu'elles servent ailleurs, il faut les convertir.
+havsfunc s'en charge, et se trompe en quatre endroits ; znedi3, en un cinquième. Là, le port ne les
+suit pas.
+
+La première erreur est la plus instructive. La réparation, `QTGMC_KeepOnlyBobShimmerFixes`, décide
+si ce qu'une moyenne a changé guérit un scintillement ou abîme un mouvement. Elle range les
+différences autour d'un milieu, 128, et les compare à 129 et à 127. Entre nombres entiers, c'est une
+question, et une seule : de quel côté du milieu est-on ? Avec 16 bits, le milieu est à 32 768, et la
+question s'écrit avec 32 769 et 32 767. Mais havsfunc prend ces deux nombres pour des grandeurs, et
+les agrandit comme les autres, jusqu'à 33 153 et 32 639. Une différence de moins de 385 d'un côté,
+ou de 129 de l'autre, n'est alors plus examinée : on rend à l'image tout ce que la moyenne lui avait
+ôté. Comme cela arrive plus souvent d'un côté que de l'autre, elle s'éclaircit un peu.
+
+Les quatre autres se disent plus vite :
+
+- `scale()`, qui convertit les seuils, les multiplie par 257 avec 16 bits, quand un niveau
+  d'autrefois en vaut 256. Elle étire l'échelle du noir jusqu'au blanc ; mais un seuil se compare à
+  une différence, et le blanc n'y est pour rien.
+- FFT3DFilter tronque ses résultats au lieu de les arrondir, et le script rend à l'image le
+  demi-niveau qu'elle y perd en moyenne. C'est un demi-niveau de la vidéo traitée ; havsfunc rend un
+  demi-niveau de 8 bits.
+- Le même filtre compte la force du bruit, `Sigma`, en niveaux de la vidéo traitée, et havsfunc lui
+  passe le même nombre à toutes les profondeurs. Avec 16 bits, `Sigma=2` ne retire presque plus
+  rien : sur le match de football, 0,002 niveau d'autrefois en moyenne, au lieu de 0,85.
+- znedi3 arrête ses pixels à 65 535, même quand la vidéo n'a que 10 bits et que le blanc y est à
+  1 023. Des rayures noires et blanches lui font rendre 1 141, plus blanc que le blanc.
+
+Il fallait donc un autre juge que havsfunc. C'est havsfunc encore, corrigé en ces endroits et nulle
+part ailleurs (`tools/compare_havsfunc.py --bits 16`), et [ses octets sont ceux du
+port](verification.md#au-delà-de-8-bits). Restait à juger le juge. Un film de 8 bits, porté à 16,
+doit sortir de QTGMC aussi clair que s'il en était resté à 8. Voici de combien les deux sorties
+diffèrent en moyenne, en niveaux de 8 bits :
+
+| | Luma | Chroma |
+|---|---|---|
+| Slower, r33 tel quel | +0,14 | +0,26 |
+| Slower, r33 corrigé | +0,01 | +0,11 |
+| le bruit ôté puis rendu, r33 tel quel | -0,28 | +0,26 |
+| le bruit ôté puis rendu, r33 corrigé | +0,03 | +0,11 |
+
+(Trente images du match de football de [nos mesures](verification.md#la-vitesse). Le bruit :
+`Denoiser=fft3df NoiseProcess=2 GrainRestore=0.5 NoiseRestore=0.5`.)
+
+L'avertissement est venu d'orchid, sur le [forum de
+doom9](https://forum.doom9.org/showthread.php?t=187275), en décembre 2026 ; vs-jetpack avait déjà
+redressé ses seuils. Nous avons d'abord mal corrigé la première erreur, en prenant pour seuil un
+niveau d'autrefois entier, 256 de part et d'autre du milieu. vs-jetpack, lui, ne regarde que le
+signe de la différence. La mesure lui a donné raison : avec 32 769 et 32 767, la sortie se rapproche
+de celle de 8 bits, de 0,4 à 0,7 dB sur la luma et de 0,9 à 2,4 sur la chroma, selon le préréglage.
+
+Trois choses restent sans juge. `mv.Mask` refuse plus de 8 bits : ce qui passe par lui,
+`ProgSADMask` et `SBlurLimit`, ne peut se comparer, et le port y calcule comme sur 8 bits, à
+l'échelle près. havsfunc refuse les vidéos de 14 bits, que fmtconv ne sait pas écrire : le port les
+traite comme celles de 12 ou de 16. Et `ShowSettings` écrit `SOvs` comme on l'a donné, en niveaux de
+8 bits, quand havsfunc écrit le nombre qu'il en a tiré.
 
 ## Ce que havsfunc avait déjà changé
 
@@ -334,3 +393,27 @@ d'AviSynth entretenu par real.finder, vs-jetpack. On y trouve un affinage du mou
 (`RefineMotion`), d'autres débruiteurs (BM3D), des rayons temporels plus longs, BWDIF, un
 réglage pour le dessin animé (`Tuning="Animation"`). Ce ne sont pas des manques du port, dont
 le modèle est r33, mais ce sont des idées où puiser.
+
+Les auteurs de vs-jetpack, qui ont tout récrit, ont dressé [la liste de ce qu'ils ont
+changé](https://gist.github.com/emotion3459/d1c4198d74a257fc8d096fea6e1aa92c). Beaucoup y sont des
+choix : un affûtage d'une autre sorte, d'autres réglages par défaut. Quelques-uns sont des
+corrections : les échelles au-delà de 8 bits, dont on a parlé, et deux erreurs de raisonnement, que
+nous avons retrouvées l'une et l'autre dans le script de -Vit- lui-même. `Sbb=3` retouche l'affûtage
+avant et après sa limitation ; quand `SLMode` vaut 0, 3 ou 4, il n'y a rien entre les deux, et la
+même retouche passe deux fois de suite. Et `SLRad`, au-dessus de 1, saute des images : la limitation
+regarde celles qui sont à une et à trois de distance, jamais celles qui sont à deux. La
+documentation de -Vit- n'admettait d'ailleurs que 0, 1 et 3.
+
+Le port garde les deux, parce qu'il promet les images de r33. Tout programme a ses défauts, celui-ci
+comme les autres. Nous avons préféré partir d'une version que des années d'usage ont éprouvée, et
+dont chacun peut vérifier que nous rendons les octets, plutôt que d'en faire une meilleure à notre
+idée, que personne n'aurait pu contrôler.
+
+Qu'y perd-on ? Rien que nous ayons su mesurer. Le match de football de [nos
+mesures](verification.md#la-vitesse) fut filmé à 60 images par seconde, avant qu'on ne l'entrelace :
+nous en avons donc les images vraies, et nous pouvons voir si une correction en rapproche. Faites
+l'une après l'autre dans havsfunc, ces deux-là en éloignent, de 0,2 à 0,3 dB pour `SLRad`, et
+jusqu'à 0,5 dB pour `Sbb`. C'est d'abord qu'elles laissent passer un peu plus d'affûtage, et qu'une
+image plus nette s'écarte plus vite de l'original. Mais quand on règle `Sharpness` pour comparer à
+netteté égale, elles perdent encore de 0,1 à 0,3 dB. Un film ne fait pas une loi ; sur celui-là, du
+moins, l'image n'a rien à gagner à leur correction.

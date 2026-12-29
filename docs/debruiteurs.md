@@ -19,6 +19,11 @@ défaut :
 | Fenêtre | un quart d'onde sur dix pixels à chaque bord | une cloche de Hann |
 | Force du bruit | `sigma` = `Sigma` | `sigma` = 4 × `Sigma` |
 
+Cette force se compte en niveaux de 8 bits. Quand la vidéo en a davantage, dfttest la ramène
+lui-même à cette échelle, et `Sigma` garde son sens. FFT3DFilter compte en niveaux de la vidéo
+qu'on lui donne ; havsfunc l'oublie, et n'ôte alors presque plus rien. Le port fait la conversion
+([`ecarts.md`](ecarts.md#au-delà-de-8-bits)).
+
 ## Rendre la référence fidèle à elle-même
 
 On ne peut suivre qu'un modèle qui se répète. Or, tels quels, les deux greffons ne rendent pas deux
@@ -115,6 +120,11 @@ Comment vérifier le reste, si la référence se trompe à cet endroit ? Quand l
 chaque plan sont blanches dans toutes les images, ce que le défaut relit vaut ce que le bon reflet y
 mettrait, et la référence rend exactement le calcul juste. C'est sur une telle source que l'on
 compare : l'option `--white-left` du banc peint en blanc les 64 premières colonnes.
+
+Au-delà de 8 bits, cela ne suffit pas toujours. Avec `DenoiseMC=True`, les images voisines sont
+d'abord recalées par MCompensate, dont les fenêtres n'ont pas toujours une somme de un tout à fait :
+le blanc en sort un peu moins blanc, et le défaut relit autre chose que ce que le bon reflet y
+mettrait. Il reste un niveau d'écart dans les dix premières colonnes, et là seulement.
 
 ## Comment on le vérifie
 

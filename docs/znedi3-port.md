@@ -137,8 +137,19 @@ Le compilateur ne met pas de lui-même huit pixels de front dans ces boucles : l
 conversion tronquée l'en empêchent. D'où les noyaux, qui suivent ceux de znedi3. Trois idées y
 comptent, et toutes trois reviennent à lire moins.
 
-Le grand réseau devine quatre pixels à la fois, seize neurones par seize neurones. Chaque poids
-lu sert ainsi quatre fois, et les huit sommes en cours restent dans les registres.
+Le grand réseau devine six pixels à la fois, seize neurones par seize neurones. Chaque poids lu
+sert ainsi six fois, et les douze sommes en cours tiennent encore dans les seize registres.
+
+Il n'en devinait d'abord que quatre, et sa vitesse était une loterie : après un changement sans
+rapport ailleurs dans le programme, le même code machine mettait, pour le même travail, 340
+millièmes de seconde au lieu de 230. Le processeur a deux unités pour multiplier et ajouter. Chacune
+peut commencer une opération à chaque cycle, mais n'en rend le résultat que quatre cycles plus tard,
+et une somme doit attendre le sien pour continuer. Il faut donc huit sommes en cours pour que
+personne n'attende ; quatre pixels en donnaient huit, tout juste, et le moindre contretemps se
+payait. Avec douze, il reste du jeu : quatre compilations différentes ont mis de 229 à 235
+millièmes. Les bibliothèques de calcul matriciel, BLIS ou OpenBLAS, ont la même forme pour la même
+raison. Sur ARM, où les registres sont deux fois plus courts mais deux fois plus nombreux, quatre
+pixels font déjà seize sommes.
 
 Le trieur juge huit pixels par tour, en deux groupes de quatre qui avancent ligne par ligne.
 Traités l'un après l'autre, ils demandaient 80 lectures pour 64 multiplications, car leurs 32
@@ -157,6 +168,21 @@ cent.
 Mesurés l'un après l'autre sur les mêmes images de la cassette, sur un fil, znedi3 met 107,8 ms
 et le port 97,4. Sans trieur, quand le grand réseau voit tous les pixels, znedi3 garde l'avantage
 (356 ms contre 395) ; QTGMC, qui laisse le trieur par défaut, ne passe pas par là.
+
+## Au-delà de 8 bits
+
+Les deux réseaux calculent en nombres à virgule, où un pixel de 16 bits entre sans rien perdre. Une
+fois les lignes lues, tout se passe donc comme sur 8 bits, et aussi vite. Il n'y a que deux
+différences.
+
+Le contraste d'une fenêtre se tire de la somme des carrés de ses pixels, que znedi3 fait en double
+précision. Sur 8 bits le port s'en dispense, car elle tient sans perte dans la simple ; avec plus de
+bits elle n'y tient plus, et il fait comme znedi3.
+
+Et la réponse doit s'arrêter au blanc. Entre une raie noire et une raie blanche, la courbe et le
+réseau montent volontiers au-dessus. znedi3 ne les arrête qu'au plus grand nombre de 16 bits,
+65 535, même si la vidéo n'en a que 10 et que le blanc y vaut 1 023. Le port s'arrête au blanc
+([`ecarts.md`](ecarts.md#au-delà-de-8-bits)).
 
 ## Ce qu'on obtient selon le matériel
 

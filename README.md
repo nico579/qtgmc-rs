@@ -58,8 +58,9 @@ workstation of 2017 (Xeon E3-1505M v6, four cores):
 | havsfunc, under VapourSynth | 29 | 65 |
 | QTGMC under AviSynth+ | 30 | 56 |
 
-`Preset=Faster` is three times as fast, and qtgmc stays ahead. This was
-[measured](docs/verification.md#la-vitesse) on a public clip, and anyone can do it again.
+`Preset=Faster` is three times as fast, and qtgmc stays ahead there, as it does with videos of 10
+and 16 bits. This was [measured](docs/verification.md#la-vitesse) on a public clip, and anyone can
+do it again.
 
 **It can also share the work with the graphics card**, and the frames are still the same, byte for
 byte. Add `opencl=True`: even the modest chip of the small laptop makes it a third faster. That is
@@ -69,7 +70,8 @@ more than half of the work stays with the processor. Before trusting it with the
 puts the card through an examination: it has to give the pixels of the processor, and quickly enough
 to help it. Otherwise the program does without it, and says so. [One page](docs/carte-graphique.md),
 in French, tells what the card is given to do, how we know that it does it right, and what holds it
-back. We have tried two Intel chips and one NVIDIA card.
+back. We have tried two Intel chips and one NVIDIA card. It takes part in 8-bit video only, which is
+what tapes, camcorders and DVDs give.
 
 **It says what it is doing.** An unknown setting, a video it cannot read, a field order nobody
 gave: it stops, and one sentence tells you what to change. The [guide](docs/understanding.md)
@@ -78,9 +80,9 @@ lists everything the port lacks or does differently.
 
 If QTGMC is only one step of a longer restoration, made of other filters you tune while watching the
 picture in a preview window, stay in AviSynth or VapourSynth: qtgmc [goes there
-too](#in-your-editor-avisynth-or-vapoursynth). Keep the original script if your video has more than
-8 bits per component, or if your setup works and you are happy with it. If you would rather have
-buttons than commands, [StaxRip](https://github.com/staxrip/staxrip), on Windows, and
+too](#in-your-editor-avisynth-or-vapoursynth). Keep the original script if your setup works and you
+are happy with it. If you would rather have buttons than commands,
+[StaxRip](https://github.com/staxrip/staxrip), on Windows, and
 [VapourBox](https://github.com/StuartCameronCode/VapourBox), on Windows, macOS and Linux, run QTGMC
 for you. And if you have a powerful graphics card, would like it to do everything, and can do
 without QTGMC's exact frames, look at rigaya's encoders, [NVEncC](https://github.com/rigaya/NVEnc)
@@ -194,6 +196,16 @@ FFV1](https://documents.blackmagicdesign.com/SupportNotes/DaVinci_Resolve_21_Sup
 If your editing program cannot, put `prores_ks -profile:v 3`, that is ProRes, in place of
 `ffv1 -level 3 -g 1`: the loss cannot be seen. Allow some fifty gigabytes an hour. The project is
 then set to 50 frames a second; if it has to stay at 25, add `FPSDivisor=2` before the two dashes.
+
+**A capture in 10 bits or more**, in ProRes or v210 for instance, goes through with all its shades.
+You only have to save it in a format that can hold them, which the mp4 made by default is not:
+
+```
+qtgmc capture.mov capture-50p.mkv -- -c:v ffv1 -level 3 -g 1 -c:a copy
+```
+
+A video of 10 bits takes half as much time again as one of 8, and a video of 16 bits two thirds
+more.
 
 **A video that is already progressive but shimmers**, because it was badly deinterlaced long ago, or
 shrunk without care:
@@ -344,6 +356,8 @@ QTGMC is then among the effects, in the group Deinterlace. For it to work well:
   Progressive*), and give the timeline the size of the video, because Resolve brings the clip to
   that size before the effect. In VEGAS Pro, choose *Deinterlace method: None* and *Resample mode:
   Disable*;
+- if the video has 10 bits or more, tick *16 bits* among the settings of the effect. What an editor
+  hands over does not show the depth of the file, and the plugin would work on 8 bits;
 - if motion jerks back and forth, the fields are taken in the wrong order: choose the other one in
   the menu *Field order*. A DV tape needs *Bottom field first* when the editor says nothing of it.
 
@@ -359,9 +373,9 @@ fast it is, and how we know that its frames are right.
 
 ## What it does not do
 
-- **More than 8 bits per component.** The program stops, and gives the option that has ffmpeg
-  convert the video. AviSynth+ and VapourSynth have to convert the clip first; in an editor, the
-  plugin does it by itself.
+- **Numbers with a fraction.** It computes on whole ones, of 8 to 16 bits per component. ffmpeg
+  converts the other videos for it, and in an editor the plugin sees to it; in AviSynth+ and
+  VapourSynth, convert the clip first.
 - **Two of the settings for noise**: `Denoiser=knlmeanscl`, a denoiser made for graphics cards, and
   `NoiseDeint=generate`, which draws random noise, so that the original itself never gives the same
   twice.
@@ -380,9 +394,15 @@ chosen cases, in which every setting takes its turn; 354 for the interpolator al
 drawn at random, video and settings alike. Wherever the original has an answer, the port gives the
 same one. The tools are in [`tools/`](tools), for anyone who would like to
 [repeat the experiment](docs/verification.md). And for those without VapourSynth, `cargo test` draws
-two small films, deinterlaces them in fifty ways, and checks the fingerprints of havsfunc's frames.
-The plugin goes through the same fifty ways inside a real VapourSynth, on each of the five kinds of
-machines we publish for.
+four small films, of 8, 10 and 16 bits, deinterlaces them in fifty ways, and checks the fingerprints
+of havsfunc's frames. The plugin goes through the same fifty ways inside a real VapourSynth, on each
+of the five kinds of machines we publish for.
+
+Above 8 bits, the original itself makes a few mistakes: some of its thresholds do not grow as the
+numbers do, and the picture comes out a little too bright, or its noise is hardly removed. There the
+port does not follow it. It is compared with a havsfunc put right in the same places, and nowhere
+else. [One page](docs/ecarts.md#au-delà-de-8-bits), in French, says where, and how we know that the
+correction is the right one.
 
 One qualification: some of the original's plugins round differently from one family of processors
 to another. The port follows their AVX2 computation, that of nearly every PC, and keeps to it

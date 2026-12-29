@@ -59,6 +59,10 @@ fenêtres possibles sont innombrables, mais elles n'y entrent que par la somme d
 celle de leurs carrés, et ces couples-là se comptent : quarante-six milliards, pour les quatre
 tailles de fenêtre. Ils y sont tous passés, sans une différence.
 
+Ce raccourci ne vaut que pour les vidéos de 8 bits. Avec davantage, ces entiers ne tiennent plus
+dans les nombres où la puce les range. Elle n'a donc pas de part dans une vidéo de 10 ou de 16
+bits : qtgmc laisse tout au processeur, et le dit.
+
 La troisième nous est venue d'un lecteur, dont la puce était refusée. La norme permet à une puce qui
 divise de se tromper de deux unités et demie du dernier chiffre, et nous écartions toutes celles qui
 n'en promettent pas davantage. C'était renvoyer les UHD 730 et 770, les Iris Xe, et bien d'autres

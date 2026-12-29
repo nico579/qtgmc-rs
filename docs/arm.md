@@ -255,6 +255,9 @@ Sur une image de synthèse de même taille, en microsecondes :
 - **Petits restes sans noyau** : `havs::bob` (0,2 ms par image, un cinquième de Draft),
   le redimensionnement de `zimg.rs` (0,3 ms en Super Fast et Ultra Fast), l'interpolation
   finale d'EEDI3, FFT3DFilter.
+- **Plus de 8 bits par composante** : le parcours des chemins d'EEDI3 ne sait lire que des octets en
+  NEON ; au-delà, c'est le code commun qui travaille. Et aucun Mac n'a encore mesuré les autres
+  noyaux sur des mots de 16 bits.
 - **EEDI3 sur Intel** : le noyau du Mac gardait les pixels sur 8 bits et leurs sommes sur 16.
   Le code commun, qui comptait en 32, a repris l'idée, et le PC y a gagné un cinquième. Il
   reste au Mac son parcours des chemins, où les meilleurs coûts ne quittent pas les registres :
