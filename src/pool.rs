@@ -93,7 +93,7 @@ impl<T> Pool<T> {
 
 /// Ce que dit la panique d'un calcul à qui la mémoire a manqué.
 pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
-    "not enough memory: a 32-bit program has 2 GB in all, and this video needs more. Use the 64-bit version."
+    "not enough memory: this video needs more than a 32-bit program can have. Use the 64-bit version."
 } else {
     "not enough memory"
 };
@@ -110,8 +110,9 @@ fn new_block<T>(n: usize) -> Vec<T> {
     block
 }
 
-/// Peut-on prendre `bytes` octets de plus ? Un programme de 32 bits n'a que 2 Go, et nous les partageons avec l'hôte :
-/// on lui en laisse un huitième, car il ne saurait peut-être pas, lui, se passer de ce qu'il demande.
+/// Peut-on prendre `bytes` octets de plus ? Un programme de 32 bits n'a que 2 Go d'adresses, 4 s'il les demande, et
+/// nous les partageons avec l'hôte : on lui en laisse 256 Mo, car il ne saurait peut-être pas, lui, se passer de ce
+/// qu'il veut.
 #[cfg(all(windows, target_pointer_width = "32"))]
 fn fits(bytes: usize) -> bool {
     const LEFT_TO_THE_HOST: u64 = 256 << 20;
