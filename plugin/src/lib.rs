@@ -5,7 +5,8 @@
 //!
 //! - [`ofx`] : les logiciels de montage et d'effets qui parlent OpenFX (DaVinci Resolve, Vegas, Natron...) ;
 //! - [`avisynth`] : AviSynth+, sous Windows, d'où viennent TempGaussMC et QTGMC ;
-//! - [`vapoursynth`] : VapourSynth, d'où vient la version de havsfunc, celle que nous portons.
+//! - [`vapoursynth`] : VapourSynth, d'où vient la version de havsfunc, celle que nous portons ;
+//! - [`virtualdub`] : VirtualDub2, sous Windows, où beaucoup nettoient encore leurs cassettes.
 //!
 //! Derrière ces portes, il n'y a qu'un travail : celui de [`qtgmc::hosted`]. Les portes traduisent. Elles veillent
 //! aussi à ce qu'une erreur de notre part n'emporte pas le programme qui nous héberge.
@@ -13,24 +14,47 @@
 #[cfg(windows)]
 mod avisynth;
 mod ofx;
+#[cfg(test)]
+mod sample;
 mod vapoursynth;
+#[cfg(windows)]
+mod virtualdub;
 
 use qtgmc::pixel::Pixel;
 use qtgmc::plane::Plane;
 use qtgmc::qtgmc::Params;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Once;
 
-/// Les réglages qu'on écrit à la suite, comme sur la ligne de commande : `TR2=3 Sharpness=0.8`. Une valeur qui contient
-/// un espace se met entre guillemets.
-fn read_settings(text: &str, p: &mut Params) -> Result<(), String> {
+/// Les préréglages, du plus soigné au plus rapide, pour les menus.
+const PRESETS: [&CStr; 11] = [
+    c"Placebo",
+    c"Very Slow",
+    c"Slower",
+    c"Slow",
+    c"Medium",
+    c"Fast",
+    c"Faster",
+    c"Very Fast",
+    c"Super Fast",
+    c"Ultra Fast",
+    c"Draft",
+];
+
+/// Les mots d'une suite de réglages, écrits comme sur la ligne de commande : `TR2=3 Sharpness=0.8`. Une valeur qui
+/// contient un espace se met entre guillemets.
+fn words(text: &str) -> impl Iterator<Item = &str> {
     let mut quoted = false;
-    let is_gap = |c: char| {
+    let is_gap = move |c: char| {
         quoted ^= c == '"';
         !quoted && (c.is_whitespace() || c == ',' || c == ';')
     };
-    for word in text.split(is_gap).filter(|word| !word.is_empty()) {
+    text.split(is_gap).filter(|word| !word.is_empty())
+}
+
+fn read_settings(text: &str, p: &mut Params) -> Result<(), String> {
+    for word in words(text) {
         let (key, value) = word.split_once('=').ok_or_else(|| format!("expected Key=Value: {word}"))?;
         p.set(key.trim(), value.trim_matches('"'))?;
     }
