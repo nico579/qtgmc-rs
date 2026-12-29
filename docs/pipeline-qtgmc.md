@@ -966,6 +966,12 @@ Le premier nombre est celui d'avant, le second celui de maintenant :
 Avec huit fils au lieu de quatre, le premier de ces films prend 331 Mo, et 496 avec douze : la
 mémoire suit le nombre d'images menées de front.
 
+Elle suit aussi leur taille, et c'est en haute définition qu'on y gagne le plus. Un film 1080i
+de 8 bits prenait 2,5 Go avec les réglages ordinaires, il en prend 0,83 ; le même en 16 bits
+en prenait 5, il en prend 1,7. Ce portable n'aurait pas pu mener l'essai sans gêner tout le
+reste : on l'a confié aux machines de GitHub, sous Linux et sous Windows, avec quatre fils
+chacune. Le calcul y finit de 4 à 15 % plus tôt.
+
 Il ne reste que les pages qu'on touche pour la première fois. Les spectres de FFT3DFilter,
 dont se servent les deux préréglages les plus lents, ne passent pas par la réserve : ce ne
 sont pas des plans, et l'on n'y gagnerait qu'un ou deux centièmes. Quant à arrondir la
