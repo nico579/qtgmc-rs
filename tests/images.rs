@@ -1,9 +1,10 @@
 //! Les images de havsfunc, vérifiées sans lui.
 //!
-//! Deux petits films entrelacés sont dessinés ici, toujours les mêmes. Le programme les désentrelace de
-//! toutes les façons que liste tools/cases/images.txt, et l'empreinte de chaque sortie doit être celle
-//! que porte la ligne. Ces lignes ont été jugées par tools/compare_havsfunc.py, sur les mêmes films,
-//! contre havsfunc r33 : une machine qui retrouve les empreintes rend les images de havsfunc.
+//! Quatre petits films entrelacés sont dessinés ici, toujours les mêmes : deux de 8 bits, un de 10 et un
+//! de 16. Le programme les désentrelace de toutes les façons que liste tools/cases/images.txt, et
+//! l'empreinte de chaque sortie doit être celle que porte la ligne. Ces lignes ont été jugées par
+//! tools/compare_havsfunc.py, sur les mêmes films, contre havsfunc r33 : une machine qui retrouve les
+//! empreintes rend les images de havsfunc.
 //!
 //! Les films restent dans target/tmp, à la disposition de cet outil. On peut aussi juger un programme déjà
 //! compilé, celui d'une release par exemple, en le nommant dans la variable QTGMC.
@@ -31,28 +32,39 @@ struct Film {
     /// Les premières colonnes, blanches. FFT3DFilter ne rend deux fois la même image que si le bord gauche
     /// est uni (voir docs/debruiteurs.md).
     white: i32,
+    /// Combien de bits compte chacun de ses nombres.
+    bits: u32,
 }
 
-const FILMS: [Film; 2] = [
-    Film { name: "images-420.y4m", header: "It C420mpeg2", size: (188, 148), chroma: (2, 2), white: 0 },
-    Film { name: "images-422.y4m", header: "C422", size: (160, 200), chroma: (2, 1), white: 64 },
+const FILMS: [Film; 4] = [
+    Film { name: "images-420.y4m", header: "It C420mpeg2", size: (188, 148), chroma: (2, 2), white: 0, bits: 8 },
+    Film { name: "images-422.y4m", header: "C422", size: (160, 200), chroma: (2, 1), white: 64, bits: 8 },
+    Film { name: "images-422p10.y4m", header: "C422p10", size: (160, 200), chroma: (2, 1), white: 64, bits: 10 },
+    Film { name: "images-420p16.y4m", header: "C420p16", size: (188, 148), chroma: (2, 2), white: 0, bits: 16 },
 ];
 
 impl Film {
     /// Dessine douze images, trame du haut d'abord, avec un peu de grain, et rend le chemin du film. La
-    /// chroma suit la clarté, atténuée.
+    /// chroma suit la clarté, atténuée. Au-delà de 8 bits, le grain descend jusqu'au dernier.
     fn shoot(&self) -> PathBuf {
         let (width, height) = self.size;
         let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 {}\n", self.header).into_bytes();
-        let mut grain = Lcg(1);
+        let (mut grain, fine) = (Lcg(1), 1u64 << (self.bits - 8));
         for frame in 0..12 {
             bytes.extend(b"FRAME\n");
             for ((sw, sh), strength) in [((1, 1), 12), (self.chroma, 4), (self.chroma, -3)] {
                 for y in 0..height / sh {
                     for x in 0..width / sw {
                         let seen = scene(x * sw, y * sh, 2 * frame + y % 2);
-                        let value = 128 + (seen - 128) * strength / 12 + grain.below(13) as i32 - 6;
-                        bytes.push(if x * sw < self.white { 255 } else { value as u8 });
+                        let value = (128 + (seen - 128) * strength / 12 + grain.below(13) as i32 - 6) as u8;
+                        let white = x * sw < self.white;
+                        if self.bits == 8 {
+                            bytes.push(if white { 255 } else { value });
+                        } else {
+                            let value = u64::from(value) * fine + grain.below(fine);
+                            let value = if white { 256 * fine - 1 } else { value };
+                            bytes.extend((value as u16).to_le_bytes());
+                        }
                     }
                 }
             }
@@ -110,7 +122,7 @@ fn words(settings: &str) -> Vec<String> {
     settings.split(between).filter(|w| !w.is_empty()).map(|w| w.replace('"', "")).collect()
 }
 
-/// L'empreinte des images que le programme rend, l'en-tête du y4m mis à part.
+/// L'empreinte des images que le programme rend, l'en-tête du y4m mis à part. Huit chiffres suffisent.
 fn fingerprint(film: &Path, settings: &[String]) -> String {
     let program = env::var_os("QTGMC").unwrap_or_else(|| OsString::from(env!("CARGO_BIN_EXE_qtgmc")));
     let run = Command::new(program)
@@ -123,7 +135,7 @@ fn fingerprint(film: &Path, settings: &[String]) -> String {
     let head = run.stdout.iter().position(|&b| b == b'\n').unwrap();
     let mut print = Fnv::new();
     print.add(&run.stdout[head + 1..]);
-    format!("{:016x}", print.get())
+    format!("{:08x}", print.get() >> 32)
 }
 
 /// NNEDI3 et les débruiteurs demandent au processeur des inverses approchés, et chaque fabricant a sa façon

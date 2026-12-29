@@ -12,6 +12,7 @@ use crate::{copy_in, copy_out, guarded};
 use api::{Api, Context, Core, Dependency, Map, Node, Picture, Plugin, PluginApi, VideoInfo};
 use qtgmc::clip::Format;
 use qtgmc::hosted::{Hosted, Plan};
+use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::{Kind, Params, SETTINGS};
 use qtgmc::zimg::ChromaLoc;
@@ -99,11 +100,28 @@ fn make(api: &'static Api, arguments: *const Map, out: *mut Map, core: *mut Core
     let source = Source { api, node: unsafe { (api.map_get_node)(arguments, c"clip".as_ptr(), 0, &mut error) } };
     let video = unsafe { *(api.get_video_info)(source.node) };
     let format = format_of(&video)?;
+    let p = params(&source, arguments)?;
+    if format.depth == Depth::EIGHT {
+        give::<u8>(source, format, &p, out, core)
+    } else {
+        give::<u16>(source, format, &p, out, core)
+    }
+}
+
+/// Monte la chaîne, faite pour des pixels de type `P`, et rend au script le clip qui en sort.
+fn give<P: Pixel>(
+    source: Source,
+    format: Format,
+    p: &Params,
+    out: *mut Map,
+    core: *mut Core,
+) -> Result<(), String> {
+    let api = source.api;
+    let video = unsafe { *(api.get_video_info)(source.node) };
     let number = |n: i64| u64::try_from(n).unwrap_or(0);
     let fps = (number(video.fps_num), number(video.fps_den));
-    let p = params(&source, arguments)?;
     // Une cadence inconnue, ou variable, s'écrit 0/0 : elle le reste.
-    let hosted = Hosted::new(format, if fps.1 > 0 { fps } else { (0, 1) }, video.num_frames as usize, &p)?;
+    let hosted = Hosted::<P>::new(format, if fps.1 > 0 { fps } else { (0, 1) }, video.num_frames as usize, p)?;
     let clip = hosted.clip();
     let info = VideoInfo {
         width: clip.fmt.w as c_int,
@@ -120,6 +138,7 @@ fn make(api: &'static Api, arguments: *const Map, out: *mut Map, core: *mut Core
     // SAFETY : VapourSynth recopie ce qu'il lit ici, sauf le filtre, qu'il rendra à `free`.
     unsafe {
         let name = c"QTGMC".as_ptr();
+        let (get_frame, free) = (get_frame::<P>, free::<P>);
         (api.create_video_filter)(out, name, &info, get_frame, free, PARALLEL, &dependency, 1, filter.cast(), core);
     }
     Ok(())
@@ -136,15 +155,14 @@ fn format_of(video: &VideoInfo) -> Result<Format, String> {
     if !matches!(format.colour_family, GRAY | YUV) {
         return Err("YUV or gray only: convert the clip first, with resize".into());
     }
-    if format.sample_type != INTEGER || format.bits != 8 {
-        return Err("8 bits only: convert the clip first".into());
-    }
+    let depth = Depth::new(format.bits as u32).filter(|_| format.sample_type == INTEGER);
+    let depth = depth.ok_or("8 to 16 bits only, without fractions: convert the clip first")?;
     let (ssx, ssy) = (format.sub_sampling_w, format.sub_sampling_h);
     if !matches!((ssx, ssy), (0 | 1, 0) | (1, 1)) {
         return Err("4:2:0, 4:2:2 or 4:4:4 only: convert the clip first".into());
     }
     let (w, h) = (video.width as usize, video.height as usize);
-    Ok(Format { w, h, ssx: ssx as u32, ssy: ssy as u32, planes: format.planes as usize })
+    Ok(Format { w, h, ssx: ssx as u32, ssy: ssy as u32, planes: format.planes as usize, depth })
 }
 
 /// Un nombre d'une table, s'il y est.
@@ -217,14 +235,14 @@ impl Lent {
 }
 
 /// Un clip que nous rendons.
-struct Filter {
+struct Filter<P: Pixel> {
     source: Source,
-    hosted: Hosted,
+    hosted: Hosted<P>,
     format: Format,
     info: VideoInfo,
 }
 
-impl Filter {
+impl<P: Pixel> Filter<P> {
     /// L'image `n` de la source, demandée d'avance.
     fn ask(&self, n: usize, context: *mut Context) -> Result<Lent, String> {
         let api = self.source.api;
@@ -233,7 +251,7 @@ impl Filter {
     }
 
     /// La même, recopiée.
-    fn copy(&self, n: usize, context: *mut Context) -> Result<Frame, String> {
+    fn copy(&self, n: usize, context: *mut Context) -> Result<Frame<P>, String> {
         let api = self.source.api;
         let lent = self.ask(n, context)?;
         let plane = |i: usize| {
@@ -279,7 +297,7 @@ impl Filter {
     }
 }
 
-unsafe extern "C" fn get_frame(
+unsafe extern "C" fn get_frame<P: Pixel>(
     n: c_int,
     reason: c_int,
     instance: *mut c_void,
@@ -293,7 +311,7 @@ unsafe extern "C" fn get_frame(
     // SAFETY : le filtre est à nous, tous les fils le lisent. La case où l'on pose le plan n'appartient qu'à cette
     // image.
     unsafe {
-        let (filter, n) = (&*instance.cast::<Filter>(), n.max(0) as usize);
+        let (filter, n) = (&*instance.cast::<Filter<P>>(), n.max(0) as usize);
         if reason == INITIAL {
             let plan = filter.hosted.plan(n);
             for source in plan.sources.clone() {
@@ -313,6 +331,6 @@ unsafe extern "C" fn get_frame(
     }
 }
 
-unsafe extern "C" fn free(instance: *mut c_void, _: *mut Core, _: *const Api) {
-    unsafe { drop(Box::<Filter>::from_raw(instance.cast())) }
+unsafe extern "C" fn free<P: Pixel>(instance: *mut c_void, _: *mut Core, _: *const Api) {
+    unsafe { drop(Box::<Filter<P>>::from_raw(instance.cast())) }
 }

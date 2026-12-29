@@ -1,9 +1,9 @@
 //! Le DCT de MVTools (DCTFFTW.cpp), pour les réglages `DCT` de 1 à 4.
 //!
 //! MVTools compare alors deux blocs par leurs fréquences plutôt que par leurs pixels. Il
-//! transforme chaque bloc par une transformée en cosinus (DCT), ramène chaque coefficient à un
-//! octet, et compte les écarts comme d'ordinaire. La transformée est de FFTW, à qui il ne laisse
-//! pas le temps de chronométrer :
+//! transforme chaque bloc par une transformée en cosinus (DCT), ramène chaque coefficient à la
+//! taille d'un pixel, et compte les écarts comme d'ordinaire. La transformée est de FFTW, à qui il
+//! ne laisse pas le temps de chronométrer :
 //!
 //! ```text
 //! fftwf_plan_r2r_2d(n, n, REDFT10, REDFT10, FFTW_ESTIMATE)
@@ -23,6 +23,7 @@
 
 use super::codelets::{e10_8, hf2_8, hf2_16, r2cf_4, r2cf_8, r2cf_16, r2cf_32, r2cfII_8, r2cfII_16};
 use super::trig::Trig;
+use crate::pixel::{Depth, Pixel};
 
 /// √2/2, tel que l'écrit DCTFFTW.cpp : un littéral float, lu sans passer par un double.
 #[allow(clippy::approx_constant, clippy::excessive_precision)]
@@ -56,13 +57,15 @@ pub struct Dct {
     rotations: Vec<f32>,
     /// Pour 64 et 128, la coupure, et les rotations de ses assemblages, tour après tour.
     split: Option<(&'static Split, Vec<f32>)>,
-    /// De combien de bits réduire un coefficient pour qu'il tienne dans un octet.
+    /// De combien de bits réduire un coefficient pour qu'il tienne dans un pixel.
     shift: u32,
+    /// La profondeur des pixels.
+    depth: Depth,
 }
 
 impl Dct {
     /// Le DCT des blocs de n × n, si le port le connaît : n vaut 4, 8, 16, 32, 64 ou 128.
-    pub fn new(n: usize) -> Option<Dct> {
+    pub fn new(n: usize, depth: Depth) -> Option<Dct> {
         if !matches!(n, 4 | 8 | 16 | 32 | 64 | 128) {
             return None;
         }
@@ -81,37 +84,37 @@ impl Dct {
         });
         // dctInit : le plus petit décalage tel que 1 << shift >= n².
         let shift = (n * n).next_power_of_two().trailing_zeros();
-        Some(Dct { n, rotations, split, shift })
+        Some(Dct { n, rotations, split, shift, depth })
     }
 
-    /// dctBytes2D : le DCT du bloc qui commence en `src[off]`, un coefficient par octet.
+    /// dctBytes2D : le DCT du bloc qui commence en `src[off]`, un coefficient par pixel.
     ///
     /// Le premier coefficient, la moyenne du bloc, dépasse de loin les autres. Il prend la
     /// moitié de sa valeur, et deux bits de décalage de plus.
-    pub fn bytes2d(&self, src: &[u8], off: usize, pitch: usize, out: &mut [u8]) {
+    pub fn pixels2d<P: Pixel>(&self, src: &[P], off: usize, pitch: usize, out: &mut [P]) {
         match self.n {
-            4 => self.bytes2d_n::<4>(src, off, pitch, out),
-            8 => self.bytes2d_n::<8>(src, off, pitch, out),
-            16 => self.bytes2d_n::<16>(src, off, pitch, out),
-            32 => self.bytes2d_n::<32>(src, off, pitch, out),
-            64 => self.bytes2d_n::<64>(src, off, pitch, out),
-            _ => self.bytes2d_n::<128>(src, off, pitch, out),
+            4 => self.pixels2d_n::<_, 4>(src, off, pitch, out),
+            8 => self.pixels2d_n::<_, 8>(src, off, pitch, out),
+            16 => self.pixels2d_n::<_, 16>(src, off, pitch, out),
+            32 => self.pixels2d_n::<_, 32>(src, off, pitch, out),
+            64 => self.pixels2d_n::<_, 64>(src, off, pitch, out),
+            _ => self.pixels2d_n::<_, 128>(src, off, pitch, out),
         }
     }
 
-    fn bytes2d_n<const N: usize>(&self, src: &[u8], off: usize, pitch: usize, out: &mut [u8]) {
+    fn pixels2d_n<P: Pixel, const N: usize>(&self, src: &[P], off: usize, pitch: usize, out: &mut [P]) {
         let pixels: [[f32; N]; N] = std::array::from_fn(|j| {
             let row = &src[off + j * pitch..off + j * pitch + N];
-            std::array::from_fn(|i| f32::from(row[i]))
+            std::array::from_fn(|i| row[i].real())
         });
         let mut coefficients = [[0f32; N]; N];
         self.forward(&pixels, &mut coefficients);
         let out = &mut out[..N * N];
         for (j, row) in coefficients.iter().enumerate() {
-            float_to_bytes(row, self.shift, &mut out[j * N..j * N + N]);
+            float_to_pixels(row, self.shift, &mut out[j * N..j * N + N], self.depth);
         }
-        let mean = round_even(coefficients[0][0] * 0.5);
-        out[0] = ((mean >> (self.shift + 2)) + 128).clamp(0, 255) as u8;
+        let mean = round_even(coefficients[0][0] * 0.5) >> (self.shift + 2);
+        out[0] = P::bounded(mean + P::depth(self.depth).neutral(), self.depth);
     }
 
     /// Le DCT d'un bloc, les lignes d'abord, sans normalisation, comme FFTW.
@@ -232,17 +235,26 @@ fn round_even(f: f32) -> i32 {
     f.round_ties_even() as i32
 }
 
-/// Float2Pixels : des coefficients, qui peuvent être négatifs, en octets centrés sur 128.
-#[cfg_attr(all(target_arch = "x86_64", not(test)), allow(dead_code))]
+/// Float2Pixels : des coefficients, qui peuvent être négatifs, en pixels centrés sur le milieu.
 #[inline]
-fn float_to_bytes_scalar(row: &[f32], shift: u32, out: &mut [u8]) {
+fn float_to_pixels<P: Pixel>(row: &[f32], shift: u32, out: &mut [P], depth: Depth) {
+    #[cfg(target_arch = "x86_64")]
+    if let Some(out) = P::bytes_mut(out) {
+        return float_to_bytes(row, shift, out);
+    }
+    float_to_pixels_base(row, shift, out, depth);
+}
+
+#[inline]
+fn float_to_pixels_base<P: Pixel>(row: &[f32], shift: u32, out: &mut [P], depth: Depth) {
+    let middle = P::depth(depth).neutral();
     for (o, &f) in out.iter_mut().zip(row) {
-        *o = ((round_even(f * SQRT_2_DIV_2) >> shift) + 128).clamp(0, 255) as u8;
+        *o = P::bounded((round_even(f * SQRT_2_DIV_2) >> shift) + middle, depth);
     }
 }
 
-/// La même chose, quatre coefficients à la fois (Float2Pixels_SSE2) : cvtps2dq arrondit comme
-/// `round_even`, packs et packus bornent comme `clamp`.
+/// La même chose pour des octets, quatre coefficients à la fois (Float2Pixels_SSE2) : cvtps2dq
+/// arrondit comme `round_even`, packs et packus bornent comme `bounded`.
 #[cfg(target_arch = "x86_64")]
 #[inline]
 fn float_to_bytes(row: &[f32], shift: u32, out: &mut [u8]) {
@@ -264,12 +276,6 @@ fn float_to_bytes(row: &[f32], shift: u32, out: &mut [u8]) {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
-#[inline]
-fn float_to_bytes(row: &[f32], shift: u32, out: &mut [u8]) {
-    float_to_bytes_scalar(row, shift, out);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,7 +283,7 @@ mod tests {
 
     /// L'empreinte de 64 blocs de N × N tirés au sort, transformés.
     fn print<const N: usize>() -> u64 {
-        let dct = Dct::new(N).unwrap();
+        let dct = Dct::new(N, Depth::EIGHT).unwrap();
         let mut draws = Lcg(N as u64);
         let mut print = Fnv::new();
         let (mut a, mut b) = ([[0f32; N]; N], [[0f32; N]; N]);
@@ -306,25 +312,33 @@ mod tests {
         assert_eq!(print::<128>(), 0xcf6b_8ebb_7cff_3d2a);
     }
 
-    /// Un bloc uniforme n'a que sa moyenne, 4·n²·v, qui devient 128 + v/2 ; tout le reste est nul.
+    /// Un bloc uniforme n'a que sa moyenne, 4·n²·v, qui devient v/2 au-dessus du milieu ; tout le reste
+    /// est nul.
     #[test]
-    fn bytes_of_a_flat_block() {
+    fn pixels_of_a_flat_block() {
+        pixels_of_a_flat_block_on::<u8>(8);
+        pixels_of_a_flat_block_on::<u16>(10);
+        pixels_of_a_flat_block_on::<u16>(16);
+        assert!([2, 256].iter().all(|&n| Dct::new(n, Depth::EIGHT).is_none()));
+    }
+
+    fn pixels_of_a_flat_block_on<P: Pixel>(bits: u32) {
+        let depth = Depth::new(bits).unwrap();
         for n in [4, 8, 16, 32, 64, 128] {
-            let dct = Dct::new(n).unwrap();
-            let mut out = vec![0u8; n * n];
-            for v in [0u8, 1, 100, 255] {
-                dct.bytes2d(&vec![v; n * n], 0, n, &mut out);
-                assert_eq!(out[0], 128 + v / 2, "{n}x{n}, {v}");
-                assert!(out[1..].iter().all(|&c| c == 128), "{n}x{n}, {v}");
+            let dct = Dct::new(n, depth).unwrap();
+            let mut out = vec![P::default(); n * n];
+            for v in [0, 1, 100, depth.peak()] {
+                dct.pixels2d(&vec![P::new(v); n * n], 0, n, &mut out);
+                assert_eq!(out[0].int(), depth.neutral() + v / 2, "{n}x{n}, {v}, {bits} bits");
+                assert!(out[1..].iter().all(|c| c.int() == depth.neutral()), "{n}x{n}, {v}, {bits} bits");
             }
         }
-        assert!(Dct::new(256).is_none() && Dct::new(2).is_none());
     }
 
     /// La conversion par quatre rend les octets de la conversion un à un, sur des coefficients de
     /// la taille de ceux d'un bloc de n × n : au plus 4·n²·255 en valeur absolue.
     #[test]
-    fn float_to_bytes_simd_matches_scalar() {
+    fn float_to_bytes_matches_the_base() {
         let mut draws = Lcg(7);
         for n in [4usize, 8, 16, 32, 64, 128] {
             let shift = (n * n).trailing_zeros();
@@ -334,8 +348,8 @@ mod tests {
                 let row: Vec<f32> =
                     (0..n).map(|_| ((draws.next() >> 20) as i64 % (8 * bound) - 4 * bound) as f32 / 4.0).collect();
                 let (mut a, mut b) = (vec![0u8; n], vec![0u8; n]);
-                float_to_bytes(&row, shift, &mut a);
-                float_to_bytes_scalar(&row, shift, &mut b);
+                float_to_pixels(&row, shift, &mut a, Depth::EIGHT);
+                float_to_pixels_base(&row, shift, &mut b, Depth::EIGHT);
                 assert_eq!(a, b, "{n}x{n}");
             }
         }

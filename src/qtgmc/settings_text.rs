@@ -57,7 +57,8 @@ pub fn settings_text(p: &Params, s: &Settings) -> String {
         ("SMode", Int(s.s_mode)),
         ("SLMode", Int(s.sl_mode)),
         ("SLRad", Int(s.sl_rad)),
-        ("SOvs", Int(s.s_ovs as i64)),
+        // En niveaux de 8 bits, comme on l'a donné : havsfunc l'écrit en niveaux du clip.
+        ("SOvs", Int(s.s_ovs.round() as i64)),
         ("SVThin", given("svthin", Float(s.sv_thin))),
         ("Sbb", Int(s.sbb)),
         ("SrchClipPP", Int(s.srch_clip_pp)),

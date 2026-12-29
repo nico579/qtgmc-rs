@@ -28,6 +28,7 @@ pub use recalculate::{RecalculateParams, mrecalculate};
 use super::Search;
 use super::planes::{Level, Super};
 use super::vectors::{Blocks, Mv};
+use crate::pixel::{Depth, Pixel};
 use cost::{BlockSearch, Window};
 use measure::{Measure, Waves};
 
@@ -53,9 +54,10 @@ pub(super) struct Rules {
 }
 
 /// La recherche de tous les blocs d'un niveau.
-pub(super) struct LevelSearch<'a> {
-    src: &'a Level,
-    refp: &'a Level,
+pub(super) struct LevelSearch<'a, P = u8> {
+    src: &'a Level<P>,
+    refp: &'a Level<P>,
+    depth: Depth,
     level: usize,
     blocks: Blocks,
     rules: Rules,
@@ -71,30 +73,32 @@ pub(super) struct LevelSearch<'a> {
     /// Ce que la luminance des blocs gagne d'une image à l'autre, sans mouvement, en tout.
     light: i64,
     /// La recherche du bloc en cours.
-    block: BlockSearch<'a>,
+    block: BlockSearch<'a, P>,
 }
 
 /// La recherche d'une rangée entière : son rang, et si on la parcourt vers la droite.
-type RowFn = unsafe fn(&mut LevelSearch, usize, bool);
+type RowFn<P = u8> = unsafe fn(&mut LevelSearch<P>, usize, bool);
 
-impl<'a> LevelSearch<'a> {
+impl<'a, P: Pixel> LevelSearch<'a, P> {
     /// La recherche du niveau `level`, de l'image `src` vers `refp`, en partant des vecteurs
     /// `predicted` ; il n'y en a pas au niveau le plus grossier.
     pub(super) fn new(
-        src: &'a Super,
-        refp: &'a Super,
+        src: &'a Super<P>,
+        refp: &'a Super<P>,
         level: usize,
         blocks: Blocks,
         rules: Rules,
         global: Mv,
         predicted: Option<Vec<Mv>>,
     ) -> Self {
+        let depth = src.depth;
+        let waves = Waves::new(rules.dct, rules.dct_weight, blocks.blk, depth);
         let (src, refp) = (&src.levels[level], &refp.levels[level]);
-        let waves = Waves::new(rules.dct, rules.dct_weight, blocks.blk);
         let measure = Measure::new(src, refp, blocks.blk, rules.chroma, waves);
         LevelSearch {
             src,
             refp,
+            depth,
             level,
             blocks,
             block: BlockSearch::new(measure, rules.pnew),
@@ -125,7 +129,7 @@ impl<'a> LevelSearch<'a> {
     }
 
     /// La recherche par rangées, si elle sait mener ce niveau.
-    fn row_search(&self) -> Option<RowFn> {
+    fn row_search(&self) -> Option<RowFn<P>> {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         return rows::row_search(self);
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]

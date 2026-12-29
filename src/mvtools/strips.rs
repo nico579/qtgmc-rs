@@ -19,11 +19,11 @@
 //! l'étendre à MDegrain est propre au port.
 //!
 //! Les pixels sont, à l'octet près, ceux que donne `overlap` : les mêmes termes, tronqués un par un,
-//! s'ajoutent dans un autre ordre, et leur somme tient toujours sur 16 bits.
+//! s'ajoutent dans un autre ordre, et rien ne se perd de leur somme.
 //!
 //! Ce fichier découpe les plans en bandes et y trouve les blocs. `avx2` et `neon` composent une bande,
-//! chacun dans les instructions de son processeur ; U et V entrelacés n'y font qu'un bloc, de même
-//! largeur en octets que ceux de la luma.
+//! chacun dans les instructions de son processeur, avec une arithmétique pour les pixels d'un octet et une
+//! pour ceux de deux (`Lanes`) ; U et V entrelacés n'y font qu'un bloc, aussi large que ceux de la luma.
 
 #[cfg(target_arch = "x86_64")]
 mod avx2;
@@ -36,9 +36,12 @@ use neon as kernels;
 
 use super::overlap::{Grid, OverlapWindows, put_line};
 use super::planes::Layout;
+use super::compensate::Compensate;
+use super::degrain::Degrain;
 use super::{Mv, PelPlane};
+use crate::pixel::{Pixel, recast};
 use crate::plane::Plane;
-use kernels::{Block, Windows};
+use kernels::{Block, Lanes, Windows};
 
 /// Les grilles que traite ce module, sur ce processeur.
 pub(super) fn handles(g: &Grid) -> bool {
@@ -46,66 +49,65 @@ pub(super) fn handles(g: &Grid) -> bool {
     halved && matches!(g.bsx, 16 | 32) && g.nbx >= 2 && kernels::handles(g.bsy)
 }
 
-/// Ce que rend `degrain_blocks`, pour 2, 4 ou 6 références.
-pub(super) fn degrain<const C: usize>(
-    src: [&Plane; C],
-    own: &PelPlane<C>,
-    refs: &[(&PelPlane<C>, &[Mv])],
-    weights: &[u16],
-    g: &Grid,
-) -> [Plane; C] {
-    let degrain = match (g.bsx, refs.len()) {
-        (16, 2) => degrain_n::<C, 16, 2>,
-        (16, 4) => degrain_n::<C, 16, 4>,
-        (16, 6) => degrain_n::<C, 16, 6>,
-        (32, 2) => degrain_n::<C, 32, 2>,
-        (32, 4) => degrain_n::<C, 32, 4>,
-        (32, 6) => degrain_n::<C, 32, 6>,
-        (w, r) => unreachable!("blocs de {w} octets, {r} références"),
-    };
-    degrain(src, own, refs, weights, g)
+/// Ce que rend `degrain_blocks`, pour ces pixels et cette grille, avec 2, 4 ou 6 références.
+pub(super) fn degrain<P: Pixel, const C: usize>(refs: usize, g: &Grid) -> Option<Degrain<P, C>> {
+    if !handles(g) {
+        return None;
+    }
+    recast(degrain_of::<u8, C>(refs, g)?).or_else(|| recast(degrain_of::<u16, C>(refs, g)?))
 }
 
-fn degrain_n<const C: usize, const W: usize, const R: usize>(
-    src: [&Plane; C],
-    own: &PelPlane<C>,
-    refs: &[(&PelPlane<C>, &[Mv])],
-    weights: &[u16],
-    g: &Grid,
-) -> [Plane; C] {
-    let refs: [_; R] = refs.try_into().expect("R références");
-    let (places, vectors, nbx) = (Places::new(own, refs.map(|r| r.0), g), refs.map(|r| r.1), g.nbx);
-    strips::<C, W, R, true>(src, own, g, move |bx, by, here| {
-        let i = by * nbx + bx;
-        let weights = &weights[i * (R + 1)..][..R + 1];
-        Block::mix(here, weights, |k| places.address(k, (bx, by), vectors[k][i]))
+fn degrain_of<P: Lanes, const C: usize>(refs: usize, g: &Grid) -> Option<Degrain<P, C>> {
+    Some(match (g.bsx, refs) {
+        (16, 2) => degrain_n::<P, C, 16, 2>,
+        (16, 4) => degrain_n::<P, C, 16, 4>,
+        (16, 6) => degrain_n::<P, C, 16, 6>,
+        (32, 2) => degrain_n::<P, C, 32, 2>,
+        (32, 4) => degrain_n::<P, C, 32, 4>,
+        (32, 6) => degrain_n::<P, C, 32, 6>,
+        _ => return None,
     })
 }
 
-/// Ce que rend `compensate_blocks`.
-pub(super) fn compensate<const C: usize>(
-    src: [&Plane; C],
-    refp: &PelPlane<C>,
-    own: Option<&PelPlane<C>>,
-    mv: &[Mv],
-    thsad: i64,
+fn degrain_n<P: Lanes, const C: usize, const W: usize, const R: usize>(
+    src: [&Plane<P>; C],
+    own: &PelPlane<P, C>,
+    refs: &[(&PelPlane<P, C>, &[Mv])],
+    weights: &[u16],
     g: &Grid,
-) -> [Plane; C] {
-    let compensate = if g.bsx == 16 { compensate_n::<C, 16> } else { compensate_n::<C, 32> };
-    compensate(src, refp, own, mv, thsad, g)
+) -> [Plane<P>; C] {
+    let refs: [_; R] = refs.try_into().expect("R références");
+    let (places, vectors, nbx) = (Places::new(own, refs.map(|r| r.0), g), refs.map(|r| r.1), g.nbx);
+    strips::<P, C, W, R, true>(src, own, g, move |bx, by, here| {
+        let i = by * nbx + bx;
+        let weights = &weights[i * (R + 1)..][..R + 1];
+        P::mix(here, weights, |k| places.address(k, (bx, by), vectors[k][i]))
+    })
 }
 
-fn compensate_n<const C: usize, const W: usize>(
-    src: [&Plane; C],
-    refp: &PelPlane<C>,
-    own: Option<&PelPlane<C>>,
+/// Ce que rend `compensate_blocks`, de même.
+pub(super) fn compensate<P: Pixel, const C: usize>(g: &Grid) -> Option<Compensate<P, C>> {
+    if !handles(g) {
+        return None;
+    }
+    recast(compensate_of::<u8, C>(g)).or_else(|| recast(compensate_of::<u16, C>(g)))
+}
+
+fn compensate_of<P: Lanes, const C: usize>(g: &Grid) -> Compensate<P, C> {
+    if g.bsx == 16 { compensate_n::<P, C, 16> } else { compensate_n::<P, C, 32> }
+}
+
+fn compensate_n<P: Lanes, const C: usize, const W: usize>(
+    src: [&Plane<P>; C],
+    refp: &PelPlane<P, C>,
+    own: Option<&PelPlane<P, C>>,
     mv: &[Mv],
     thsad: i64,
     g: &Grid,
-) -> [Plane; C] {
+) -> [Plane<P>; C] {
     // Si l'image courante manque, c'est qu'aucun bloc ne la demande.
     let (places, nbx) = (Places::new(refp, [refp, own.unwrap_or(refp)], g), g.nbx);
-    strips::<C, W, 1, false>(src, refp, g, move |bx, by, _| {
+    strips::<P, C, W, 1, false>(src, refp, g, move |bx, by, _| {
         let v = mv[by * nbx + bx];
         let (from, v) = if v.sad < thsad { (0, v) } else { (1, Mv::default()) };
         Block::copy(places.address(from, (bx, by), v))
@@ -115,15 +117,15 @@ fn compensate_n<const C: usize, const W: usize>(
 /// N plans où prendre les blocs d'une grille. Ils ont la même taille : ce qui sert à trouver un bloc
 /// dans l'un sert pour tous, et ne se calcule qu'une fois.
 #[derive(Clone, Copy)]
-struct Places<'a, const C: usize, const N: usize> {
-    planes: [&'a [Vec<u8>]; N],
+struct Places<'a, P, const C: usize, const N: usize> {
+    planes: [&'a [Vec<P>]; N],
     layout: Layout<C>,
     grid: Grid,
 }
 
-impl<'a, const C: usize, const N: usize> Places<'a, C, N> {
+impl<'a, P: Pixel, const C: usize, const N: usize> Places<'a, P, C, N> {
     /// Des plans de la taille d'`own`, celui de l'image courante.
-    fn new(own: &PelPlane<C>, planes: [&'a PelPlane<C>; N], g: &Grid) -> Self {
+    fn new(own: &PelPlane<P, C>, planes: [&'a PelPlane<P, C>; N], g: &Grid) -> Self {
         let layout = own.layout();
         assert!(planes.iter().all(|plane| plane.layout() == layout), "des plans de tailles différentes");
         Places { planes: planes.map(|plane| &plane.sub[..]), layout, grid: *g }
@@ -131,7 +133,7 @@ impl<'a, const C: usize, const N: usize> Places<'a, C, N> {
 
     /// L'adresse du bloc (bx, by) du plan de rang k, au bout du vecteur `v`.
     #[inline(always)]
-    fn address(&self, k: usize, (bx, by): (usize, usize), v: Mv) -> *const u8 {
+    fn address(&self, k: usize, (bx, by): (usize, usize), v: Mv) -> *const P {
         let (x, y) = self.grid.at(bx, by, v);
         self.layout.patch(self.planes[k], x, y).address((self.grid.bsx, self.grid.bsy))
     }
@@ -139,8 +141,8 @@ impl<'a, const C: usize, const N: usize> Places<'a, C, N> {
 
 /// Une rangée de blocs, pris chacun dans R images.
 #[derive(Clone)]
-struct Row<const R: usize> {
-    blocks: Vec<Block<R>>,
+struct Row<P, const R: usize> {
+    blocks: Vec<Block<P, R>>,
     /// Le rang de sa première fenêtre, comme le donne `OverlapWindows::row`, ou `NO_WINDOWS`.
     windows: usize,
 }
@@ -150,14 +152,14 @@ struct Row<const R: usize> {
 /// fenêtres ne gardent rien.
 const NO_WINDOWS: usize = 9;
 
-impl<const R: usize> Row<R> {
-    /// Prend ses blocs, un tous les `step` octets : `block(bx, ici)` donne celui de rang bx, `ici` étant
+impl<P: Pixel, const R: usize> Row<P, R> {
+    /// Prend ses blocs, un tous les `step` nombres : `block(bx, ici)` donne celui de rang bx, `ici` étant
     /// l'adresse de la source sous lui, dont `own` donne les lignes depuis le premier.
     ///
     /// La boucle a une fonction pour elle seule, et `block` emporte ce qu'il lui faut par copie (`move`) :
     /// elle garde ainsi dans ses registres ce qui ne change pas d'un bloc à l'autre, au lieu de le relire.
     #[inline(never)]
-    fn fill(&mut self, own: &[u8], step: usize, block: impl Fn(usize, *const u8) -> Block<R>) {
+    fn fill(&mut self, own: &[P], step: usize, block: impl Fn(usize, *const P) -> Block<P, R>) {
         for (bx, b) in self.blocks.iter_mut().enumerate() {
             *b = block(bx, own[bx * step..].as_ptr());
         }
@@ -166,29 +168,30 @@ impl<const R: usize> Row<R> {
 
 /// Une bande à composer, de `rows` lignes : la moitié basse des blocs de `above`, la moitié haute de
 /// ceux de `below`, qui portent la source sous elle. Les lignes de tous les blocs, et celles de la
-/// source, se suivent tous les `pitch`.
-struct Strip<'a, const R: usize> {
+/// source, se suivent tous les `pitch`. Le blanc est à `peak`.
+struct Strip<'a, P, const R: usize> {
     rows: usize,
-    above: &'a Row<R>,
-    below: &'a Row<R>,
+    above: &'a Row<P, R>,
+    below: &'a Row<P, R>,
     pitch: usize,
+    peak: i32,
 }
 
-/// Les plans recomposés, bande par bande. Les blocs font W octets de large ; `block(bx, by, ici)` dit
+/// Les plans recomposés, bande par bande. Une ligne d'un bloc compte W nombres ; `block(bx, by, ici)` dit
 /// où prendre chacun, `ici` étant l'adresse, dans `own`, de la source sous lui. MIX distingue MDegrain,
 /// qui les moyenne avec elle, de MCompensate.
-fn strips<const C: usize, const W: usize, const R: usize, const MIX: bool>(
-    src: [&Plane; C],
-    own: &PelPlane<C>,
+fn strips<P: Lanes, const C: usize, const W: usize, const R: usize, const MIX: bool>(
+    src: [&Plane<P>; C],
+    own: &PelPlane<P, C>,
     g: &Grid,
-    block: impl Fn(usize, usize, *const u8) -> Block<R> + Copy,
-) -> [Plane; C] {
+    block: impl Fn(usize, usize, *const P) -> Block<P, R> + Copy,
+) -> [Plane<P>; C] {
     let ((width, height), rows, own) = (g.covered(), g.bsy / 2, own.at(0, 0));
     assert!(handles(g) && g.bsx == W && width <= own.pitch && height <= src[0].h);
     let mut places = OverlapWindows::of(g);
     places.win.resize(NO_WINDOWS + 3, vec![0; W * g.bsy]);
-    let windows = Windows::new(&places.win, W);
-    let mut band = vec![0u8; rows * width];
+    let windows = Windows::new::<P>(&places.win, W);
+    let mut band = vec![P::default(); rows * width];
     let mut out = src.map(|p| Vec::with_capacity(p.data.len()));
     let absent = Row { blocks: vec![Block::copy(own.address((width, height))); g.nbx], windows: NO_WINDOWS };
     let (mut above, mut below) = (absent.clone(), absent);
@@ -202,11 +205,12 @@ fn strips<const C: usize, const W: usize, const R: usize, const MIX: bool>(
             below.windows = NO_WINDOWS;
             below.fill(here, W / 2, |_, here| Block::copy(here));
         }
-        let strip = Strip { rows, above: &above, below: &below, pitch: own.pitch };
+        let peak = P::depth(g.depth).peak();
+        let strip = Strip { rows, above: &above, below: &below, pitch: own.pitch, peak };
         // SAFETY : le processeur a les instructions voulues, `handles` l'a dit, et la bande compte
         // `rows` lignes. `Patch::address` a vérifié que chaque bloc est dans son plan, et la source
         // entière dans le sien.
-        unsafe { kernels::strip::<W, R, MIX>(band.as_mut_ptr(), &strip, &windows) };
+        unsafe { kernels::strip::<P, W, R, MIX>(band.as_mut_ptr(), &strip, &windows) };
         for (line, y) in band.chunks_exact(width).zip(y..) {
             put_line(line, src, y, &mut out);
         }
@@ -222,21 +226,22 @@ fn strips<const C: usize, const W: usize, const R: usize, const MIX: bool>(
 mod tests {
     use super::super::compensate::compensate_blocks;
     use super::super::degrain::{degrain_blocks, normalise_weights};
-    use super::super::planes::tests::random_bytes;
     use super::super::{Blocks, SubPixel, VectorField};
     use super::*;
+    use crate::pixel::Depth;
     use crate::test_util::Lcg;
 
-    /// Ce qui distingue un essai d'un autre, outre le nombre d'octets par pixel.
+    /// Ce qui distingue un essai d'un autre, outre le nombre de composantes par pixel.
     #[derive(Clone, Copy, Debug)]
     struct Case {
+        depth: Depth,
         blk: usize,
         /// La réduction de la chroma, en largeur et en hauteur.
         reduced: (usize, usize),
         blocks: (usize, usize),
         /// Ce que les blocs ne couvrent pas, à droite et en bas.
         margins: (usize, usize),
-        /// Tous les pixels à 255 : les sommes sont alors les plus grandes.
+        /// Tous les pixels au blanc : les sommes sont alors les plus grandes.
         white: bool,
     }
 
@@ -244,9 +249,16 @@ mod tests {
     /// des marges à droite et en bas, et sur une image toute blanche.
     #[test]
     fn strips_match_blocks() {
+        strips_match_blocks_on::<u8>(8);
+        strips_match_blocks_on::<u16>(10);
+        strips_match_blocks_on::<u16>(16);
+    }
+
+    fn strips_match_blocks_on<P: Lanes>(bits: u32) {
         if !kernels::handles(16) {
             return;
         }
+        let depth = Depth::new(bits).unwrap();
         let luma = [(16, (1, 1)), (32, (1, 1))];
         let chroma =
             [(8, (1, 1)), (16, (2, 2)), (16, (2, 1)), (16, (1, 1)), (32, (2, 2)), (32, (2, 1)), (32, (4, 1))];
@@ -256,10 +268,10 @@ mod tests {
             for margins in [(0, 0), (1, 1), (6, 3)] {
                 for white in [false, true] {
                     for (blk, reduced) in luma {
-                        check::<1>(Case { blk, reduced, blocks, margins, white }, &mut rng);
+                        check::<P, 1>(Case { depth, blk, reduced, blocks, margins, white }, &mut rng);
                     }
                     for (blk, reduced) in chroma {
-                        check::<2>(Case { blk, reduced, blocks, margins, white }, &mut rng);
+                        check::<P, 2>(Case { depth, blk, reduced, blocks, margins, white }, &mut rng);
                     }
                 }
             }
@@ -268,23 +280,26 @@ mod tests {
 
     /// Compare les bandes au calcul bloc par bloc, pour MDegrain1 à 3 et MCompensate, avec des vecteurs
     /// jusqu'au bord des marges.
-    fn check<const C: usize>(case: Case, rng: &mut Lcg) {
-        let Case { blk, reduced: (sx, sy), blocks: (nbx, nby), margins, white } = case;
+    fn check<P: Lanes, const C: usize>(case: Case, rng: &mut Lcg) {
+        let Case { depth, blk, reduced: (sx, sy), blocks: (nbx, nby), margins, white } = case;
         let (step, pel, pad) = (blk / 2, 2, 8);
         let (w, h) = ((nbx + 1) * step / sx + margins.0, (nby + 1) * step / sy + margins.1);
         let blocks = Blocks { nbx, nby, blk, step };
-        let field = VectorField { blocks, pel, chroma: None, valid: true, mv: Vec::new(), coarser: Vec::new() };
+        let field = VectorField::without_neighbour(blocks, 1, pel, None, depth);
         let g = Grid::new(&field, sx, sy, C);
         assert!(handles(&g), "{case:?}");
 
-        let mut bytes = |n: usize| if white { vec![255; n] } else { random_bytes(n, rng) };
-        let src = [(); C].map(|()| Plane::from_vec(w, h, bytes(w * h)));
+        let bits = depth.bits();
+        let mut pixels = |n: usize| -> Vec<P> {
+            (0..n).map(|_| P::new(if white { depth.peak() } else { rng.bits(bits) })).collect()
+        };
+        let src = [(); C].map(|()| Plane::from_vec(w, h, pixels(w * h)));
         let src = src.each_ref();
         let planes = [(); 7].map(|()| {
             let (pitch, rows) = (C * (w + 2 * pad), h + 2 * pad);
-            let sub = vec![bytes(pitch * rows)];
-            let mut plane = PelPlane::<C> { w, h, hpad: pad, vpad: pad, pitch, rows, pel: 1, sub };
-            plane.refine(SubPixel::wiener(pel));
+            let sub = vec![pixels(pitch * rows)];
+            let mut plane = PelPlane::<P, C> { w, h, hpad: pad, vpad: pad, pitch, rows, pel: 1, sub };
+            plane.refine(SubPixel::wiener(pel), depth);
             plane
         });
         // Une SAD sur trois atteint le seuil : MCompensate garde alors le bloc de l'image courante.
@@ -296,17 +311,18 @@ mod tests {
             (0..nbx * nby).map(&mut vector).collect()
         });
 
-        let refs: Vec<(&PelPlane<C>, &[Mv])> = planes.iter().zip(&vectors).map(|(p, v)| (p, &v[..])).collect();
+        let refs: Vec<(&PelPlane<P, C>, &[Mv])> = planes.iter().zip(&vectors).map(|(p, v)| (p, &v[..])).collect();
         let (refs, own) = (&refs[..6], &planes[6]);
         for refs in [&refs[..2], &refs[..4], refs] {
             let weights = random_weights(nbx * nby, refs.len(), rng);
-            let (got, want) =
-                (degrain(src, own, refs, &weights, &g), degrain_blocks(src, own, refs, &weights, &g));
-            assert!(got == want, "MDegrain à {} références, {C} octets, {case:?}", refs.len());
+            let got = degrain(refs.len(), &g).unwrap()(src, own, refs, &weights, &g);
+            let want = degrain_blocks(src, own, refs, &weights, &g);
+            assert!(got == want, "MDegrain à {} références, {C} composantes, {case:?}", refs.len());
         }
         let (there, here, mv) = (&planes[0], Some(&planes[1]), &vectors[0]);
-        let got = compensate(src, there, here, mv, thsad, &g);
-        assert!(got == compensate_blocks(src, there, here, mv, thsad, &g), "MCompensate, {C} octets, {case:?}");
+        let got = compensate(&g).unwrap()(src, there, here, mv, thsad, &g);
+        let want = compensate_blocks(src, there, here, mv, thsad, &g);
+        assert!(got == want, "MCompensate, {C} composantes, {case:?}");
     }
 
     /// Les poids de `n` blocs. Un poids brut de 1 se tronque à zéro, un poids de 2 à un, et un bloc sur

@@ -19,6 +19,9 @@ use super::Eedi3;
 #[cfg(target_arch = "aarch64")]
 use super::neon;
 use crate::fma::Fma;
+#[cfg(target_arch = "aarch64")]
+use crate::pixel::recast_ref;
+use crate::pixel::{Pixel, Sum, Wide};
 use crate::plane::mirrored;
 use std::ops::Range;
 
@@ -34,14 +37,14 @@ pub const TILE: usize = 32;
 ///
 /// Elles sont bout à bout, comme dans EEDI3m, et il le faut : près du bord droit, son test se trompe de
 /// signe, et il lit après la marge le début de la ligne suivante.
-pub struct Lines {
+pub struct Lines<P = u8> {
     pub w: usize,
-    pub data: Vec<u8>,
+    pub data: Vec<P>,
 }
 
-impl Lines {
-    fn new(w: usize) -> Lines {
-        Lines { w, data: vec![0; 4 * (w + 2 * MARGIN) + 2 * PAD] }
+impl<P: Pixel> Lines<P> {
+    fn new(w: usize) -> Self {
+        Lines { w, data: vec![P::default(); 4 * (w + 2 * MARGIN) + 2 * PAD] }
     }
 
     /// La place, dans `data`, du premier pixel de la ligne `k`.
@@ -49,7 +52,7 @@ impl Lines {
         PAD + k * (self.w + 2 * MARGIN) + MARGIN
     }
 
-    pub fn load(&mut self, k: usize, line: &[u8]) {
+    pub fn load(&mut self, k: usize, line: &[P]) {
         let (w, start) = (self.w, self.start(k));
         self.data[start..][..w].copy_from_slice(line);
         for i in 0..MARGIN {
@@ -60,19 +63,19 @@ impl Lines {
 
     /// `n` pixels de la ligne `k`, à partir de la colonne `x`.
     #[inline(always)]
-    fn at(&self, k: usize, x: isize, n: usize) -> &[u8] {
+    fn at(&self, k: usize, x: isize, n: usize) -> &[P] {
         &self.data[(self.start(k) as isize + x) as usize..][..n]
     }
 }
 
 /// Les tampons du calcul d'une ligne, gardés pour la suivante. Une direction y a pour rang mdis + u.
-pub struct Scratch {
-    pub lines: Lines,
+pub struct Scratch<P: Pixel = u8> {
+    pub lines: Lines<P>,
     /// D'une direction : ce qui sépare les pixels qu'elle relie, puis leurs voisinages.
-    gaps: Vec<u16>,
-    sums: Vec<u16>,
+    gaps: Vec<P::Sum>,
+    sums: Vec<P::Sum>,
     /// Pour chaque direction, puis chaque point : la somme pour trois voisinages.
-    totals: Vec<u16>,
+    totals: Vec<P::Sum>,
     /// Pour chaque point d'une tranche, puis chaque direction : son coût.
     pub costs: Vec<f32>,
     /// Le coût des meilleurs chemins jusqu'à un point, et jusqu'au suivant, entre deux infinis.
@@ -84,14 +87,14 @@ pub struct Scratch {
     neon: neon::Buffers,
 }
 
-impl Scratch {
-    pub fn new(e: &Eedi3, w: usize) -> Scratch {
-        let count = 2 * e.mdis + 1;
+impl<P: Pixel> Scratch<P> {
+    pub fn new(e: &Eedi3, w: usize) -> Self {
+        let (count, zero) = (2 * e.mdis + 1, P::Sum::default());
         Scratch {
             lines: Lines::new(w),
-            gaps: vec![0; w + 2 * e.nrad],
-            sums: vec![0; w],
-            totals: vec![0; count * w],
+            gaps: vec![zero; w + 2 * e.nrad],
+            sums: vec![zero; w],
+            totals: vec![zero; count * w],
             costs: vec![0.0; TILE * count],
             best: vec![f32::INFINITY; count + 2],
             next: vec![f32::INFINITY; count + 2],
@@ -105,10 +108,13 @@ impl Scratch {
 impl Eedi3 {
     /// Les directions d'une ligne absente, d'après les quatre lignes de `s.lines`.
     #[inline(always)]
-    pub(super) fn path<F: Fma>(&self, s: &mut Scratch, out: &mut [i8]) {
+    pub(super) fn path<F: Fma, P: Pixel>(&self, s: &mut Scratch<P>, out: &mut [i8]) {
         #[cfg(target_arch = "aarch64")]
-        if F::HARDWARE && neon::handles(self) {
-            return neon::path(self, &s.lines, &mut s.neon, out);
+        if F::HARDWARE
+            && neon::handles(self)
+            && let Some(lines) = recast_ref(&s.lines)
+        {
+            return neon::path(self, lines, &mut s.neon, out);
         }
         let (w, count) = (out.len(), 2 * self.mdis + 1);
         for r in 0..count {
@@ -119,7 +125,7 @@ impl Eedi3 {
         s.best.fill(f32::INFINITY);
         s.best[1 + self.mdis] = 0.0;
         for first in (0..w).step_by(TILE) {
-            self.costs::<F>(s, first);
+            self.costs::<F, P>(s, first);
             for (x, costs) in (first..w).zip(s.costs.chunks_exact(count)) {
                 advance(&s.best, costs, self.gamma, &mut s.next[1..], &mut s.steps[x * count..]);
                 std::mem::swap(&mut s.best, &mut s.next);
@@ -135,7 +141,7 @@ impl Eedi3 {
     /// Ce qui sépare les voisinages que relie la direction de rang `r`, en chaque point où elle tient
     /// dans la ligne.
     #[inline(always)]
-    pub(super) fn resemblance(&self, s: &mut Scratch, r: usize) {
+    pub(super) fn resemblance<P: Pixel>(&self, s: &mut Scratch<P>, r: usize) {
         let (w, nrad, u) = (s.lines.w, self.nrad, r as isize - self.mdis as isize);
         let a = u.unsigned_abs();
         if 2 * a >= w {
@@ -147,7 +153,7 @@ impl Eedi3 {
         // Un voisinage contre un voisinage.
         s.sums.copy_from_slice(&s.gaps[..w]);
         for k in 1..=2 * nrad {
-            s.sums.iter_mut().zip(&s.gaps[k..]).for_each(|(sum, gap)| *sum += gap);
+            s.sums.iter_mut().zip(&s.gaps[k..]).for_each(|(sum, &gap)| *sum = *sum + gap);
         }
         // Au voisinage du point x s'ajoutent ceux des deux bouts, x - a et x + a, pourvu que la même
         // direction y tienne encore ; sinon l'autre compte double, ou celui de x s'il ne reste que lui.
@@ -164,7 +170,7 @@ impl Eedi3 {
     /// Les coûts d'une tranche, à partir du point `first`. Une direction qui sortirait de la ligne a un
     /// coût infini.
     #[inline(always)]
-    pub(super) fn costs<F: Fma>(&self, s: &mut Scratch, first: usize) {
+    pub(super) fn costs<F: Fma, P: Pixel>(&self, s: &mut Scratch<P>, first: usize) {
         let (w, count) = (s.lines.w, 2 * self.mdis + 1);
         s.costs.fill(f32::INFINITY);
         for r in 0..count {
@@ -179,10 +185,10 @@ impl Eedi3 {
             let (totals, length) = (&s.totals[r * w + from..][..to - from], self.beta * a as f32);
             let mut costs = [0f32; TILE];
             for i in 0..to - from {
-                let middle = ((u16::from(one[i]) + u16::from(other[i]) + 1) / 2) as u8;
-                let apart = u16::from(above[i].abs_diff(middle)) + u16::from(below[i].abs_diff(middle));
-                let rest = F::fma(self.rest, f32::from(apart), length);
-                costs[i] = F::fma(self.alpha, f32::from(totals[i]), rest);
+                let middle = P::narrow((one[i].wide() + other[i].wide() + P::Wide::new(1)) >> 1);
+                let apart = P::Sum::from(above[i].abs_diff(middle)) + P::Sum::from(below[i].abs_diff(middle));
+                let rest = F::fma(self.rest, apart.real(), length);
+                costs[i] = F::fma(self.alpha, totals[i].real(), rest);
             }
             for (x, cost) in (from..to).zip(costs) {
                 s.costs[(x - first) * count + r] = cost;
@@ -193,20 +199,20 @@ impl Eedi3 {
 
 /// Les écarts entre trois lignes de pixels et trois autres, ajoutés.
 #[inline(always)]
-fn compare(gaps: &mut [u16], one: [&[u8]; 3], other: [&[u8]; 3]) {
+fn compare<P: Pixel>(gaps: &mut [P::Sum], one: [&[P]; 3], other: [&[P]; 3]) {
     let n = gaps.len();
     let ([a0, a1, a2], [b0, b1, b2]) = (one.map(|line| &line[..n]), other.map(|line| &line[..n]));
     for i in 0..n {
-        let gap = |a: u8, b: u8| u16::from(a.abs_diff(b));
+        let gap = |a: P, b: P| P::Sum::from(a.abs_diff(b));
         gaps[i] = gap(a0[i], b0[i]) + gap(a1[i], b1[i]) + gap(a2[i], b2[i]);
     }
 }
 
 /// Le total de chacun des `points` : sa somme, et celles de deux autres points, à ces distances.
 #[inline(always)]
-fn add(totals: &mut [u16], sums: &[u16], points: Range<usize>, [i, j]: [isize; 2]) {
+fn add<S: Sum>(totals: &mut [S], sums: &[S], points: Range<usize>, [i, j]: [isize; 2]) {
     let at = |shift: isize| &sums[points.start.wrapping_add_signed(shift)..][..points.len()];
-    for (((total, here), one), other) in totals[points.clone()].iter_mut().zip(at(0)).zip(at(i)).zip(at(j)) {
+    for (((total, &here), &one), &other) in totals[points.clone()].iter_mut().zip(at(0)).zip(at(i)).zip(at(j)) {
         *total = here + one + other;
     }
 }
@@ -232,13 +238,14 @@ mod tests {
     use super::super::Params;
     use super::*;
     use crate::fma::{BaseFma, SoftFma};
+    use crate::pixel::Depth;
     use crate::test_util::Lcg;
 
     /// Le calcul d'EEDI3m, tel quel : chaque somme refaite pour chaque point et chaque direction, puis
     /// chaque direction essayée contre les trois qui la précèdent.
-    fn reference(e: &Eedi3, lines: &Lines) -> Vec<i8> {
+    fn reference<P: Pixel>(e: &Eedi3, lines: &Lines<P>) -> Vec<i8> {
         let (w, mdis, nrad) = (lines.w as isize, e.mdis as isize, e.nrad as isize);
-        let at = |k: usize, x: isize| i32::from(lines.at(k, x, 1)[0]);
+        let at = |k: usize, x: isize| lines.at(k, x, 1)[0].int();
         let sum = |x: isize, u: isize| -> i32 {
             let gap = |x: isize, k: usize| (at(k, x + u) - at(k + 1, x - u)).abs();
             (x - nrad..=x + nrad).map(|x| gap(x, 0) + gap(x, 1) + gap(x, 2)).sum()
@@ -288,21 +295,29 @@ mod tests {
     /// ligne suivante. Des pixels de 0 à 3 et des coûts nuls multiplient les égalités.
     #[test]
     fn paths_match_eedi3m() {
-        let mut draws = Lcg(9);
-        let settings = [(0.2, 0.25, 20.0, 256), (0.0, 0.0, 0.0, 4), (0.7, 0.3, 1.5, 256), (0.2, 0.25, 3e38, 256)];
+        paths_match_eedi3m_on::<u8>(8);
+        paths_match_eedi3m_on::<u16>(16);
+    }
+
+    fn paths_match_eedi3m_on<P: Pixel>(bits: u32) {
+        let (mut draws, depth) = (Lcg(9), Depth::new(bits).unwrap());
+        // Un gamma démesuré, que la profondeur ne pousse pas jusqu'à l'infini.
+        let (all, huge) = (1 << bits, 3e38 / depth.scale(1) as f32);
+        let settings = [(0.2, 0.25, 20.0, all), (0.0, 0.0, 0.0, 4), (0.7, 0.3, 1.5, all), (0.2, 0.25, huge, all)];
         for w in [1, 2, 3, 5, 8, 31, 32, 33, 64, 97, 150] {
             for mdis in [1, 2, 4, 9, 20, 40] {
                 for nrad in 0..=3 {
                     for (alpha, beta, gamma, range) in settings {
-                        let e = Eedi3::new(&Params { mdis, alpha, beta, gamma, nrad, vcheck: 0 }).unwrap();
-                        let mut s = Scratch::new(&e, w);
-                        s.lines.data.fill_with(|| draws.below(range) as u8);
+                        let params = Params { mdis, alpha, beta, gamma, nrad, vcheck: 0 };
+                        let e = Eedi3::new(&params, depth).unwrap();
+                        let mut s = Scratch::<P>::new(&e, w);
+                        s.lines.data.fill_with(|| P::new(draws.below(range) as i32));
                         let want = reference(&e, &s.lines);
-                        let what = format!("{w} pixels, mdis {mdis}, nrad {nrad}, gamma {gamma}");
+                        let what = format!("{w} pixels de {bits} bits, mdis {mdis}, nrad {nrad}, gamma {gamma}");
                         let mut got = vec![1i8; w];
-                        e.path::<SoftFma>(&mut s, &mut got);
+                        e.path::<SoftFma, _>(&mut s, &mut got);
                         assert_eq!(got, want, "{what}");
-                        e.path::<BaseFma>(&mut s, &mut got);
+                        e.path::<BaseFma, _>(&mut s, &mut got);
                         assert_eq!(got, want, "{what}, avec le noyau du processeur");
                     }
                 }

@@ -13,6 +13,7 @@
 //! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
 
 use crate::clip::{Clip, Format, Source, scale_fps, usual_requests};
+use crate::pixel::{Depth, Pixel};
 use crate::plane::Frame;
 use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
 use crate::stream;
@@ -23,9 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// La chaîne de QTGMC, posée sur les images d'un hôte.
-pub struct Hosted {
-    out: Clip,
-    shelf: Arc<Shelf>,
+pub struct Hosted<P: Pixel = u8> {
+    out: Clip<P>,
+    shelf: Arc<Shelf<P>>,
     reach: Reach,
     /// Combien d'images de sortie calculer d'avance.
     ahead: usize,
@@ -44,9 +45,9 @@ pub struct Plan {
     pub sources: Range<usize>,
 }
 
-impl Hosted {
+impl<P: Pixel> Hosted<P> {
     /// La chaîne que règle `p`, sur une source de `len` images.
-    pub fn new(format: Format, fps: (u64, u64), len: usize, p: &Params) -> Result<Hosted, String> {
+    pub fn new(format: Format, fps: (u64, u64), len: usize, p: &Params) -> Result<Self, String> {
         if len == 0 {
             return Err("the clip has no frames".into());
         }
@@ -57,7 +58,7 @@ impl Hosted {
     }
 
     /// La forme, la cadence et la longueur de ce que rend la chaîne.
-    pub fn clip(&self) -> &Clip {
+    pub fn clip(&self) -> &Clip<P> {
         &self.out
     }
 
@@ -67,7 +68,7 @@ impl Hosted {
     }
 
     /// L'image `n` de la source, telle qu'on l'a reçue, si on l'a encore en main.
-    pub fn held(&self, n: usize) -> Option<Arc<Frame>> {
+    pub fn held(&self, n: usize) -> Option<Arc<Frame<P>>> {
         lock(&self.shelf.frames).get(&n).cloned()
     }
 
@@ -112,8 +113,8 @@ impl Hosted {
     pub fn render(
         &self,
         plan: &Plan,
-        mut fetch: impl FnMut(usize) -> Result<Frame, String>,
-    ) -> Result<Arc<Frame>, String> {
+        mut fetch: impl FnMut(usize) -> Result<Frame<P>, String>,
+    ) -> Result<Arc<Frame<P>>, String> {
         let mut loan = self.lend(plan.sources.clone());
         for n in plan.sources.clone() {
             if loan.get(n).is_none() {
@@ -124,12 +125,12 @@ impl Hosted {
     }
 
     /// Celles des images `sources` qu'on a déjà, retenues le temps d'un calcul. Aux autres, il faudra pourvoir.
-    pub fn lend(&self, sources: Range<usize>) -> Loan {
+    pub fn lend(&self, sources: Range<usize>) -> Loan<P> {
         self.shelf.lend(sources)
     }
 
     /// L'image promise par `plan`, une fois réunies toutes celles dont elle a besoin.
-    pub fn compute(&self, plan: &Plan, loan: Loan) -> Result<Arc<Frame>, String> {
+    pub fn compute(&self, plan: &Plan, loan: Loan<P>) -> Result<Arc<Frame<P>>, String> {
         let loan = Arc::new(loan);
         for from in plan.launch.clone().step_by(self.batch()) {
             let batch = from..(from + self.batch()).min(plan.launch.end);
@@ -159,7 +160,7 @@ impl Hosted {
     }
 }
 
-impl Drop for Hosted {
+impl<P: Pixel> Drop for Hosted<P> {
     /// Ce qu'on avait lancé d'avance ne servira plus.
     fn drop(&mut self) {
         self.jumps.fetch_add(1, Ordering::Relaxed);
@@ -173,7 +174,7 @@ pub fn reach(format: Format, p: &Params) -> Result<(usize, usize), String> {
     Ok((reach.before, reach.after + (usual_requests() * reach.mul).div_ceil(reach.div)))
 }
 
-fn build(input: &Clip, p: &Params) -> Result<Clip, String> {
+fn build<P: Pixel>(input: &Clip<P>, p: &Params) -> Result<Clip<P>, String> {
     if p.edi_ext.is_some() {
         return Err("EdiExt names a file, and works only with the qtgmc program".into());
     }
@@ -198,12 +199,12 @@ struct Reach {
 impl Reach {
     /// On ne le déduit pas des réglages : on regarde faire la chaîne. Montée sur des images grises et minuscules,
     /// elle dit elle-même lesquelles elle a lues. Grises, donc toutes pareilles : aucune ne passe pour un
-    /// changement de plan, où elle regarderait moins loin.
+    /// changement de plan, où elle regarderait moins loin. Et de 8 bits, car la profondeur n'y change rien.
     fn measure(format: Format, len: usize, p: &Params) -> Result<Reach, String> {
         let s = resolve(p)?;
         let (mul, div) = (s.fps_divisor.max(1) as usize, if s.input_type == 0 { 2 } else { 1 });
         let reach = |before, after| Reach { mul, div, before, after, len };
-        let format = format.with_size(96, 64);
+        let format = Format { depth: Depth::EIGHT, ..format.with_size(96, 64) };
         let quiet = Params { opencl: false, show_settings: false, ..p.clone() };
         // Quatre images de suite : une trame de chaque parité, dans une image paire et dans une impaire. À chacune sa
         // chaîne, car les étapes gardent leurs résultats : la deuxième ne redemanderait pas ce qu'a lu la première.
@@ -261,17 +262,17 @@ impl Source<Frame> for Watched {
 
 /// Les images de la source que l'on a en main : celles dont un calcul se sert, et celles de la dernière demande ou
 /// presque, car la suivante en reprendra la plupart.
-struct Shelf {
+struct Shelf<P> {
     format: Format,
     len: usize,
-    frames: Mutex<BTreeMap<usize, Arc<Frame>>>,
+    frames: Mutex<BTreeMap<usize, Arc<Frame<P>>>>,
 }
 
 /// De combien d'images deux demandes qui se suivent peuvent arriver en désordre sans qu'on ait à relire la source.
 const NEAR: usize = 8;
 
-impl Shelf {
-    fn lend(self: &Arc<Self>, range: Range<usize>) -> Loan {
+impl<P: Pixel> Shelf<P> {
+    fn lend(self: &Arc<Self>, range: Range<usize>) -> Loan<P> {
         let mut frames = lock(&self.frames);
         let near = range.start.saturating_sub(NEAR)..range.end + NEAR;
         // Une image dont on se sert quelque part a d'autres maîtres que l'étagère.
@@ -281,12 +282,12 @@ impl Shelf {
     }
 }
 
-impl Source<Frame> for Shelf {
+impl<P: Pixel> Source<Frame<P>> for Shelf<P> {
     fn len(&self) -> usize {
         self.len
     }
 
-    fn get(&self, n: usize) -> Arc<Frame> {
+    fn get(&self, n: usize) -> Arc<Frame<P>> {
         let n = n.min(self.len - 1);
         let frame = lock(&self.frames).get(&n).cloned();
         // La chaîne regarde plus loin qu'on ne l'avait mesuré : c'est un bogue.
@@ -295,19 +296,19 @@ impl Source<Frame> for Shelf {
 }
 
 /// Des images de la source, que l'étagère n'oubliera pas tant que vit ce prêt.
-pub struct Loan {
-    shelf: Arc<Shelf>,
-    frames: BTreeMap<usize, Arc<Frame>>,
+pub struct Loan<P = u8> {
+    shelf: Arc<Shelf<P>>,
+    frames: BTreeMap<usize, Arc<Frame<P>>>,
 }
 
-impl Loan {
-    pub fn get(&self, n: usize) -> Option<&Arc<Frame>> {
+impl<P: Pixel> Loan<P> {
+    pub fn get(&self, n: usize) -> Option<&Arc<Frame<P>>> {
         self.frames.get(&n)
     }
 
     /// Range l'image `n`, qui manquait. Si un autre fil l'a apportée entre-temps, on garde la sienne, et c'est elle
     /// qu'on rend.
-    pub fn bring(&mut self, n: usize, frame: Frame) -> Result<&Arc<Frame>, String> {
+    pub fn bring(&mut self, n: usize, frame: Frame<P>) -> Result<&Arc<Frame<P>>, String> {
         let sizes = frame.planes.iter().map(|plane| (plane.w, plane.h));
         if !sizes.eq((0..self.shelf.format.planes).map(|i| self.shelf.format.plane_dims(i))) {
             return Err(format!("source frame {n} is not the size of the clip"));
@@ -413,6 +414,6 @@ mod tests {
         assert!(*ask(&hosted, &film, 6) == whole(&film, &settings(&[("Preset", "Draft")]))[6]);
         let small = hosted.render(&hosted.plan(2), |_| Ok(FILM.with_size(48, 64).blank(0)));
         assert!(small.unwrap_err().contains("not the size"));
-        assert!(Hosted::new(FILM, (25, 1), 0, &settings(&[])).is_err());
+        assert!(Hosted::<u8>::new(FILM, (25, 1), 0, &settings(&[])).is_err());
     }
 }

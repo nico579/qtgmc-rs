@@ -1,6 +1,8 @@
 //! Deux images en une, pixel par pixel : std.Merge, std.MakeDiff, std.MergeDiff, std.MaskedMerge.
 
+use crate::pixel::{Depth, Pixel, Wide};
 use crate::plane::Plane;
+use crate::simd::multiversion;
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) mod avx2;
@@ -17,17 +19,17 @@ pub fn merge_weight(weight: f64) -> i32 {
     ((weight * 32768.0 + 0.5).floor() as i32).clamp(0, 32768)
 }
 
-/// std.Merge pour un pixel, avec un poids strictement entre 0 et 32768. L'écart et le poids
-/// tiennent sur 16 bits signés : leur produit de 32 bits a ses instructions en SSE2, quand un
+/// std.Merge pour un pixel, avec un poids strictement entre 0 et 32768. L'écart de deux octets et le
+/// poids tiennent sur 16 bits signés : leur produit de 32 bits a ses instructions en SSE2, quand un
 /// produit de 32 bits par 32 doit être émulé.
 #[inline(always)]
-pub fn merge_px(x: u8, y: u8, w: i16) -> u8 {
-    let d = y as i16 - x as i16;
-    (x as i32 + ((d as i32 * w as i32 + 16384) >> 15)) as u8
+pub fn merge_px<P: Pixel>(x: P, y: P, w: i16) -> P {
+    let d = y.wide() - x.wide();
+    P::new(x.int() + ((d.int() * i32::from(w) + 16384) >> 15))
 }
 
 /// std.Merge : a + (b - a)·poids.
-pub fn merge(a: &Plane, b: &Plane, weight: f64) -> Plane {
+pub fn merge<P: Pixel>(a: &Plane<P>, b: &Plane<P>, weight: f64) -> Plane<P> {
     match merge_weight(weight) {
         0 => a.clone(),
         32768 => b.clone(),
@@ -38,53 +40,118 @@ pub fn merge(a: &Plane, b: &Plane, weight: f64) -> Plane {
     }
 }
 
-fn merge_row(a: &[u8], b: &[u8], out: &mut [u8], w: i16) {
+/// Une ligne de `merge`.
+fn merge_row<P: Pixel>(a: &[P], b: &[P], out: &mut [P], w: i16) {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    if kernels::handles(out.len()) {
+    if let (Some([a, b]), Some(out)) = (P::bytes([a, b]), P::bytes_mut(out))
+        && kernels::handles(out.len())
+    {
         // SAFETY : les instructions voulues sont présentes, on vient de le vérifier.
         return unsafe { kernels::merge_row(a, b, out, w) };
     }
     merge_row_base(a, b, out, w);
 }
 
-fn merge_row_base(a: &[u8], b: &[u8], out: &mut [u8], w: i16) {
-    for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
-        *o = merge_px(x, y, w);
+multiversion! {
+    fn merge_row_base<P: Pixel>(a: &[P], b: &[P], out: &mut [P], w: i16) {
+        for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+            *o = merge_px(x, y, w);
+        }
     }
 }
 
-/// std.MakeDiff : a - b, où 128 tient lieu de zéro. Sur 16 bits, une instruction traite deux fois
-/// plus de pixels que sur 32.
-pub fn make_diff(a: &Plane, b: &Plane) -> Plane {
-    a.zip(b, |x, y| (x as i16 - y as i16 + 128).clamp(0, 255) as u8)
+/// std.MakeDiff : a - b, où le milieu tient lieu de zéro.
+pub fn make_diff<P: Pixel>(a: &Plane<P>, b: &Plane<P>, depth: Depth) -> Plane<P> {
+    a.zip(b, |x, y| difference(x, y, depth))
+}
+
+/// Un pixel de `make_diff`.
+#[inline(always)]
+pub(super) fn difference<P: Pixel>(x: P, y: P, depth: Depth) -> P {
+    P::bounded(x.wide() - y.wide() + P::Wide::new(P::depth(depth).neutral()), depth)
 }
 
 /// std.MergeDiff : a + b, où b est une différence de `make_diff`.
-pub fn merge_diff(a: &Plane, b: &Plane) -> Plane {
-    a.zip(b, |x, y| (x as i16 + y as i16 - 128).clamp(0, 255) as u8)
+pub fn merge_diff<P: Pixel>(a: &Plane<P>, b: &Plane<P>, depth: Depth) -> Plane<P> {
+    a.zip(b, |x, y| add_back(x, y, depth))
 }
 
-/// std.MaskedMerge : `a` là où le masque `m` vaut 0, `b` là où il vaut 255, un mélange des deux
-/// entre-temps (vs_mask_merge_byte_c).
-pub fn mask_merge(a: &Plane, b: &Plane, m: &Plane) -> Plane {
-    a.zip3(b, m, |x, y, m| ((u32::from(255 - m) * u32::from(x) + u32::from(m) * u32::from(y) + 127) / 255) as u8)
+/// Un pixel de `merge_diff`.
+#[inline(always)]
+pub(super) fn add_back<P: Pixel>(x: P, y: P, depth: Depth) -> P {
+    P::bounded(x.wide() + y.wide() - P::Wide::new(P::depth(depth).neutral()), depth)
+}
+
+/// std.MaskedMerge : `a` là où le masque `m` est noir, `b` là où il est blanc, un mélange des deux
+/// entre-temps (vs_mask_merge_byte_c, vs_mask_merge_word_c).
+pub fn mask_merge<P: Pixel>(a: &Plane<P>, b: &Plane<P>, m: &Plane<P>, depth: Depth) -> Plane<P> {
+    a.zip3(b, m, |x, y, m| {
+        let depth = P::depth(depth);
+        let (white, [x, y, m]) = (depth.peak() as u32, [x, y, m].map(|v| v.int() as u32));
+        P::new(div_by_white((white - m) * x + m * y + white / 2, depth.bits()) as i32)
+    })
+}
+
+/// t / (2^bits - 1), sans division : à la place du blanc, on divise par la puissance de deux qui le
+/// suit, et l'on rend ce que cela ôte. C'est exact pour ce que `mask_merge` peut lui donner.
+#[inline(always)]
+fn div_by_white(t: u32, bits: u32) -> u32 {
+    (t + 1 + ((t + 1) >> bits)) >> bits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// La version AVX2 de std.MaskedMerge divise par 255 en multipliant par 0x8081, puis en
-    /// décalant de 23 bits (vs_mask_merge_byte_avx2). C'est la même chose que la division de la
-    /// version en C, quels que soient le masque et les pixels.
+    /// VapourSynth divise par le blanc : en C, tout simplement sur 8 bits (vs_mask_merge_byte_c), et par
+    /// une multiplication ailleurs (`div_table`, et 0x8081 dans ses versions AVX2). Les trois façons, et
+    /// la nôtre, tombent sur le même entier, à toutes les profondeurs. Un quotient ne change qu'aux
+    /// multiples du blanc : il suffit de l'essayer là, et juste avant.
     #[test]
-    fn mask_merge_avx2_division_is_exact() {
-        for m in 0..=255u32 {
-            for a in 0..=255u32 {
-                for b in 0..=255u32 {
-                    let t = (255 - m) * a + m * b + 127;
-                    assert_eq!(((t * 0x8081) >> 16) >> 7, t / 255, "m={m} a={a} b={b}");
+    fn divisions_by_white_are_exact() {
+        for bits in 8..=16 {
+            let white = (1u32 << bits) - 1;
+            for k in 1..=white {
+                for t in [k * white - 1, k * white, k * white + white / 2] {
+                    assert_eq!(div_by_white(t, bits), t / white, "{t} sur {bits} bits");
+                    if bits == 8 {
+                        assert_eq!(((t * 0x8081) >> 16) >> 7, t / white, "{t}, à la manière d'AVX2");
+                    }
                 }
+            }
+        }
+    }
+
+    /// Au-delà d'un octet, chaque mélange contre sa définition, sur des pixels quelconques et sur les
+    /// extrêmes.
+    #[test]
+    fn deep_pixels_blend_by_definition() {
+        let mut draws = crate::test_util::Lcg(5);
+        for bits in [9, 10, 12, 16] {
+            let depth = Depth::new(bits).unwrap();
+            let (white, middle) = (i64::from(depth.peak()), i64::from(depth.neutral()));
+            let mut plane = || {
+                Plane::from_rows(83, 9, |_, row| {
+                    row.fill_with(|| match draws.below(8) {
+                        0 => 0,
+                        1 => white as u16,
+                        _ => draws.below(white as u64 + 1) as u16,
+                    });
+                })
+            };
+            let (a, b, m) = (plane(), plane(), plane());
+            let same = |got: Plane<u16>, want: &dyn Fn(i64, i64, i64) -> i64| {
+                let pixels = a.data.iter().zip(b.data.iter()).zip(m.data.iter()).zip(got.data.iter());
+                for (((&a, &b), &m), &got) in pixels {
+                    assert_eq!(i64::from(got), want(a.into(), b.into(), m.into()), "{a}, {b}, {m} sur {bits} bits");
+                }
+            };
+            same(make_diff(&a, &b, depth), &|a, b, _| (a - b + middle).clamp(0, white));
+            same(merge_diff(&a, &b, depth), &|a, b, _| (a + b - middle).clamp(0, white));
+            same(mask_merge(&a, &b, &m, depth), &|a, b, m| ((white - m) * a + m * b + white / 2) / white);
+            for weight in [0.0, 0.0625, 0.357, 0.5, 0.99, 1.0] {
+                let w = i64::from(merge_weight(weight));
+                same(merge(&a, &b, weight), &|a, b, _| a + (((b - a) * w + 16384) >> 15));
             }
         }
     }

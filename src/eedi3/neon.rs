@@ -4,6 +4,8 @@
 //! sortent de la ligne : des marges absorbent ces lectures, et un coût infini écarte ensuite ces
 //! directions, si bien que les boucles n'ont pas de bord. Et d'un point au suivant, les meilleurs coûts
 //! restent dans les registres, où un décalage donne ceux des directions voisines.
+//!
+//! Il ne lit que des octets : au-delà de 8 bits, le code de base fait le travail.
 
 use super::Eedi3;
 use super::path::{Lines, PAD, TILE};
@@ -238,6 +240,7 @@ mod tests {
     use super::super::path::Scratch;
     use super::*;
     use crate::fma::HwFma;
+    use crate::pixel::Depth;
     use crate::test_util::Lcg;
 
     /// Les coûts d'une tranche sont ceux du code de base, bit pour bit. Le chemin seul, que compare
@@ -247,14 +250,15 @@ mod tests {
         let mut draws = Lcg(12);
         for w in [1, 2, 7, 9, 31, 40, 97] {
             for (mdis, nrad) in [(2, 0), (5, 1), (8, 2), (20, 2), (40, 3)] {
-                let e = Eedi3::new(&Params { mdis, nrad, alpha: 0.37, beta: 0.21, ..Params::default() }).unwrap();
-                let mut s = Scratch::new(&e, w);
+                let params = Params { mdis, nrad, alpha: 0.37, beta: 0.21, ..Params::default() };
+                let e = Eedi3::new(&params, Depth::EIGHT).unwrap();
+                let mut s = Scratch::<u8>::new(&e, w);
                 s.lines.data.fill_with(|| if draws.below(4) == 0 { 255 } else { draws.below(200) as u8 });
                 let mut b = Buffers::default();
                 let size = prepare(&e, &s.lines, &mut b);
                 (0..size.count).for_each(|r| e.resemblance(&mut s, r));
                 for first in (0..w).step_by(TILE) {
-                    e.costs::<HwFma>(&mut s, first);
+                    e.costs::<HwFma, _>(&mut s, first);
                     // SAFETY : NEON fait partie du socle aarch64.
                     unsafe { costs(&e, &s.lines, &mut b, size, first) };
                     for x in 0..TILE.min(w - first) {

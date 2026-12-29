@@ -1,65 +1,66 @@
-# Un tour d'horizon, sur les deux petits films que dessine tests/images.rs : chaque étape de la chaîne y
-# travaille au moins une fois. À droite, l'empreinte des images attendues, une par film ; `cargo test`
-# les retrouve sans VapourSynth. Un tiret remplace celles dont havsfunc ne peut pas juger. Il se trompe au
-# bord gauche quand il débruite par FFT3DFilter (docs/debruiteurs.md), sauf si ce bord est uni, comme
-# dans le second film ; et il ne suit pas le réglage quand il contredit ce que l'image dit de l'ordre de
-# ses trames (docs/ecarts.md), ce que le second film ne dit pas.
+# Un tour d'horizon, sur les quatre petits films que dessine tests/images.rs, deux de 8 bits, un de 10 et un
+# de 16 : chaque étape de la chaîne y travaille au moins une fois. À droite, l'empreinte des images
+# attendues, une par film ; `cargo test` les retrouve sans VapourSynth. Un tiret remplace celles dont havsfunc
+# ne peut pas juger. Il se trompe au bord gauche quand il débruite par FFT3DFilter (docs/debruiteurs.md), sauf
+# si ce bord est uni, comme dans le deuxième film et le troisième ; il ne suit pas le réglage quand il
+# contredit ce que l'image dit de l'ordre de ses trames (docs/ecarts.md), ce que seul dit le premier film ;
+# et `mv.Mask` refuse les vidéos de plus de 8 bits.
 
 # Les préréglages. Placebo et Very Slow débruitent par FFT3DFilter.
-Preset=Placebo # - de8e67308efba2ee
-Preset="Very Slow" # - 6cd87e7ff28726e0
-Preset=Slower # 398058b9edc6067f 6852f5b6b6ca4248
-Preset=Slow # f785547989047592 6ede395f69d11452
-Preset=Medium # 19e5d8ad23c8a1ef be47d5f5ef906f70
-Preset=Fast # 13d3f3c387926297 09264c58510829ff
-Preset=Faster # 38cef8116c4accb1 c22144f06a710171
-Preset="Very Fast" # 15d6e0b5d57c5ac6 0372a299f72de800
-Preset="Super Fast" # f009ef2f9a9c5bd8 27d673eb0409cd4c
-Preset="Ultra Fast" # f009ef2f9a9c5bd8 27d673eb0409cd4c
-Preset=Draft EdiMode=Bob ThSCD1=1000 # 29587d8bb2b82cfa 7cfdfa1b37aa0baa
-ThSCD1=300 ChromaMotion=False # f53da7d9008d57ce 1000dbeca65c2b51
+Preset=Placebo # - de8e6730 082e9ab7 -
+Preset="Very Slow" # - 6cd87e7f 7b8bccc8 -
+Preset=Slower # 398058b9 6852f5b6 f5eba2b1 8db79f2c
+Preset=Slow # f7855479 6ede395f f240c743 adc7e548
+Preset=Medium # 19e5d8ad be47d5f5 4cbc3c0d 2d1039ef
+Preset=Fast # 13d3f3c3 09264c58 d2689a58 f3227ed6
+Preset=Faster # 38cef811 c22144f0 41101482 8583cfa2
+Preset="Very Fast" # 15d6e0b5 0372a299 b040cddd 0e5f55e8
+Preset="Super Fast" # f009ef2f 27d673eb cfac3a1f 3b155085
+Preset="Ultra Fast" # f009ef2f 27d673eb cfac3a1f 3b155085
+Preset=Draft EdiMode=Bob ThSCD1=1000 # 29587d8b 7cfdfa1b 18bc06d7 d7c8ffb1
+ThSCD1=300 ChromaMotion=False # f53da7d9 1000dbec bb76905c 41b92358
 
 # Les interpolations
-NNSize=3 NNeurons=4 EdiQual=2 ChromaEdi=Bob # c0cfbaec5017fb3e e29a07ced1be52ee
-EdiMode=EEDI3 EdiMaxD=8 ChromaEdi=NNEDI3 # 1654f8ab6605d620 8bdcfa1431a99213
-EdiMode=EEDI3+NNEDI3 TFF=False # - 5f5b02c0e9d61448
-SourceMatch=1 InputType=2 # 5ab52e1f09944cc0 315b8b686c7f5e1e
-SourceMatch=3 Lossless=2 MatchPreset=Fast MatchPreset2="Ultra Fast" # 8c06fe9fff30b24f 496b9cf7dd28fa6c
+NNSize=3 NNeurons=4 EdiQual=2 ChromaEdi=Bob # c0cfbaec e29a07ce 17390d22 084200e6
+EdiMode=EEDI3 EdiMaxD=8 ChromaEdi=NNEDI3 # 1654f8ab 8bdcfa14 ab70ef48 b2c49d4a
+EdiMode=EEDI3+NNEDI3 TFF=False # - 5f5b02c0 e2bb7997 c6102e58
+SourceMatch=1 InputType=2 # 5ab52e1f 315b8b68 - -
+SourceMatch=3 Lossless=2 MatchPreset=Fast MatchPreset2="Ultra Fast" # 8c06fe9f 496b9cf7 1ca40665 f8588b50
 
 # Les débruiteurs
-EZDenoise=2.0 # - b3f11e009497beaa
-EZKeepGrain=1.0 Denoiser=dfttest # 4dfd5d319c6f1b07 5407c5b47b55aca8
-NoiseProcess=1 NoiseTR=2 NoisePreset=Faster # - bc0f1630921bc786
-NoiseProcess=2 NoiseDeint=Bob DenoiseMC=True ChromaNoise=True StabilizeNoise=True # - 9d756daf1c9bc9a1
-NoiseProcess=2 Denoiser=dfttest NoiseTR=2 GrainRestore=0.5 NoiseRestore=0.3 # 90e637c2b0e6648d bebd0b667557e7c9
-NoiseProcess=2 Denoiser=dfttest InputType=1 # 0bc7800ce9811602 8322b5569a2fbf7f
-ShowNoise=5 Denoiser=dfttest # aa980be2cdb49177 e4ab3a044180761d
+EZDenoise=2.0 # - b3f11e00 5585255b -
+EZKeepGrain=1.0 Denoiser=dfttest # 4dfd5d31 5407c5b4 3902e52a e8fed992
+NoiseProcess=1 NoiseTR=2 NoisePreset=Faster # - bc0f1630 9b24466d -
+NoiseProcess=2 NoiseDeint=Bob DenoiseMC=True ChromaNoise=True StabilizeNoise=True # - 9d756daf ce7c9a44 -
+NoiseProcess=2 Denoiser=dfttest NoiseTR=2 GrainRestore=0.5 NoiseRestore=0.3 # 90e637c2 bebd0b66 450a5301 e77393c5
+NoiseProcess=2 Denoiser=dfttest InputType=1 # 0bc7800c 8322b556 a0f48ef2 a2c254b7
+ShowNoise=5 Denoiser=dfttest # aa980be2 e4ab3a04 b7392a64 d33c777e
 
 # Le reste de la chaîne. Avec EdiMode=Bob, qui n'a pas besoin d'inverses approchés, les images sont les
 # mêmes sur tous les processeurs, ceux d'AMD compris.
-EdiMode=Bob # 81bd6ea9e781a617 1357f89e50c5827b
-EdiMode=Bob ShowSettings=True # b3fe19a1c430c90c dd0d833fa189e7ce
-EdiMode=Bob Border=True # 89bc324158d5076e fe16627d12570ea0
-EdiMode=Bob TFF=False # - c572ceb3d1fb2bbc
-EdiMode=Bob InputType=1 # e054fa9e6ee49eb1 a9b4a81b4f000113
-EdiMode=Bob InputType=2 ProgSADMask=0.0 # 0c03b069d08846d1 3333412bab34da75
-EdiMode=Bob InputType=3 Lossless=1 # - 0ffc15bfe81bea46
-EdiMode=Bob SourceMatch=2 MatchEdi=Bob MatchEdi2=Bob MatchEnhance=0.0 MatchTR2=2 Lossless=1 # c36b70e28dba7e62 75eaf6d4b9c37190
-EdiMode=Bob TR0=1 Rep0=5 Rep1=7 Rep2=21 SrchClipPP=2 TR1=1 # a450ac0962d8985f 7c1e251e98c01f6d
-EdiMode=Bob TR0=0 Rep0=0 TR1=0 TR2=2 RepChroma=False # 03543d43b7dbe65a af2bc8c90897526b
-EdiMode=Bob TR1=0 TR2=0 SLMode=0 MatchTR2=0 NoiseTR=0 # 6afddc1192057d28 3ff0dcacd4edbcf2
-EdiMode=Bob SubPel=4 Search=5 TR2=3 # 53464873ddf008fc e332f2a44042c77d
-EdiMode=Bob SubPel=4 Search=0 PLevel=1 # 82abafa6dec882fb 85bd1908afcc5fd8
-EdiMode=Bob SubPel=1 Search=1 SearchParam=3 # d97fdc08e756bdf1 17823dfc117ff73d
-EdiMode=Bob SubPelInterp=0 Search=2 TrueMotion=True # 33320cb3b1d1997b a2436a0bb0f8979c
-EdiMode=Bob SubPelInterp=1 Search=3 SearchParam=3 PelSearch=2 # 1c969ae8a87a1077 65ef9779bd3b5e89
-EdiMode=Bob Search=4 SearchParam=5 PelSearch=4 GlobalMotion=False # 0b17fd3db16d3821 52751bb743abfa28
-EdiMode=Bob BlockSize=8 Overlap=4 DCT=5 ThSCD1=500 # b955ef3a622598b8 b105b5745d7d93c0
-EdiMode=Bob BlockSize=32 Overlap=0 SLMode=1 DCT=9 ThSCD1=500 # 7bb11abe152bb158 d78e372234ab55ca
-EdiMode=Bob BlockSize=64 Overlap=32 DCT=3 ThSCD1=500 # 7c685a2534cc817a 44b5cf0b0c6f53d0
-EdiMode=Bob DCT=1 SMode=1 SLMode=3 ThSCD1=500 # aab0a6f0b664af10 27a20962ed477f12
-EdiMode=Bob SVThin=1.0 Sbb=3 SLMode=1 SLRad=3 SOvs=2 # 0bf63ff957c90ef4 44d2bdd51ab26876
-EdiMode=Bob SLMode=4 SLRad=3 TR2=3 Sbb=1 Precise=True # 4387a5642a8e11cd f143b13872c9326c
-EdiMode=Bob ShutterBlur=1 ShutterAngleSrc=0 ShutterAngleOut=360 SBlurLimit=0 # 9fb7eba17b6510fb c81a5670da8867a8
-EdiMode=Bob FPSDivisor=2 ShutterBlur=2 ThSAD1=200 # bec3f126ca016a40 a7b13e23d9df99e8
-EdiMode=Bob FPSDivisor=2 ShutterBlur=3 Search=5 DCT=8 ThSCD1=500 # 60a409f4d39788f3 99b7d44780dd2b6e
+EdiMode=Bob # 81bd6ea9 1357f89e 36ed07ad 48c8f8c7
+EdiMode=Bob ShowSettings=True # b3fe19a1 dd0d833f 19e057a1 4460830e
+EdiMode=Bob Border=True # 89bc3241 fe16627d e227928e 85f679b7
+EdiMode=Bob TFF=False # - c572ceb3 86166380 281c14d0
+EdiMode=Bob InputType=1 # e054fa9e a9b4a81b 560fa3ac 8506b109
+EdiMode=Bob InputType=2 ProgSADMask=0.0 # 0c03b069 3333412b 3beb125e d9b68f79
+EdiMode=Bob InputType=3 Lossless=1 # - 0ffc15bf - -
+EdiMode=Bob SourceMatch=2 MatchEdi=Bob MatchEdi2=Bob MatchEnhance=0.0 MatchTR2=2 Lossless=1 # c36b70e2 75eaf6d4 1f05b6b3 f1a936b9
+EdiMode=Bob TR0=1 Rep0=5 Rep1=7 Rep2=21 SrchClipPP=2 TR1=1 # a450ac09 7c1e251e f97233c5 9438e5c6
+EdiMode=Bob TR0=0 Rep0=0 TR1=0 TR2=2 RepChroma=False # 03543d43 af2bc8c9 0d2ef495 a94a7113
+EdiMode=Bob TR1=0 TR2=0 SLMode=0 MatchTR2=0 NoiseTR=0 # 6afddc11 3ff0dcac b732c2bd 829326d1
+EdiMode=Bob SubPel=4 Search=5 TR2=3 # 53464873 e332f2a4 c955ba4b 7dcb5c81
+EdiMode=Bob SubPel=4 Search=0 PLevel=1 # 82abafa6 85bd1908 9eff3f12 58f2cb7a
+EdiMode=Bob SubPel=1 Search=1 SearchParam=3 # d97fdc08 17823dfc 0fc70008 c070f964
+EdiMode=Bob SubPelInterp=0 Search=2 TrueMotion=True # 33320cb3 a2436a0b f2c690f2 4c15a962
+EdiMode=Bob SubPelInterp=1 Search=3 SearchParam=3 PelSearch=2 # 1c969ae8 65ef9779 6776a114 1900a0ef
+EdiMode=Bob Search=4 SearchParam=5 PelSearch=4 GlobalMotion=False # 0b17fd3d 52751bb7 ba8ee949 7cbc5a5f
+EdiMode=Bob BlockSize=8 Overlap=4 DCT=5 ThSCD1=500 # b955ef3a b105b574 6820bc46 7d5565d8
+EdiMode=Bob BlockSize=32 Overlap=0 SLMode=1 DCT=9 ThSCD1=500 # 7bb11abe d78e3722 8a3bef12 4233152c
+EdiMode=Bob BlockSize=64 Overlap=32 DCT=3 ThSCD1=500 # 7c685a25 44b5cf0b 7e9818be e51246d2
+EdiMode=Bob DCT=1 SMode=1 SLMode=3 ThSCD1=500 # aab0a6f0 27a20962 7ee876f3 b411883a
+EdiMode=Bob SVThin=1.0 Sbb=3 SLMode=1 SLRad=3 SOvs=2 # 0bf63ff9 44d2bdd5 3ae41710 8c9a61d0
+EdiMode=Bob SLMode=4 SLRad=3 TR2=3 Sbb=1 Precise=True # 4387a564 f143b138 1b7c886c 89014ab7
+EdiMode=Bob ShutterBlur=1 ShutterAngleSrc=0 ShutterAngleOut=360 SBlurLimit=0 # 9fb7eba1 c81a5670 8343db03 59195f2c
+EdiMode=Bob FPSDivisor=2 ShutterBlur=2 ThSAD1=200 # bec3f126 a7b13e23 - -
+EdiMode=Bob FPSDivisor=2 ShutterBlur=3 Search=5 DCT=8 ThSCD1=500 # 60a409f4 99b7d447 - -

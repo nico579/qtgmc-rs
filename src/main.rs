@@ -18,15 +18,16 @@ use clap::Parser;
 use cli::{Cli, is_std};
 use ffmpeg::Ffmpeg;
 use qtgmc::clip::{Clip, profile};
+use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
-use qtgmc::y4m::{Header, Reader, Writer};
+use qtgmc::y4m::{Film, Header, Reader, Writer};
 use qtgmc::{mvtools, stream, y4m};
 use rayon::prelude::*;
 use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -68,7 +69,10 @@ fn process(cli: &Cli) -> Outcome<usize> {
         return from_stream(cli, io::stdin(), "standard input");
     }
     if y4m::is_y4m(&cli.input) && !cli.filters_input() {
-        return from_file(cli);
+        // Un pixel tient dans un octet, ou il lui en faut deux : le calcul est le même, sur un autre type.
+        let film = open(&cli.input)?;
+        let bytes = film.header.format.depth == Depth::EIGHT;
+        return if bytes { from_file::<u8>(cli, film) } else { from_file::<u16>(cli, film) };
     }
     let mut ffmpeg = Ffmpeg::read(cli)?;
     let count = from_stream(cli, ffmpeg.images(), &cli.input.to_string_lossy());
@@ -81,8 +85,9 @@ fn process(cli: &Cli) -> Outcome<usize> {
 }
 
 /// Traite un fichier y4m, dont on lit les images dans l'ordre qu'on veut.
-fn from_file(cli: &Cli) -> Outcome<usize> {
-    let (header, mut clip) = open(&cli.input)?;
+fn from_file<P: Pixel>(cli: &Cli, film: Film) -> Outcome<usize> {
+    let header = film.header.clone();
+    let mut clip = film.clip::<P>();
     if let Some(n) = cli.frames {
         clip = clip.first(n.min(clip.len()));
     }
@@ -93,7 +98,11 @@ fn from_file(cli: &Cli) -> Outcome<usize> {
     let mut inject = Inject { faithful_stages: cli.stage.is_some(), ..Inject::default() };
     if let Some(path) = &p.edi_ext {
         // Dans havsfunc, EdiExt est un clip ; ici, un fichier.
-        inject.edi = Some(open(Path::new(path)).map_err(|e| format!("EdiExt: {e}"))?.1);
+        let edi = open(Path::new(path)).map_err(|e| format!("EdiExt: {e}"))?;
+        if edi.header.format != header.format {
+            return Err("EdiExt must have the size, the chroma and the bit depth of the input".into());
+        }
+        inject.edi = Some(edi.clip());
     }
     if cli.stage.as_deref() == Some("vectors") {
         return write_vectors(cli, &clip, &p, &inject);
@@ -105,9 +114,15 @@ fn from_file(cli: &Cli) -> Outcome<usize> {
 }
 
 /// Traite un flux y4m, sur lequel on ne peut ni revenir en arrière ni savoir combien d'images il donnera.
-/// `stream` s'en charge, et rend les images du fichier entier. `name` dit d'où vient le flux.
+/// `name` dit d'où il vient.
 fn from_stream(cli: &Cli, input: impl Read + Send, name: &str) -> Outcome<usize> {
     let reader = Reader::new(BufReader::new(input)).map_err(|e| format!("{name}: {e}"))?;
+    let bytes = reader.header.format.depth == Depth::EIGHT;
+    if bytes { through::<u8>(cli, reader, name) } else { through::<u16>(cli, reader, name) }
+}
+
+/// `stream` s'en charge, et rend les images du fichier entier.
+fn through<P: Pixel>(cli: &Cli, reader: Reader<impl BufRead + Send>, name: &str) -> Outcome<usize> {
     let header = reader.header.clone();
     let p = cli.settings(&header)?;
     if p.edi_ext.is_some() || cli.stage.as_deref() == Some("vectors") {
@@ -117,7 +132,7 @@ fn from_stream(cli: &Cli, input: impl Read + Send, name: &str) -> Outcome<usize>
     // `stream` construit la chaîne deux fois, pour le corps du flux puis pour sa fin : un seul
     // avertissement suffit.
     let first = Cell::new(true);
-    let build = |clip: &Clip| target(cli, clip, &p, &inject, first.replace(false));
+    let build = |clip: &Clip<P>| target(cli, clip, &p, &inject, first.replace(false));
     let options =
         stream::Options { margin: stream::margin(p.input_type), limit: cli.frames, requests: cli.requests() };
     // La sortie n'est ouverte qu'à la première image : un réglage refusé ne laisse pas de fichier derrière lui.
@@ -148,7 +163,7 @@ struct Output {
 
 impl Output {
     /// `input` est l'en-tête de la vidéo, et `clip` ce qu'on va écrire.
-    fn open(cli: &Cli, input: &Header, clip: &Clip) -> Result<Output, String> {
+    fn open(cli: &Cli, input: &Header, clip: &Clip<impl Pixel>) -> Result<Output, String> {
         let header = out_header(input, clip);
         let (output, ffmpeg) = if cli.output_is_raw() {
             (create(&cli.output)?, None)
@@ -160,7 +175,7 @@ impl Output {
         Ok(Output { writer, ffmpeg, count: 0, refused: false })
     }
 
-    fn write(&mut self, frame: &Frame) -> Result<(), String> {
+    fn write(&mut self, frame: &Frame<impl Pixel>) -> Result<(), String> {
         let written = self.writer.write_frame(frame);
         self.refused = written.is_err();
         written.map_err(|e| format!("writing frame {}: {e}", self.count + 1))?;
@@ -188,7 +203,13 @@ impl Output {
 
 /// Le clip à écrire : la sortie de QTGMC, ou l'étape demandée. Dans ce dernier cas, un réglage refusé
 /// plus loin dans la chaîne ne vaut qu'un avertissement, si `warn`.
-fn target(cli: &Cli, clip: &Clip, p: &Params, inject: &Inject, warn: bool) -> Result<Clip, String> {
+fn target<P: Pixel>(
+    cli: &Cli,
+    clip: &Clip<P>,
+    p: &Params,
+    inject: &Inject<P>,
+    warn: bool,
+) -> Result<Clip<P>, String> {
     let mut graph = Graph::new(resolve(p)?);
     let out = chain(clip, inject, &mut graph);
     let Some(name) = &cli.stage else { return out };
@@ -204,7 +225,7 @@ fn target(cli: &Cli, clip: &Clip, p: &Params, inject: &Inject, warn: bool) -> Re
 
 /// `--stage vectors` : les vecteurs, tels que MVTools les range dans ses images, chacun précédé de sa
 /// longueur. Pour chaque image, dans l'ordre : bVec1, fVec1, bVec2, fVec2.
-fn write_vectors(cli: &Cli, clip: &Clip, p: &Params, inject: &Inject) -> Outcome<usize> {
+fn write_vectors<P: Pixel>(cli: &Cli, clip: &Clip<P>, p: &Params, inject: &Inject<P>) -> Outcome<usize> {
     let mut graph = Graph::new(resolve(p)?);
     let out = chain(clip, inject, &mut graph);
     let Some(vectors) = graph.vectors.get(..4) else {
@@ -230,14 +251,14 @@ fn write_vectors(cli: &Cli, clip: &Clip, p: &Params, inject: &Inject) -> Outcome
 }
 
 /// L'en-tête de la sortie : celui de l'entrée, à la taille et à la cadence du clip, et progressif.
-fn out_header(input: &Header, clip: &Clip) -> Header {
+fn out_header(input: &Header, clip: &Clip<impl Pixel>) -> Header {
     // XLENGTH, le nombre d'images que VapourSynth note dans ses y4m, ne vaut plus.
     let extra = input.extra.iter().filter(|word| !word.starts_with("XLENGTH=")).cloned().collect();
     Header { format: clip.fmt, fps: clip.fps, interlace: 'p', colorspace: input.colorspace.clone(), extra }
 }
 
-fn open(path: &Path) -> Result<(Header, Clip), String> {
-    y4m::open(path).map_err(|e| format!("{}: {e}", path.display()))
+fn open(path: &Path) -> Result<Film, String> {
+    Film::open(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn create(path: &Path) -> Result<BufWriter<Box<dyn Write>>, String> {

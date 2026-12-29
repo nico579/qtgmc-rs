@@ -15,6 +15,7 @@ mod avisynth;
 mod ofx;
 mod vapoursynth;
 
+use qtgmc::pixel::Pixel;
 use qtgmc::plane::Plane;
 use qtgmc::qtgmc::Params;
 use std::ffi::c_void;
@@ -44,10 +45,11 @@ fn guarded<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 /// Un plan de l'hôte, recopié.
 ///
 /// # Safety
-/// `from` donne `h` lignes de `w` octets, à `stride` octets l'une de l'autre.
-unsafe fn copy_in(from: *const u8, stride: isize, (w, h): (usize, usize)) -> Plane {
-    Plane::from_rows(w, h, |y, row| {
-        row.copy_from_slice(unsafe { std::slice::from_raw_parts(from.offset(y as isize * stride), w) });
+/// `from` donne `h` lignes de `w` pixels de type `P`, à `stride` octets l'une de l'autre.
+unsafe fn copy_in<P: Pixel>(from: *const u8, stride: isize, (w, h): (usize, usize)) -> Plane<P> {
+    Plane::from_rows(w, h, |y, row: &mut [P]| {
+        // Octet par octet : on ne demande pas aux pixels de l'hôte de tomber sur une adresse paire.
+        unsafe { from.offset(y as isize * stride).copy_to_nonoverlapping(row.as_mut_ptr().cast(), size_of_val(row)) };
     })
 }
 
@@ -55,10 +57,10 @@ unsafe fn copy_in(from: *const u8, stride: isize, (w, h): (usize, usize)) -> Pla
 ///
 /// # Safety
 /// `to` a la place de ce plan, ses lignes à `stride` octets l'une de l'autre, et personne d'autre n'y touche.
-unsafe fn copy_out(plane: &Plane, to: *mut u8, stride: isize) {
+unsafe fn copy_out<P: Pixel>(plane: &Plane<P>, to: *mut u8, stride: isize) {
     for y in 0..plane.h {
-        let row = unsafe { std::slice::from_raw_parts_mut(to.offset(y as isize * stride), plane.w) };
-        row.copy_from_slice(plane.row(y));
+        let row = plane.row(y);
+        unsafe { to.offset(y as isize * stride).copy_from_nonoverlapping(row.as_ptr().cast(), size_of_val(row)) };
     }
 }
 

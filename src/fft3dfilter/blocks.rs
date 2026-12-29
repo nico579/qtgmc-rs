@@ -20,6 +20,7 @@
 
 use super::window::Window;
 use crate::fftw::{Complex, Dft32};
+use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
 use crate::simd::truncate;
 
@@ -40,23 +41,25 @@ pub(super) struct Blocks {
     across: usize,
     down: usize,
     window: Window,
+    depth: Depth,
 }
 
 impl Blocks {
-    pub(super) fn new(w: usize, h: usize) -> Blocks {
+    pub(super) fn new(w: usize, h: usize, depth: Depth) -> Blocks {
         let count = |n: usize| (n - OVERLAP).div_ceil(STEP) + 2;
-        Blocks { w, h, across: count(w), down: count(h), window: Window::new() }
+        Blocks { w, h, across: count(w), down: count(h), window: Window::new(), depth }
     }
 
     /// Les ondes du premier bloc d'un plan tout blanc.
-    pub(super) fn flat() -> Vec<Complex> {
-        let mut spectra = Blocks::new(SIDE, SIDE).spectra(&Plane::filled(SIDE, SIDE, 255), 0);
+    pub(super) fn flat<P: Pixel>(depth: Depth) -> Vec<Complex> {
+        let white = Plane::filled(SIDE, SIDE, P::new(depth.peak()));
+        let mut spectra = Blocks::new(SIDE, SIDE, depth).spectra(&white, 0);
         spectra.truncate(WAVES);
         spectra
     }
 
     /// Les ondes de tous les blocs d'un plan, dont les pixels se comptent à partir de `base`.
-    pub(super) fn spectra(&self, plane: &Plane, base: i32) -> Vec<Complex> {
+    pub(super) fn spectra<P: Pixel>(&self, plane: &Plane<P>, base: i32) -> Vec<Complex> {
         let size = |count: usize| count * STEP + OVERLAP;
         let framed = plane.framed((STEP, STEP), (size(self.across), size(self.down)));
         let mut pixels = [0f32; PIXELS];
@@ -69,12 +72,12 @@ impl Blocks {
     }
 
     /// Les pixels du bloc (bx, by), pesés par la fenêtre.
-    fn take(&self, framed: &Plane, (bx, by): (usize, usize), base: f32, out: &mut [f32]) {
+    fn take<P: Pixel>(&self, framed: &Plane<P>, (bx, by): (usize, usize), base: f32, out: &mut [f32]) {
         let columns = self.weights(bx, self.across);
         for ((y, line), out) in self.weights(by, self.down).into_iter().enumerate().zip(out.chunks_exact_mut(SIDE)) {
             let pixels = &framed.row(by * STEP + y)[bx * STEP..][..SIDE];
             for ((out, &pixel), &column) in out.iter_mut().zip(pixels).zip(&columns) {
-                *out = weigh(f32::from(pixel) - base, line, column);
+                *out = weigh(pixel.real() - base, line, column);
             }
         }
     }
@@ -89,7 +92,7 @@ impl Blocks {
     }
 
     /// Refait le plan à partir des ondes de ses blocs, qui ne servent plus ensuite.
-    pub(super) fn join(&self, mut spectra: Vec<Complex>, base: i32) -> Plane {
+    pub(super) fn join<P: Pixel>(&self, mut spectra: Vec<Complex>, base: i32) -> Plane<P> {
         // La transformée aller et retour multiplie les pixels par leur nombre.
         const SCALE: f32 = 1.0 / PIXELS as f32;
         let mut pixels = vec![0f32; self.across * self.down * PIXELS];
@@ -97,7 +100,8 @@ impl Blocks {
             Dft32::c2r(waves, out);
         }
 
-        let to_byte = |v: f32| truncate(v).saturating_add(base).clamp(0, 255) as u8;
+        let depth = P::depth(self.depth);
+        let pixel = |v: f32| P::bounded(truncate(v).saturating_add(base), depth);
         let (mut here, mut above) = (vec![0f32; self.w], vec![0f32; self.w]);
         Plane::from_rows(self.w, self.h, |y, out| {
             // Le plan commence avec la deuxième rangée de blocs.
@@ -107,11 +111,11 @@ impl Blocks {
                 self.join_line(&pixels, by - 1, STEP + line, &mut above);
                 let (fall, rise) = (self.window.fall[line] * SCALE, self.window.rise[line] * SCALE);
                 for ((out, above), here) in out.iter_mut().zip(&above).zip(&here) {
-                    *out = to_byte(above * fall + here * rise);
+                    *out = pixel(above * fall + here * rise);
                 }
             } else {
                 for (out, here) in out.iter_mut().zip(&here) {
-                    *out = to_byte(here * SCALE);
+                    *out = pixel(here * SCALE);
                 }
             }
         })
@@ -158,12 +162,18 @@ mod tests {
     /// pixel qui revient un cheveu trop bas perd un niveau.
     #[test]
     fn a_plane_survives_the_journey() {
-        let mut rng = Lcg(11);
-        for (w, h, base) in [(23, 40, 0), (54, 32, 128), (97, 61, 0)] {
-            let plane = Plane::from_rows(w, h, |_, row| row.iter_mut().for_each(|v| *v = rng.byte()));
-            let blocks = Blocks::new(w, h);
-            let back = blocks.join(blocks.spectra(&plane, base), base);
-            assert!(plane.data.iter().zip(back.data.iter()).all(|(&a, &b)| a.abs_diff(b) <= 1), "{w} x {h}");
+        a_plane_survives_the_journey_on::<u8>(8);
+        a_plane_survives_the_journey_on::<u16>(16);
+    }
+
+    fn a_plane_survives_the_journey_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(11), Depth::new(bits).unwrap());
+        for (w, h, base) in [(23, 40, 0), (54, 32, depth.neutral()), (97, 61, 0)] {
+            let plane = Plane::from_rows(w, h, |_, row| row.fill_with(|| P::new(rng.bits(bits))));
+            let blocks = Blocks::new(w, h, depth);
+            let back: Plane<P> = blocks.join(blocks.spectra(&plane, base), base);
+            let near = |(a, b): (&P, &P)| a.abs_diff(*b) <= P::new(1);
+            assert!(plane.data.iter().zip(back.data.iter()).all(near), "{w} x {h}, {bits} bits");
         }
     }
 }

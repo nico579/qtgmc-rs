@@ -289,8 +289,7 @@ fn as_given(p: &Params) -> Settings {
         rep1: p.rep1,
         rep_chroma: p.rep_chroma,
 
-        // scale() de havsfunc, qui rend un entier.
-        s_ovs: p.s_ovs.round(),
+        s_ovs: p.s_ovs,
         sv_thin: p.sv_thin,
 
         sub_pel_interp: p.sub_pel_interp,

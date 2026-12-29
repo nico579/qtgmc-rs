@@ -6,11 +6,12 @@
 
 use super::cost::BlockSearch;
 use crate::mvtools::{Mv, Search};
+use crate::pixel::Pixel;
 
 /// Un pas, en x et en y ; y va vers le bas.
 type Step = (i32, i32);
 
-impl BlockSearch<'_> {
+impl<P: Pixel> BlockSearch<'_, P> {
     /// Améliore le vecteur de départ (pobRefine).
     pub(super) fn refine(&mut self, search: Search, radius: i32) {
         let Mv { x, y, .. } = self.best;

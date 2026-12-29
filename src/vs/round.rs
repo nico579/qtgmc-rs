@@ -1,8 +1,10 @@
-//! D'un nombre à virgule à un octet, avec les arrondis de la référence.
+//! D'un nombre à virgule à un pixel, avec les arrondis de la référence.
 //!
-//! Beaucoup de filtres calculent en flottant et rendent des octets. Tout tient alors au dernier
+//! Beaucoup de filtres calculent en flottant et rendent des entiers. Tout tient alors au dernier
 //! arrondi, qui doit être le leur. C'est partout « au plus proche », et quand un nombre tombe juste
 //! au milieu de deux entiers, celui des deux qui est pair : 0,5 donne 0, et 1,5 donne 2.
+
+use crate::pixel::{Depth, Pixel, Wide};
 
 /// 1,5·2^23. Ajouté à un réel de valeur absolue inférieure à 2^22, il place la somme entre 2^23 et
 /// 2^24, où deux `f32` consécutifs sont distants de 1 : l'addition arrondit alors à l'entier le
@@ -18,18 +20,18 @@ pub fn round_even(v: f32) -> i32 {
     (v + MAGIC).to_bits() as i32 - MAGIC.to_bits() as i32
 }
 
-/// Ce qu'écrit std.Expr : le nombre borné entre 0 et 255, puis arrondi.
+/// Ce qu'écrit std.Expr : le nombre borné entre le noir et le blanc, puis arrondi.
 #[inline]
-pub fn expr_store(v: f32) -> u8 {
-    round_even(v.clamp(0.0, 255.0)) as u8
+pub fn expr_store<P: Pixel>(v: f32, depth: Depth) -> P {
+    P::new(round_even(v.clamp(0.0, P::depth(depth).peak() as f32)))
 }
 
 /// s / 2^k arrondi de même, en entiers. std.Convolution divise la somme en flottant avant de
 /// l'arrondir ; quand la somme est entière et le diviseur une puissance de deux, cela revient au
 /// même.
 #[inline]
-pub(crate) fn div_pow2_even(s: u16, k: u32) -> u16 {
-    (s + (1 << (k - 1)) - 1 + ((s >> k) & 1)) >> k
+pub(crate) fn div_pow2_even<W: Wide>(s: W, k: u32) -> W {
+    (s + W::new((1 << (k - 1)) - 1) + ((s >> k) & W::new(1))) >> k
 }
 
 #[cfg(test)]
@@ -52,16 +54,23 @@ mod tests {
             assert_eq!(round_even(v), v.round_ties_even() as i32, "round_even({v})");
         }
         for v in [f32::NAN, -1.0, 0.0, 255.0, 255.5, 300.0, 127.5, 128.5] {
-            assert_eq!(expr_store(v), v.clamp(0.0, 255.0).round_ties_even() as u8, "expr_store({v})");
+            let want = v.clamp(0.0, 255.0).round_ties_even() as u8;
+            assert_eq!(expr_store::<u8>(v, Depth::EIGHT), want, "expr_store({v})");
         }
+        let ten = Depth::new(10).unwrap();
+        let stored = [-1.0, 512.5, 1022.5, 1023.4, 5000.0].map(|v| expr_store::<u16>(v, ten));
+        assert_eq!(stored, [0, 512, 1022, 1023, 1023]);
     }
 
     #[test]
     fn integer_division_rounds_to_even() {
         for k in [2, 4] {
-            for s in 0..=16 * 255 {
-                let want = (f32::from(s) / f32::from(1u16 << k)).round_ties_even() as u16;
+            for s in 0..=16 * 65535 {
+                let want = (s as f32 / (1 << k) as f32).round_ties_even() as i32;
                 assert_eq!(div_pow2_even(s, k), want, "{s} / 2^{k}");
+                if s <= 16 * 255 {
+                    assert_eq!(div_pow2_even(s as i16, k), want as i16, "{s} / 2^{k}");
+                }
             }
         }
     }

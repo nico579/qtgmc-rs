@@ -17,10 +17,11 @@ use super::rows::MARGIN;
 use super::screen::{New, Screener};
 use super::{Nnedi3, Params};
 use crate::opencl::{Arg, Buffer, Device, Event, Kernel, Pinned};
+use crate::pixel::Depth;
 use crate::plane::{Frame, Plane, nearest};
 use crate::simd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -109,6 +110,15 @@ impl Gpu {
     }
 }
 
+/// Dit, une fois, qu'une vidéo de plus de 8 bits n'est pas pour la puce. Le contraste qu'elle calcule n'est juste que
+/// pour des octets : au-delà, les carrés des pixels ne tiennent plus dans ses nombres.
+pub fn decline() {
+    static SAID: Once = Once::new();
+    SAID.call_once(|| {
+        eprintln!("qtgmc: opencl=True: only 8-bit video goes to the graphics card; the processor does all the work");
+    });
+}
+
 /// Un fil qui a paniqué ne laisse rien ici à moitié fait.
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
@@ -139,7 +149,7 @@ struct Chip {
 
 impl Engine {
     fn new(params: &Params, device: Device) -> Result<Engine, String> {
-        let nnedi3 = Nnedi3::new(params)?;
+        let nnedi3 = Nnedi3::new(params, Depth::EIGHT)?;
         let predictor = &nnedi3.predictor;
         let (Screener::New(screener), 8 | 16) = (&nnedi3.screener, predictor.w) else {
             return Err("no GPU version for these NNEDI3 settings".into());
@@ -424,7 +434,7 @@ mod tests {
         engine.room = 1;
         let (under_way, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
         let gpu = Gpu { params, device: None, engine: engine.into(), under_way, failed };
-        let (nnedi3, done) = (Nnedi3::new(&params).unwrap(), AtomicUsize::new(0));
+        let (nnedi3, done) = (Nnedi3::new(&params, Depth::EIGHT).unwrap(), AtomicUsize::new(0));
         thread::scope(|threads| {
             for seed in 0..4 {
                 let (gpu, nnedi3, done) = (&gpu, &nnedi3, &done);
@@ -519,7 +529,7 @@ mod tests {
             };
             eprintln!("{params:?} : {}", device.name());
             let gpu = Engine::new(&params, device).unwrap();
-            let nnedi3 = Nnedi3::new(&params).unwrap();
+            let nnedi3 = Nnedi3::new(&params, Depth::EIGHT).unwrap();
             for (w, h) in [(720usize, 64usize), (64, 32), (61, 18), (6, 8), (3, 4), (353, 288)] {
                 // Trois plans, chacun d'un contraste à lui, jusqu'aux aplats presque unis.
                 let sizes = [(w, h, 32), (w.div_ceil(2), h, 3), (w.div_ceil(2), h / 4 * 2, 200)];

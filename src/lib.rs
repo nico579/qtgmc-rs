@@ -9,9 +9,10 @@
 //!   [`fmtc`] et [`zimg`] changent les dimensions ; [`text`] écrit sur l'image.
 //! - Les petites fonctions de VapourSynth et de havsfunc sont dans [`havs`] pour tout un clip, et
 //!   dans [`vs`] pour un plan. [`fused`] en fait plusieurs d'un coup, quand QTGMC les enchaîne.
-//! - Dessous, l'ossature : [`plane`], un plan ou une image ; [`clip`], une suite d'images, qu'on ne
-//!   calcule que si on les demande ; [`y4m`], pour les lire et les écrire ; [`stream`], pour le faire
-//!   sans en connaître la fin ; [`hosted`], pour travailler chez un autre programme, qui mène le film.
+//! - Dessous, l'ossature : [`pixel`], d'un octet ou de deux ; [`plane`], un plan ou une image ;
+//!   [`clip`], une suite d'images, qu'on ne calcule que si on les demande ; [`y4m`], pour les lire et
+//!   les écrire ; [`stream`], pour le faire sans en connaître la fin ; [`hosted`], pour travailler chez
+//!   un autre programme, qui mène le film.
 //! - Enfin les outils du calcul : `simd` et `fma`, qui s'adaptent au processeur, et [`fftw`], la
 //!   transformée de Fourier.
 //!
@@ -32,6 +33,7 @@ pub mod hosted;
 pub mod mvtools;
 pub mod nnedi3;
 mod opencl;
+pub mod pixel;
 pub mod plane;
 pub mod qtgmc;
 pub mod simd;

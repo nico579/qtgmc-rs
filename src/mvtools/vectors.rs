@@ -6,6 +6,7 @@
 //! en sont là, la scène a changé, et le champ entier ne sert plus (`VectorField::usable`).
 
 use crate::clip::Node;
+use crate::pixel::Depth;
 
 /// Un vecteur et sa SAD, dans la disposition de C : `search::rows` lit x et y d'un seul coup.
 #[repr(C)]
@@ -92,6 +93,8 @@ pub struct VectorField {
     pub pel: usize,
     /// Les réductions de la chroma, en largeur et en hauteur, si les SAD la comptent.
     pub chroma: Option<(usize, usize)>,
+    /// La profondeur des images : les SAD se comptent dans leurs niveaux.
+    pub depth: Depth,
     /// Faux quand le clip n'a pas d'image de ce côté.
     pub valid: bool,
     /// Un vecteur par bloc, rangée après rangée.
@@ -109,33 +112,46 @@ impl VectorField {
         levels: usize,
         pel: usize,
         chroma: Option<(usize, usize)>,
+        depth: Depth,
     ) -> VectorField {
-        let nowhere = Mv { x: 0, y: 0, sad: (blocks.blk * blocks.blk) as i64 * 256 };
+        let nowhere = Mv { x: 0, y: 0, sad: ((blocks.blk * blocks.blk) as i64) << depth.bits() };
         let field = |level: usize| vec![nowhere; blocks.at_level(level).count()];
         let coarser = (1..levels).map(field).collect();
-        VectorField { blocks, pel, chroma, valid: false, mv: field(0), coarser }
+        VectorField { blocks, pel, chroma, depth, valid: false, mv: field(0), coarser }
     }
 
     /// Le champ peut-il servir ? Non si l'image n'a pas de voisine, ou si la scène a changé : si
     /// plus de `thscd2` blocs sur 256 ont une SAD supérieure à `thscd1` (fgopIsUsable).
     pub fn usable(&self, thscd1: i64, thscd2: i64) -> bool {
-        let most = scaled(thscd1, self.blocks.blk, self.chroma);
+        let most = self.scene_threshold(thscd1);
         let changed = || self.mv.iter().filter(|v| v.sad > most).count() as i64;
         self.valid && changed() <= thscd2 * self.mv.len() as i64 / 256
     }
 
-    /// Le seuil de SAD d'un filtre, `thsad`, à l'échelle de ces blocs. MVTools ne la calcule que pour
-    /// `thscd1`, et prend le même rapport, arrondi compris.
+    /// `thscd1` à l'échelle de ces blocs, puis de ces images (scaleThSCD).
+    fn scene_threshold(&self, thscd1: i64) -> i64 {
+        deepened(scaled(thscd1, self.blocks.blk, self.chroma), self.depth)
+    }
+
+    /// Le seuil de SAD d'un filtre, `thsad`, à la même échelle. MVTools ne la calcule que pour
+    /// `thscd1`, et prend le même rapport, arrondis compris.
     pub fn thsad(&self, thsad: i64, thscd1: i64) -> i64 {
-        thsad * scaled(thscd1, self.blocks.blk, self.chroma) / thscd1
+        thsad * self.scene_threshold(thscd1) / thscd1
     }
 }
 
 /// Un seuil de SAD, que l'on donne toujours pour la luma d'un bloc de 8 pixels de côté, ramené à un
-/// bloc de `blk` pixels, et à sa chroma si l'on en donne les réductions (scaleThSCD).
+/// bloc de `blk` pixels, et à sa chroma si l'on en donne les réductions.
 pub(super) fn scaled(sad: i64, blk: usize, chroma: Option<(usize, usize)>) -> i64 {
     let luma = sad * (blk * blk) as i64 / 64;
     luma + chroma.map_or(0, |(xr, yr)| luma / (xr * yr) as i64 * 2)
+}
+
+/// Ce que devient un seuil de SAD, ou `lambda`, quand les pixels passent de 8 bits à `depth`. MVTools
+/// suit le blanc : il multiplie par lui et divise par 255, ce qui fait 257 sur 16 bits, et non les 256
+/// de `Depth::scale`.
+pub(super) fn deepened(sad: i64, depth: Depth) -> i64 {
+    (sad as f64 * f64::from(depth.peak()) / 255.0 + 0.5) as i64
 }
 
 /// Un champ dans la forme que MVTools attache à ses images (la propriété MVTools_vectors), pour
@@ -182,5 +198,21 @@ pub(super) mod tests {
         assert_eq!((smallest.nbx, smallest.nby), (1, 1));
         assert_eq!(blocks.at_level(6).count(), 0);
         assert_eq!(Blocks::new(720, 576, 16, 0).nby, 36);
+    }
+
+    /// Les seuils suivent la taille des blocs, leur chroma, puis la profondeur, dans cet ordre.
+    #[test]
+    fn thresholds_follow_blocks_and_depth() {
+        let field = |bits: u32| {
+            let depth = Depth::new(bits).unwrap();
+            VectorField::without_neighbour(Blocks::new(96, 64, 16, 8), 1, 2, Some((2, 2)), depth)
+        };
+        let thresholds = |bits: u32| (field(bits).scene_threshold(180), field(bits).thsad(640, 180));
+        // 180 devient 720 pour un bloc de 16, et 1 080 avec la chroma.
+        assert_eq!(thresholds(8), (1080, 3840));
+        assert_eq!(thresholds(10), (4333, 15406));
+        assert_eq!(thresholds(16), (1080 * 257, 3840 * 257));
+        assert_eq!([8, 16].map(|bits| field(bits).mv[0].sad), [256 << 8, 256 << 16]);
+        assert_eq!(deepened(-3, Depth::EIGHT), -2, "un seuil négatif perd un niveau, comme dans MVTools");
     }
 }

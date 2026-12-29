@@ -16,6 +16,11 @@ impl Lcg {
         (self.next() >> 56) as u8
     }
 
+    /// Un nombre quelconque de `n` bits ; de 8, c'est celui de `byte`.
+    pub(crate) fn bits(&mut self, n: u32) -> i32 {
+        (self.next() >> (64 - n)) as i32
+    }
+
     /// Un nombre de 0 à `n` - 1.
     pub(crate) fn below(&mut self, n: u64) -> u64 {
         ((self.next() >> 32) * n) >> 32

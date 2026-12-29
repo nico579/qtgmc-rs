@@ -37,6 +37,7 @@ pub use settings::{EdiSettings, Settings, resolve};
 use crate::clip::Clip;
 use crate::havs;
 use crate::mvtools::VectorClip;
+use crate::pixel::Pixel;
 use interpolate::Fields;
 use motion::Motion;
 use sharpen::Limit;
@@ -46,7 +47,7 @@ use sharpen::Limit;
 /// Rien ne se calcule ici. Une étape est un `Clip`, qui fera ses images quand la suivante les
 /// lui demandera (`crate::clip`). Si une étape refuse un réglage, `graph` tient celles qui la
 /// précèdent.
-pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, String> {
+pub fn chain<P: Pixel>(input: &Clip<P>, inject: &Inject<P>, graph: &mut Graph<P>) -> Result<Clip<P>, String> {
     let Graph { settings: s, stages, vectors } = graph;
     check_height(input, s)?;
     let source = if s.border { havs::pad_border(input, s.border_by_field) } else { input.clone() };
@@ -80,7 +81,7 @@ pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, S
     if s.lossless > 0 && s.input_type == 1 {
         return Err("QTGMC: Lossless modes are incompatible with InputType=1".into());
     }
-    let with_source_lines = |c: &Clip| havs::make_lossless(c, &source, s.tff, s.input_type > 1);
+    let with_source_lines = |c: &Clip<P>| havs::make_lossless(c, &source, s.tff, s.input_type > 1);
     let image = if s.lossless >= 2 { with_source_lines(&image) } else { image };
     stages.keep("lossed1", &image);
 
@@ -97,7 +98,7 @@ pub fn chain(input: &Clip, inject: &Inject, graph: &mut Graph) -> Result<Clip, S
 }
 
 /// Une trame prend une ligne sur deux, de la chroma comme de la luma.
-fn check_height(input: &Clip, s: &Settings) -> Result<(), String> {
+fn check_height<P: Pixel>(input: &Clip<P>, s: &Settings) -> Result<(), String> {
     let (h, multiple) = (input.fmt.h, 2 << input.fmt.ssy);
     if s.input_type == 1 || h.is_multiple_of(multiple) {
         return Ok(());
@@ -110,24 +111,24 @@ fn check_height(input: &Clip, s: &Settings) -> Result<(), String> {
 
 /// Ce que la chaîne reçoit, outre l'entrée et les réglages.
 #[derive(Clone, Default)]
-pub struct Inject {
+pub struct Inject<P = u8> {
     /// Le clip d'EdiExt : l'image refaite ailleurs, une par trame, qui remplace `edi`.
-    pub edi: Option<Clip>,
+    pub edi: Option<Clip<P>>,
     /// Calculer aussi ce que personne ne lira, pour que chaque étape gardée soit, jusque dans
     /// sa chroma, celle de havsfunc. La sortie n'en dépend pas.
     pub faithful_stages: bool,
 }
 
 /// Une chaîne montée : ses réglages, et ce qu'on peut y regarder.
-pub struct Graph {
+pub struct Graph<P = u8> {
     pub settings: Settings,
-    pub stages: Stages,
+    pub stages: Stages<P>,
     /// Vers l'image suivante, vers la précédente, puis à deux images, puis à trois.
     pub vectors: Vec<VectorClip>,
 }
 
-impl Graph {
-    pub fn new(settings: Settings) -> Graph {
+impl<P: Pixel> Graph<P> {
+    pub fn new(settings: Settings) -> Self {
         Graph { settings, stages: Stages::default(), vectors: Vec::new() }
     }
 }
@@ -135,14 +136,14 @@ impl Graph {
 /// Le clip de chaque étape, sous le nom de la variable de havsfunc : `--stage` en écrit un, et
 /// l'on peut ainsi comparer les deux programmes étape par étape.
 #[derive(Default)]
-pub struct Stages(Vec<(&'static str, Clip)>);
+pub struct Stages<P = u8>(Vec<(&'static str, Clip<P>)>);
 
-impl Stages {
-    fn keep(&mut self, name: &'static str, clip: &Clip) {
+impl<P: Pixel> Stages<P> {
+    fn keep(&mut self, name: &'static str, clip: &Clip<P>) {
         self.0.push((name, clip.clone()));
     }
 
-    pub fn get(&self, name: &str) -> Option<&Clip> {
+    pub fn get(&self, name: &str) -> Option<&Clip<P>> {
         self.0.iter().find(|(n, _)| *n == name).map(|(_, clip)| clip)
     }
 

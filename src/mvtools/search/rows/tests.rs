@@ -9,6 +9,7 @@ use crate::mvtools::analyse::descend;
 use crate::mvtools::search::cost::Window;
 use crate::mvtools::search::{LevelSearch, Rules};
 use crate::mvtools::{AnalyseParams, Blocks, Mv, Search, SubPixel, Super, VectorField, analyse_levels};
+use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
 use std::cell::Cell;
 use std::iter::once;
@@ -18,7 +19,8 @@ thread_local! {
     pub(super) static QUICK: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Une image d'essai : sa largeur, sa hauteur, son rang, 0 ou 1, et une graine.
+/// Une image d'essai : sa largeur, sa hauteur, son rang, 0 ou 1, et une graine. Elle est sur 8 bits, et
+/// [`supers`] la porte à une autre profondeur, où le blanc reste le blanc.
 type Image = fn(usize, usize, usize, usize) -> Plane;
 
 /// Six cases, qui cherchent chacune une difficulté : une texture qui glisse, un aplat où tous les
@@ -81,21 +83,34 @@ fn hash(x: usize, y: usize, seed: usize) -> usize {
 type Chroma = Option<(usize, usize)>;
 const CHROMAS: [Chroma; 4] = [None, Some((2, 2)), Some((2, 1)), Some((1, 1))];
 
-/// Les super clips des images 0 et 1.
-fn supers(image: Image, (w, h): (usize, usize), pel: usize, levels: usize, chroma: Chroma, seed: usize) -> [Super; 2] {
-    let (xr, yr) = chroma.unwrap_or((1, 1));
+/// Les super clips des images 0 et 1, sur `bits` bits.
+fn supers<P: Pixel>(
+    bits: u32,
+    image: Image,
+    (w, h): (usize, usize),
+    pel: usize,
+    levels: usize,
+    chroma: Chroma,
+    seed: usize,
+) -> [Super<P>; 2] {
+    let ((xr, yr), depth) = (chroma.unwrap_or((1, 1)), Depth::new(bits).unwrap());
+    let deep = |plane: Plane| -> Plane<P> {
+        Plane::from_rows(plane.w, plane.h, |y, row| {
+            row.iter_mut().zip(plane.row(y)).for_each(|(p, v)| *p = P::new(v.int() * depth.peak() / 255));
+        })
+    };
     [0, 1].map(|n| {
-        let mut planes = vec![image(w, h, n, 1 + 10 * seed)];
+        let mut planes = vec![deep(image(w, h, n, 1 + 10 * seed))];
         if chroma.is_some() {
-            planes.extend([2, 3].map(|k| image(w / xr, h / yr, n, k + 10 * seed)));
+            planes.extend([2, 3].map(|k| deep(image(w / xr, h / yr, n, k + 10 * seed))));
         }
-        Super::new(&planes, SubPixel::wiener(pel), levels, 16, (xr, yr))
+        Super::new(&planes, SubPixel::wiener(pel), levels, 16, (xr, yr), depth)
     })
 }
 
 /// Les vecteurs que donnent les rangées à tous les niveaux, une fois vérifié que ce sont ceux des
 /// blocs cherchés un à un.
-fn searched(sup: &[Super; 2], prm: &AnalyseParams, what: &str) -> VectorField {
+fn searched<P: Pixel>(sup: &[Super<P>; 2], prm: &AnalyseParams, what: &str) -> VectorField {
     QUICK.set(0);
     let [rows, blocks] = [true, false].map(|by_rows| descend(&sup[0], &sup[1], prm, by_rows));
     let wanted = once(&blocks.mv).chain(&blocks.coarser);
@@ -112,6 +127,18 @@ fn searched(sup: &[Super; 2], prm: &AnalyseParams, what: &str) -> VectorField {
 /// limites.
 #[test]
 fn rows_match_blocks() {
+    rows_match_blocks_on::<u8>(8);
+}
+
+/// Sur 10 bits, les écarts d'un bloc de 16 s'ajoutent sur 16 bits, et ceux d'un bloc de 32 avec toute sa
+/// chroma n'y tiendraient pas.
+#[test]
+fn rows_match_blocks_of_words() {
+    rows_match_blocks_on::<u16>(10);
+    rows_match_blocks_on::<u16>(16);
+}
+
+fn rows_match_blocks_on<P: Pixel>(bits: u32) {
     if !kernels::available() {
         return;
     }
@@ -136,8 +163,8 @@ fn rows_match_blocks() {
                     prm.search = search;
                     tweaks[tweak](&mut prm);
                     let blocks_of = format!("blocs {blk} recouverts de {overlap}, chroma {chroma:?}, pel {pel}");
-                    let what = format!("{blocks_of}, {search:?} {radius}, réglage {tweak}");
-                    let sup = supers(patchwork, (w, h), pel, levels, chroma, turn);
+                    let what = format!("{bits} bits, {blocks_of}, {search:?} {radius}, réglage {tweak}");
+                    let sup = supers::<P>(bits, patchwork, (w, h), pel, levels, chroma, turn);
                     let field = searched(&sup, &prm, &what);
                     // La rangée doit faire l'essentiel, sauf au demi-pixel, où elle ne sait pas faire
                     // deux tours de carré.
@@ -152,26 +179,31 @@ fn rows_match_blocks() {
             }
         }
     }
-    assert!(quick * 2 > blocks, "{quick} blocs par rangées sur {blocks}");
+    assert!(quick * 2 > blocks, "{bits} bits : {quick} blocs par rangées sur {blocks}");
 }
 
 /// Toute la recherche sur la trame : de vecteurs qui se valent, le premier essayé doit l'emporter,
 /// dans chaque lot.
 #[test]
 fn rows_match_blocks_on_ties() {
+    rows_match_blocks_on_ties_of::<u8>(8);
+    rows_match_blocks_on_ties_of::<u16>(16);
+}
+
+fn rows_match_blocks_on_ties_of<P: Pixel>(bits: u32) {
     if !kernels::available() {
         return;
     }
     let (w, h, blk, overlap) = (240, 176, 16, 8);
     for (chroma, pel) in CHROMAS.iter().flat_map(|&chroma| [(chroma, 1), (chroma, 2)]) {
         for seed in 0..4 {
-            let sup = supers(woven, (w, h), pel, analyse_levels(w, h, blk, overlap), chroma, seed);
+            let sup = supers::<P>(bits, woven, (w, h), pel, analyse_levels(w, h, blk, overlap), chroma, seed);
             for (search, radius) in [(Search::Hex2, 2), (Search::Hex2, 1), (Search::Exhaustive, 2)] {
                 for lambda in [0, 400] {
                     let mut prm = AnalyseParams::qtgmc(blk, overlap, 2, radius, chroma.is_some());
                     (prm.search, prm.lambda) = (search, lambda);
                     let how = format!("{search:?} {radius}, lambda {lambda}");
-                    searched(&sup, &prm, &format!("chroma {chroma:?}, pel {pel}, {how}, trame {seed}"));
+                    searched(&sup, &prm, &format!("{bits} bits, chroma {chroma:?}, pel {pel}, {how}, trame {seed}"));
                 }
             }
         }
@@ -180,8 +212,8 @@ fn rows_match_blocks_on_ties() {
 
 /// Un seul niveau, cherché des deux façons en partant des vecteurs `predicted` et du mouvement
 /// d'ensemble `global`. Rend les vecteurs trouvés, et combien la rangée en a mené.
-fn level_searched(
-    [src, refp]: [&Super; 2],
+fn level_searched<P: Pixel>(
+    [src, refp]: [&Super<P>; 2],
     level: usize,
     blocks: Blocks,
     rules: &Rules,
@@ -205,19 +237,24 @@ fn level_searched(
 /// carré, multiplié par lambda, fait un multiple de 2^32, que 32 bits prendraient pour zéro.
 #[test]
 fn rows_match_blocks_from_any_vectors() {
+    rows_match_blocks_from_any_vectors_of::<u8>(8);
+    rows_match_blocks_from_any_vectors_of::<u16>(16);
+}
+
+fn rows_match_blocks_from_any_vectors_of<P: Pixel>(bits: u32) {
     if !kernels::available() {
         return;
     }
-    let (w, h, blk, overlap) = (240, 176, 16, 8);
+    let (w, h, blk, overlap, depth) = (240, 176, 16, 8, Depth::new(bits).unwrap());
     let (mut turn, mut quick, mut total) = (0, 0, 0);
     let images = [patchwork as Image, woven];
     for (chroma, image) in CHROMAS.iter().flat_map(|&chroma| images.map(|image| (chroma, image))) {
         for (level, pel) in [(0, 1), (0, 2), (1, 1)] {
-            let [src, refp] = &supers(image, (w, h), pel, level + 1, chroma, level + pel);
+            let [src, refp] = &supers::<P>(bits, image, (w, h), pel, level + 1, chroma, level + pel);
             let blocks = Blocks::new(w >> level, h >> level, blk, overlap);
             for (search, radius) in [(Search::Hex2, 2), (Search::Hex2, 1), (Search::Exhaustive, 2)] {
-                // Des multiples de `unit`, jusqu'à `range` fois, et une SAD de départ, inférieure à
-                // `sad`, qui allège lambda.
+                // Des multiples de `unit`, jusqu'à `range` fois, et une SAD de départ, inférieure sur 8 bits
+                // à `sad`, qui allège lambda.
                 for (unit, range, sad) in
                     [(64, 4, 1), (1, 3, 5000), (4, 6, 5000), (1, 600, 60_000), (1, 100_000, 60_000)]
                 {
@@ -225,15 +262,17 @@ fn rows_match_blocks_from_any_vectors() {
                         turn += 1;
                         let vector = |i: usize| {
                             let at = |k| unit * ((hash(i, k, turn) % (2 * range + 1)) as i32 - range as i32);
-                            Mv { x: at(0), y: at(1), sad: (hash(i, 2, turn) % sad) as i64 }
+                            let sad = (hash(i, 2, turn) % sad) as i64 * i64::from(depth.scale(1));
+                            Mv { x: at(0), y: at(1), sad }
                         };
                         let predicted: Vec<Mv> = (0..blocks.count()).map(vector).collect();
                         let mut prm = AnalyseParams::qtgmc(blk, overlap, radius, radius, chroma.is_some());
-                        (prm.search, prm.lambda) = (search, lambda * (pel * pel) as i32);
-                        let rules = Rules { chroma, ..prm.rules(0, pel) };
+                        prm.search = search;
+                        let lambda = lambda * (pel * pel) as i32;
+                        let rules = Rules { chroma, lambda, ..prm.rules(0, pel, depth) };
                         let what = format!(
-                            "chroma {chroma:?}, niveau {level}, pel {pel}, {search:?} {radius}, lambda {lambda}, \
-                             vecteurs jusqu'à {range} fois {unit}"
+                            "{bits} bits, chroma {chroma:?}, niveau {level}, pel {pel}, {search:?} {radius}, \
+                             lambda {lambda}, vecteurs jusqu'à {range} fois {unit}"
                         );
                         let global = vector(blocks.count());
                         quick += level_searched([src, refp], level, blocks, &rules, global, &predicted, &what).1;
@@ -243,7 +282,7 @@ fn rows_match_blocks_from_any_vectors() {
             }
         }
     }
-    assert!(quick * 3 > total, "{quick} blocs par rangées sur {total}");
+    assert!(quick * 3 > total, "{bits} bits : {quick} blocs par rangées sur {total}");
 }
 
 /// Un bloc seul, parti de quelques pas du bord de sa fenêtre, et que le dégradé attire au-delà : vers
@@ -251,16 +290,21 @@ fn rows_match_blocks_from_any_vectors() {
 /// plus claire. La rangée doit le rendre dès qu'un de ses points sortirait, et pas avant.
 #[test]
 fn rows_match_blocks_at_window_edges() {
+    rows_match_blocks_at_window_edges_of::<u8>(8);
+    rows_match_blocks_at_window_edges_of::<u16>(16);
+}
+
+fn rows_match_blocks_at_window_edges_of<P: Pixel>(bits: u32) {
     if !kernels::available() {
         return;
     }
     let blocks = Blocks { nbx: 1, nby: 1, blk: 16, step: 8 };
     for (chroma, (level, pel)) in CHROMAS.iter().flat_map(|&c| [(0, 1), (0, 2), (1, 1)].map(|l| (c, l))) {
-        let [bright, dark] = &supers(ramp, (240, 176), pel, level + 1, chroma, 0);
+        let [bright, dark] = &supers::<P>(bits, ramp, (240, 176), pel, level + 1, chroma, 0);
         for (search, radius, reach) in [(Search::Hex2, 2, 3), (Search::Hex2, 1, 1), (Search::Exhaustive, 2, 2)] {
             let mut prm = AnalyseParams::qtgmc(16, 8, radius, radius, chroma.is_some());
             prm.search = search;
-            let rules = Rules { chroma, ..prm.rules(0, pel) };
+            let rules = Rules { chroma, ..prm.rules(0, pel, Depth::new(bits).unwrap()) };
             for (darker, x, y) in (0..128).map(|i| (i < 64, i % 8, i / 8 % 8)) {
                 let [src, refp] = if darker { [bright, dark] } else { [dark, bright] };
                 let window = Window::new(&src.levels[level].luma, level, blocks, 0, 0);
@@ -270,8 +314,8 @@ fn rows_match_blocks_at_window_edges() {
                     Mv { x: window.x[0] + x, y: window.y[0] + y, sad: 0 }
                 };
                 let what = format!(
-                    "chroma {chroma:?}, niveau {level}, pel {pel}, {search:?} {radius}, à {x} et {y} pas du bord, \
-                     vers plus sombre : {darker}"
+                    "{bits} bits, chroma {chroma:?}, niveau {level}, pel {pel}, {search:?} {radius}, \
+                     à {x} et {y} pas du bord, vers plus sombre : {darker}"
                 );
                 let global = Mv::default();
                 let (_, led) = level_searched([src, refp], level, blocks, &rules, global, &[start], &what);

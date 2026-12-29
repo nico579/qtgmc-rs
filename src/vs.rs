@@ -6,7 +6,7 @@
 //! `havs` les applique aux vidéos, `fused` en réunit plusieurs en un seul passage, et
 //! tools/compare_havsfunc.py compare le tout à la référence.
 //!
-//! - `round` : d'un nombre à virgule à un octet, avec les arrondis de la référence ;
+//! - `round` : d'un nombre à virgule à un pixel, avec les arrondis de la référence ;
 //! - `blend` : deux images en une, pixel par pixel ;
 //! - `around` : un pixel et ses huit voisins ;
 //! - `rgvs` : RemoveGrain, qui borne un pixel par ses voisins ;

@@ -21,8 +21,9 @@ pub(crate) trait Fma {
 /// Par l'instruction du processeur.
 ///
 /// À n'employer que dans une fonction compilée avec elle, `#[target_feature(enable = "fma")]`.
-/// Ailleurs, `f32::mul_add` appelle la `fmaf` de la bibliothèque C, et celle de MinGW, la cible du
-/// port sous Windows, arrondit deux fois dans un cas sur trois.
+/// Ailleurs, `f32::mul_add` appelle la `fmaf` de la bibliothèque C, et celle de MinGW, une des cibles du
+/// port sous Windows, arrondit deux fois dans un cas sur trois. Une fermeture que le compilateur ne fond pas
+/// dans cette fonction est déjà « ailleurs ».
 pub(crate) struct HwFma;
 
 impl Fma for HwFma {

@@ -20,6 +20,7 @@
 //! derrière. Si la marge est assez grande, on obtient exactement les images du fichier entier.
 
 use crate::clip::{Clip, Format, Source, render_jobs};
+use crate::pixel::Pixel;
 use crate::plane::Frame;
 use crate::y4m::Reader;
 use std::collections::VecDeque;
@@ -58,11 +59,11 @@ pub struct Options {
 ///
 /// Un fil lit l'entrée pendant que les autres calculent, si bien que le programme d'amont ne nous
 /// attend pas.
-pub fn process<R: BufRead + Send>(
+pub fn process<P: Pixel, R: BufRead + Send>(
     reader: Reader<R>,
     options: &Options,
-    build: impl Fn(&Clip) -> Result<Clip, String>,
-    mut sink: impl FnMut(&Clip, &Frame) -> Result<(), String>,
+    build: impl Fn(&Clip<P>) -> Result<Clip<P>, String>,
+    mut sink: impl FnMut(&Clip<P>, &Frame<P>) -> Result<(), String>,
 ) -> Result<usize, String> {
     let (format, fps) = (reader.header.format, reader.header.fps);
     let (margin, requests) = (options.margin, options.requests.max(1));
@@ -92,7 +93,11 @@ pub fn process<R: BufRead + Send>(
 
 /// Le fil qui lit : il passe les images une à une, jusqu'à `limit`, à la fin du flux ou à une erreur.
 /// Le canal n'en garde que quelques-unes, ce qui règle son avance.
-fn read_ahead<R: BufRead>(mut reader: Reader<R>, limit: usize, to: &SyncSender<Result<Frame, String>>) {
+fn read_ahead<P: Pixel, R: BufRead>(
+    mut reader: Reader<R>,
+    limit: usize,
+    to: &SyncSender<Result<Frame<P>, String>>,
+) {
     for _ in 0..limit {
         let frame = reader.read_frame().map_err(|e| format!("reading: {e}")).transpose();
         let Some(frame) = frame else { return };
@@ -105,17 +110,17 @@ fn read_ahead<R: BufRead>(mut reader: Reader<R>, limit: usize, to: &SyncSender<R
 
 /// Les images lues et encore utiles.
 #[derive(Default)]
-struct Window(Mutex<Kept>);
+struct Window<P>(Mutex<Kept<P>>);
 
 #[derive(Default)]
-struct Kept {
+struct Kept<P> {
     /// Le rang de la première.
     first: usize,
-    frames: VecDeque<Arc<Frame>>,
+    frames: VecDeque<Arc<Frame<P>>>,
 }
 
-impl Window {
-    fn push(&self, frame: Frame) {
+impl<P: Pixel> Window<P> {
+    fn push(&self, frame: Frame<P>) {
         self.0.lock().unwrap().frames.push_back(Arc::new(frame));
     }
 
@@ -127,7 +132,7 @@ impl Window {
         }
     }
 
-    fn range(&self, range: Range<usize>) -> Vec<Arc<Frame>> {
+    fn range(&self, range: Range<usize>) -> Vec<Arc<Frame<P>>> {
         let kept = self.0.lock().unwrap();
         range.map(|n| kept.frames[n - kept.first].clone()).collect()
     }
@@ -136,12 +141,12 @@ impl Window {
 /// La longueur qu'annonce l'entrée du corps : aucune image n'en approchera la fin.
 const ENDLESS: usize = 1 << 40;
 
-impl Source<Frame> for Window {
+impl<P: Pixel> Source<Frame<P>> for Window<P> {
     fn len(&self) -> usize {
         ENDLESS
     }
 
-    fn get(&self, n: usize) -> Arc<Frame> {
+    fn get(&self, n: usize) -> Arc<Frame<P>> {
         let (first, count, frame) = {
             let kept = self.0.lock().unwrap();
             let frame = n.checked_sub(kept.first).and_then(|i| kept.frames.get(i)).cloned();
@@ -153,10 +158,13 @@ impl Source<Frame> for Window {
     }
 }
 
+/// Des images à calculer : leur clip, et leurs rangs.
+type Batch<P> = (Clip<P>, Range<usize>);
+
 /// Ce qu'on a lu du flux, et ce qu'on en a lancé.
-struct Feed<B> {
-    input: Receiver<Result<Frame, String>>,
-    window: Arc<Window>,
+struct Feed<P: Pixel, B> {
+    input: Receiver<Result<Frame<P>, String>>,
+    window: Arc<Window<P>>,
     format: Format,
     fps: (u64, u64),
     margin: usize,
@@ -167,12 +175,12 @@ struct Feed<B> {
     read: usize,
     launched: usize,
     /// La chaîne du corps, construite à la première image, et combien d'images elle rend pour une.
-    body: Option<(Clip, usize)>,
+    body: Option<(Clip<P>, usize)>,
 }
 
-impl<B: Fn(&Clip) -> Result<Clip, String>> Feed<B> {
+impl<P: Pixel, B: Fn(&Clip<P>) -> Result<Clip<P>, String>> Feed<P, B> {
     /// Les prochaines images à calculer, et leur clip ; rien quand elles sont toutes lancées.
-    fn next(&mut self) -> Result<Option<(Clip, Range<usize>)>, String> {
+    fn next(&mut self) -> Result<Option<Batch<P>>, String> {
         let n = self.launched;
         while self.read <= n + self.margin {
             // Le canal se ferme à la fin du flux.
@@ -190,7 +198,7 @@ impl<B: Fn(&Clip) -> Result<Clip, String>> Feed<B> {
         Ok(Some((clip, n * rate..(n + 1) * rate)))
     }
 
-    fn start_body(&self) -> Result<(Clip, usize), String> {
+    fn start_body(&self) -> Result<(Clip<P>, usize), String> {
         let input = Clip { fmt: self.format, fps: self.fps, node: self.window.clone() };
         let out = (self.build)(&input)?;
         let rate = out.len() / ENDLESS;
@@ -201,7 +209,7 @@ impl<B: Fn(&Clip) -> Result<Clip, String>> Feed<B> {
     }
 
     /// Toutes les images qui restent, quand le flux est fini.
-    fn tail(&mut self) -> Result<Option<(Clip, Range<usize>)>, String> {
+    fn tail(&mut self) -> Result<Option<Batch<P>>, String> {
         // Le corps rend sa mémoire dès que ses dernières images sont remises.
         self.body = None;
         let n = self.launched;
@@ -224,7 +232,7 @@ impl<B: Fn(&Clip) -> Result<Clip, String>> Feed<B> {
     }
 }
 
-fn uneven(out: &Clip, input: &Clip) -> String {
+fn uneven<P: Pixel>(out: &Clip<P>, input: &Clip<P>) -> String {
     format!("{} frames out for {} frames in: not a whole ratio", out.len(), input.len())
 }
 
@@ -249,7 +257,7 @@ mod tests {
     /// remises.
     fn copy(bytes: &[u8], options: &Options) -> (Result<usize, String>, usize) {
         let mut received = 0;
-        let result = process(Reader::new(bytes).unwrap(), options, |clip| Ok(clip.clone()), |_, _| {
+        let result = process(Reader::new(bytes).unwrap(), options, |clip: &Clip| Ok(clip.clone()), |_, _| {
             received += 1;
             Ok(())
         });

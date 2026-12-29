@@ -3,6 +3,7 @@
 //!     cargo run --release --example nnedi3_bench
 
 use qtgmc::nnedi3::{Nnedi3, Params};
+use qtgmc::pixel::Depth;
 use qtgmc::plane::Plane;
 use std::hint::black_box;
 use std::time::Instant;
@@ -17,7 +18,7 @@ fn main() {
             *pixel = stripe + (seed >> 27) as u8;
         }
     });
-    let nnedi3 = Nnedi3::new(&Params { nsize: 1, nns: 1, ..Params::default() }).unwrap();
+    let nnedi3 = Nnedi3::new(&Params { nsize: 1, nns: 1, ..Params::default() }, Depth::EIGHT).unwrap();
     let times = 10;
     let started = Instant::now();
     for parity in (0..2).cycle().take(times) {

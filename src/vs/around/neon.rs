@@ -12,7 +12,7 @@ pub(super) fn handles(n: usize) -> bool {
 /// La première moitié : les sommes verticales 1-2-1 de trois lignes.
 #[inline]
 #[target_feature(enable = "neon")]
-pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [u16]) {
+pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [i16]) {
     let n = col.len();
     assert!(n >= 16 && [a, b, c].iter().all(|r| r.len() == n));
     let two = vdupq_n_u8(2);
@@ -20,8 +20,8 @@ pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [u16]) {
     by_16(n, |x| unsafe {
         let (a, b, c) = (load(a, x), load(b, x), load(c, x));
         let low = vmlal_u8(vaddl_u8(vget_low_u8(a), vget_low_u8(c)), vget_low_u8(b), vget_low_u8(two));
-        vst1q_u16(col.as_mut_ptr().add(x), low);
-        vst1q_u16(col.as_mut_ptr().add(x + 8), vmlal_high_u8(vaddl_high_u8(a, c), b, two));
+        vst1q_u16(col.as_mut_ptr().add(x).cast(), low);
+        vst1q_u16(col.as_mut_ptr().add(x + 8).cast(), vmlal_high_u8(vaddl_high_u8(a, c), b, two));
     });
 }
 
@@ -32,10 +32,10 @@ pub(crate) fn column_sums([a, b, c]: [&[u8]; 3], col: &mut [u16]) {
 /// x + 10 <= col.len().
 #[inline]
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn conv121_8(col: &[u16], x: usize) -> uint16x8_t {
+pub(crate) unsafe fn conv121_8(col: &[i16], x: usize) -> uint16x8_t {
     debug_assert!(x + 10 <= col.len());
     // SAFETY : garanti par l'appelant.
-    let sums = |x: usize| unsafe { vld1q_u16(col.as_ptr().add(x)) };
+    let sums = |x: usize| unsafe { vld1q_u16(col.as_ptr().add(x).cast()) };
     let m = sums(x + 1);
     let sum = vaddq_u16(vaddq_u16(sums(x), sums(x + 2)), vaddq_u16(m, m));
     let odd = vandq_u16(vshrq_n_u16::<4>(sum), vdupq_n_u16(1));
@@ -45,7 +45,7 @@ pub(crate) unsafe fn conv121_8(col: &[u16], x: usize) -> uint16x8_t {
 /// Une ligne de la convolution, d'au moins dix-huit pixels, sans ses deux colonnes de bord ; `col`
 /// reçoit les sommes verticales de toute la ligne.
 #[target_feature(enable = "neon")]
-pub(super) fn conv121_row(rows: [&[u8]; 3], col: &mut [u16], out: &mut [u8]) {
+pub(super) fn conv121_row(rows: [&[u8]; 3], col: &mut [i16], out: &mut [u8]) {
     let n = out.len();
     assert!(n >= 18 && col.len() == n);
     column_sums(rows, col);

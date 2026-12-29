@@ -1,16 +1,17 @@
 //! Les trames et les lignes : séparer, tisser, ajouter des lignes au bord, en retirer.
 
+use crate::pixel::Pixel;
 use crate::plane::{Plane, mirrored};
 
 /// Une trame d'une image (std.SeparateFields) : ses lignes paires si `parity` vaut 0, c'est la
 /// trame du haut ; ses lignes impaires s'il vaut 1.
-pub fn field(p: &Plane, parity: usize) -> Plane {
+pub fn field<P: Pixel>(p: &Plane<P>, parity: usize) -> Plane<P> {
     Plane::from_rows(p.w, p.h / 2, |y, out| out.copy_from_slice(p.row(2 * y + parity)))
 }
 
 /// Deux trames tissées en une image (std.DoubleWeave, puis SelectEvery(2, 0)) : `even` donne les
 /// lignes paires, `odd` les impaires.
-pub fn weave(even: &Plane, odd: &Plane) -> Plane {
+pub fn weave<P: Pixel>(even: &Plane<P>, odd: &Plane<P>) -> Plane<P> {
     Plane::from_rows(even.w, even.h + odd.h, |y, out| {
         out.copy_from_slice(if y % 2 == 0 { even.row(y / 2) } else { odd.row(y / 2) })
     })
@@ -18,7 +19,7 @@ pub fn weave(even: &Plane, odd: &Plane) -> Plane {
 
 /// `n` lignes de plus en haut et en bas, reflets de celles du bord : resize.Point(src_top=-n,
 /// src_height=h + 2n), dont le filtre recopie sans arrondir.
-pub fn pad_rows(p: &Plane, n: usize) -> Plane {
+pub fn pad_rows<P: Pixel>(p: &Plane<P>, n: usize) -> Plane<P> {
     Plane::from_rows(p.w, p.h + 2 * n, |y, out| {
         out.copy_from_slice(p.row(mirrored(y as isize - n as isize, p.h)));
     })
@@ -26,12 +27,12 @@ pub fn pad_rows(p: &Plane, n: usize) -> Plane {
 
 /// La même chose sur une image que son en-tête dit entrelacée (_FieldBased) : zimg agrandit alors
 /// chaque trame à part, qui reflète ses propres lignes.
-pub fn pad_rows_by_field(p: &Plane, n: usize) -> Plane {
+pub fn pad_rows_by_field<P: Pixel>(p: &Plane<P>, n: usize) -> Plane<P> {
     weave(&pad_rows(&field(p, 0), n / 2), &pad_rows(&field(p, 1), n / 2))
 }
 
 /// `n` lignes de moins en haut et en bas : std.Crop(top=n, bottom=n).
-pub fn crop_rows(p: &Plane, n: usize) -> Plane {
+pub fn crop_rows<P: Pixel>(p: &Plane<P>, n: usize) -> Plane<P> {
     Plane::from_rows(p.w, p.h - 2 * n, |r, out| out.copy_from_slice(p.row(r + n)))
 }
 

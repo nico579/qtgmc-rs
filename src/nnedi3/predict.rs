@@ -18,7 +18,13 @@ use super::rows::MARGIN;
 use super::screen;
 use super::weights::{Weights, mean};
 use crate::fma::{Fma, fma_soft_lanes};
-use crate::vs;
+use crate::pixel::Depth;
+
+/// Combien de pixels se devinent de front, pour que chaque poids lu serve autant de fois.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const GROUP: usize = kernels::GROUP;
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+const GROUP: usize = 4;
 
 /// Les colonnes et les lignes de la fenêtre, selon `nsize`.
 const WINDOWS: [(usize, usize); 7] = [(8, 6), (16, 6), (32, 6), (48, 6), (8, 4), (16, 4), (32, 4)];
@@ -31,6 +37,8 @@ pub struct Predictor {
     pub(super) h: usize,
     /// Un réseau, ou deux dont on prend la moyenne.
     pub(super) networks: Vec<Network>,
+    /// Les pixels ont plus de 8 bits : la somme de leurs carrés demande des nombres doubles.
+    deep: bool,
 }
 
 /// Un réseau. Ses neurones sont rangés d'un trait : ceux qui disent le crédit, puis ceux qui
@@ -53,42 +61,47 @@ pub struct Window {
     pub inverse: f32,
 }
 
-/// Les tampons du calcul, gardés d'une ligne à l'autre.
-pub struct Scratch {
-    /// Les pixels difficiles de la ligne.
+/// Une ligne absente, et les tampons de son calcul, gardés d'une ligne à l'autre.
+pub struct Line {
+    /// Ses pixels, tels qu'on les devine : des nombres à virgule, qu'il reste à arrondir.
+    pub values: Vec<f32>,
+    /// Le verdict du trieur : ce qui n'est pas nul se passe du réseau.
+    pub easy: Vec<u8>,
+    /// Les pixels difficiles.
     hard: Vec<usize>,
-    /// Ce que chaque neurone répond à quatre fenêtres.
+    /// Ce que chaque neurone répond à GROUP fenêtres.
     answers: Aligned,
 }
 
 impl Predictor {
-    pub fn new(p: &Params) -> Predictor {
+    pub fn new(p: &Params, depth: Depth) -> Predictor {
         let (w, h) = WINDOWS[p.nsize];
         let mut weights = Weights::at(position(p.nns, p.nsize));
         let networks = (0..p.qual).map(|_| Network::read(&mut weights, PAIRS[p.nns], w * h)).collect();
-        Predictor { w, h, networks }
+        Predictor { w, h, networks, deep: depth != Depth::EIGHT }
     }
 
-    pub fn scratch(&self) -> Scratch {
-        Scratch { hard: Vec::new(), answers: Aligned::zeros(4 * self.networks[0].bias.len()) }
+    /// De quoi deviner des lignes de `w` pixels.
+    pub fn line(&self, w: usize) -> Line {
+        let answers = Aligned::zeros(GROUP * self.networks[0].bias.len());
+        Line { values: vec![0.0; w], easy: vec![0; w], hard: Vec::new(), answers }
     }
 
     /// Devine les pixels d'une ligne absente qui ne sont pas faciles, d'après les six lignes qui
     /// l'entourent.
     #[inline(always)]
-    pub fn row<F: Fma>(&self, rows: &[&[f32]; 6], easy: &[u8], out: &mut [u8], s: &mut Scratch) {
+    pub fn row<F: Fma>(&self, rows: &[&[f32]; 6], line: &mut Line) {
         let rows = &rows[3 - self.h / 2..][..self.h];
-        let Scratch { hard, answers } = s;
+        let Line { values: out, easy, hard, answers } = line;
         hard.clear();
         hard.extend((0..out.len()).filter(|&x| easy[x] == 0));
-        // Quatre pixels se devinent de front, pour que chaque poids lu serve quatre fois. Quand il en
-        // reste moins, les fenêtres de trop sont celles du tour d'avant.
-        let mut windows = [Window::default(); 4];
-        for group in hard.chunks(4) {
+        // Quand il reste moins de GROUP pixels, les fenêtres de trop sont celles du tour d'avant.
+        let mut windows = [Window::default(); GROUP];
+        for group in hard.chunks(GROUP) {
             for (window, &x) in windows.iter_mut().zip(group) {
-                *window = Window::new::<F>(rows, MARGIN + x + 1 - self.w / 2, self.w);
+                *window = Window::new::<F>(rows, MARGIN + x + 1 - self.w / 2, self.w, self.deep);
             }
-            let mut values = [0f32; 4];
+            let mut values = [0f32; GROUP];
             for network in &self.networks {
                 network.answer::<F>(rows, self.w, &windows, answers);
                 let neurons = network.bias.len();
@@ -97,7 +110,7 @@ impl Predictor {
                 }
             }
             for (&x, value) in group.iter().zip(values) {
-                out[x] = vs::expr_store(value / self.networks.len() as f32);
+                out[x] = value / self.networks.len() as f32;
             }
         }
     }
@@ -130,10 +143,10 @@ impl Network {
         Network { weights, bias }
     }
 
-    /// Ce que chaque neurone répond aux quatre fenêtres, larges de `w` colonnes : la somme de leurs
-    /// pixels, pesés, comptée en contrastes, plus son biais. Les pixels s'ajoutent ligne par ligne.
+    /// Ce que chaque neurone répond à ces fenêtres, larges de `w` colonnes : la somme de leurs pixels,
+    /// pesés, comptée en contrastes, plus son biais. Les pixels s'ajoutent ligne par ligne.
     #[inline(always)]
-    fn answer<F: Fma>(&self, rows: &[&[f32]], w: usize, windows: &[Window; 4], out: &mut [f32]) {
+    fn answer<F: Fma>(&self, rows: &[&[f32]], w: usize, windows: &[Window; GROUP], out: &mut [f32]) {
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         if F::HARDWARE {
             // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
@@ -179,8 +192,8 @@ fn subtract_means(credit: &mut [f32], proposal: &mut [f32], credit_bias: &mut [f
 impl Window {
     /// La fenêtre de `w` colonnes qui commence à la colonne `left` de ces lignes.
     #[inline(always)]
-    fn new<F: Fma>(rows: &[&[f32]], left: usize, w: usize) -> Window {
-        let (sum, squares) = sums::<F>(rows, left, w);
+    fn new<F: Fma>(rows: &[&[f32]], left: usize, w: usize, deep: bool) -> Window {
+        let (sum, squares) = sums::<F>(rows, left, w, deep);
         let part = 1.0 / (rows.len() * w) as f64;
         let mean = sum * part;
         let variance = F::fma64(-mean, mean, squares * part);
@@ -194,18 +207,21 @@ impl Window {
 }
 
 /// La somme des pixels d'une fenêtre, et celle de leurs carrés. Ce sont des entiers : les sommes sont
-/// exactes.
+/// exactes. `deep` est vrai si les pixels ont plus de 8 bits.
 #[inline(always)]
-fn sums<F: Fma>(rows: &[&[f32]], left: usize, w: usize) -> (f64, f64) {
+fn sums<F: Fma>(rows: &[&[f32]], left: usize, w: usize, deep: bool) -> (f64, f64) {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if F::HARDWARE {
         // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
-        return unsafe { kernels::sums(rows, left, w) };
+        return unsafe {
+            if deep { kernels::sums::<true>(rows, left, w) } else { kernels::sums::<false>(rows, left, w) }
+        };
     }
     let (mut sum, mut squares) = (0.0, 0.0);
     for &v in rows.iter().flat_map(|row| &row[left..][..w]) {
-        sum += f64::from(v);
-        squares += f64::from(v * v);
+        let v = f64::from(v);
+        sum += v;
+        squares += v * v;
     }
     (sum, squares)
 }
@@ -263,22 +279,33 @@ mod tests {
         let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<u32>>();
         let mut draws = Lcg(11);
         for (w, h) in WINDOWS {
-            // Dans une image presque blanche, les sommes de carrés sont les plus grandes.
-            for (least, pairs) in [(0, 16), (0, 32), (0, 64), (230, 16), (255, 16)] {
-                let mut line = |_| (0..100).map(|_| (least + draws.below(256 - least)) as f32).collect();
+            // Dans une image presque blanche, les sommes de carrés sont les plus grandes, et plus encore
+            // quand les pixels ont 16 bits.
+            let ranges = [(0, 255, 16), (0, 255, 32), (0, 255, 64), (230, 255, 16), (255, 255, 16)];
+            let deep_ranges = [(0, 1023, 16), (0, 65535, 16), (65000, 65535, 16), (65535, 65535, 16)];
+            for (least, most, pairs) in ranges.into_iter().chain(deep_ranges) {
+                let deep = most > 255;
+                let mut line = |_| (0..100).map(|_| (least + draws.below(most - least + 1)) as f32).collect();
                 let rows: Vec<Vec<f32>> = (0..h).map(&mut line).collect();
                 let rows: Vec<&[f32]> = rows.iter().map(|r| &r[..]).collect();
-                let windows = [0, 3, 50, 100 - w].map(|left| {
+                let windows = std::array::from_fn(|i| {
+                    let left = i * (100 - w) / (GROUP - 1);
                     // SAFETY : on vient de vérifier que ces instructions sont là.
-                    let got = unsafe { kernels::sums(&rows, left, w) };
-                    assert_eq!(got, sums::<SoftFma>(&rows, left, w), "{w}x{h}");
-                    Window::new::<SoftFma>(&rows, left, w)
+                    let got = unsafe {
+                        if deep {
+                            kernels::sums::<true>(&rows, left, w)
+                        } else {
+                            kernels::sums::<false>(&rows, left, w)
+                        }
+                    };
+                    assert_eq!(got, sums::<SoftFma>(&rows, left, w, deep), "{w}x{h}");
+                    Window::new::<SoftFma>(&rows, left, w, deep)
                 });
                 let mut random = |n: usize, size: f32| (0..n).map(|_| draws.around(size)).collect::<Vec<f32>>();
                 let mut weights = Aligned::zeros(2 * pairs * w * h);
                 weights.copy_from_slice(&random(2 * pairs * w * h, 0.1));
                 let network = Network { weights, bias: random(2 * pairs, 2.0) };
-                let (mut got, mut want) = (vec![0f32; 8 * pairs], vec![0f32; 8 * pairs]);
+                let [mut got, mut want] = [(); 2].map(|()| vec![0f32; GROUP * 2 * pairs]);
                 // SAFETY : de même.
                 unsafe { kernels::answer(&network, &rows, w, &windows, &mut got) };
                 network.answer::<SoftFma>(&rows, w, &windows, &mut want);

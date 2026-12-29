@@ -46,61 +46,80 @@ fn exponential8(x: __m256) -> __m256 {
     _mm256_mul_ps(power, p)
 }
 
-/// `predict::sums`.
+/// `predict::sums`. Une voie cumule au plus 36 pixels, ou 36 carrés : pour des octets, moins de 2^24, et tout
+/// reste exact. Avec DEEP, un carré à lui seul peut aller jusqu'à 2^32 : ils se somment en double.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
-pub(super) fn sums(rows: &[&[f32]], left: usize, w: usize) -> (f64, f64) {
+pub(super) fn sums<const DEEP: bool>(rows: &[&[f32]], left: usize, w: usize) -> (f64, f64) {
     assert!(w.is_multiple_of(8));
-    let (mut sum, mut squares) = (_mm256_setzero_ps(), _mm256_setzero_ps());
+    let halves = |v| [_mm256_cvtps_pd(_mm256_castps256_ps128(v)), _mm256_cvtps_pd(_mm256_extractf128_ps::<1>(v))];
+    let (mut sum, mut squares, mut deep) = (_mm256_setzero_ps(), _mm256_setzero_ps(), [_mm256_setzero_pd(); 2]);
     for row in rows {
         for v in row[left..][..w].chunks_exact(8) {
             // SAFETY : huit flottants.
             let v = unsafe { _mm256_loadu_ps(v.as_ptr()) };
             sum = _mm256_add_ps(sum, v);
-            squares = _mm256_fmadd_ps(v, v, squares);
+            if DEEP {
+                for (squares, v) in deep.iter_mut().zip(halves(v)) {
+                    *squares = _mm256_fmadd_pd(v, v, *squares);
+                }
+            } else {
+                squares = _mm256_fmadd_ps(v, v, squares);
+            }
         }
     }
-    // Une voie cumule au plus 36 carrés, moins de 2^24 : tout est resté exact, et la fin passe en
-    // double pour le rester.
-    let total = |v: __m256| {
-        let [low, high] = [_mm256_castps256_ps128(v), _mm256_extractf128_ps::<1>(v)];
-        let v = _mm256_add_pd(_mm256_cvtps_pd(low), _mm256_cvtps_pd(high));
+    let total = |[low, high]: [__m256d; 2]| {
+        let v = _mm256_add_pd(low, high);
         let v = _mm_add_pd(_mm256_castpd256_pd128(v), _mm256_extractf128_pd::<1>(v));
         _mm_cvtsd_f64(_mm_add_sd(v, _mm_unpackhi_pd(v, v)))
     };
-    (total(sum), total(squares))
+    (total(halves(sum)), total(if DEEP { deep } else { halves(squares) }))
 }
 
-/// `Network::answer`, seize neurones à la fois pour les quatre fenêtres : huit sommes en registres,
-/// et chaque poids lu une seule fois.
+/// Combien de fenêtres `answer` juge à la fois.
+pub(super) const GROUP: usize = 6;
+
+/// `Network::answer`, seize neurones à la fois pour les six fenêtres, et chaque poids lu une seule fois.
+///
+/// Ces processeurs font deux multiplications-additions par cycle, et n'en rendent le résultat que quatre
+/// cycles plus tard. Huit sommes menées de front les occupent donc tout juste, et le moindre contretemps leur
+/// coûte un tour : avec quatre fenêtres, NNEDI3 prenait 230 ou 340 ms, selon la place où la compilation avait
+/// mis la boucle. Douze sommes laissent de la marge, et avec elles deux registres de poids et un de pixels
+/// tiennent encore. Le produit de matrices a la même forme dans BLIS et OpenBLAS.
 #[target_feature(enable = "avx2,fma")]
-pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Window; 4], out: &mut [f32]) {
+pub(super) fn answer(network: &Network, rows: &[&[f32]], w: usize, windows: &[Window; GROUP], out: &mut [f32]) {
     let (weights, bias) = (&network.weights[..], &network.bias[..]);
     let neurons = bias.len();
-    assert!(neurons.is_multiple_of(16) && out.len() == 4 * neurons);
+    assert!(neurons.is_multiple_of(16) && out.len() == GROUP * neurons && w.is_multiple_of(4));
     assert!(weights.len() == rows.len() * w * neurons);
     assert!(rows.iter().all(|row| windows.iter().all(|window| window.left + w <= row.len())));
     for n in (0..neurons).step_by(16) {
-        let mut sums = [[_mm256_setzero_ps(); 2]; 4];
-        for (r, row) in rows.iter().enumerate() {
-            for c in 0..w {
-                // SAFETY : c < w, dans des fenêtres qu'on vient de vérifier, et n + 16 <= neurons.
-                unsafe {
-                    let weights = weights.as_ptr().add((r * w + c) * neurons + n);
-                    let (w0, w1) = (_mm256_loadu_ps(weights), _mm256_loadu_ps(weights.add(8)));
-                    for (window, sums) in windows.iter().zip(&mut sums) {
-                        let v = _mm256_set1_ps(*row.as_ptr().add(window.left + c));
-                        sums[0] = _mm256_fmadd_ps(w0, v, sums[0]);
-                        sums[1] = _mm256_fmadd_ps(w1, v, sums[1]);
+        let mut sums = [[_mm256_setzero_ps(); 2]; GROUP];
+        let mut weights = weights[n..].as_ptr();
+        for row in rows {
+            let mut pixels = windows.each_ref().map(|window| row[window.left..].as_ptr());
+            for _ in 0..w / 4 {
+                for c in 0..4 {
+                    // SAFETY : on avance de w colonnes, dans des fenêtres qu'on vient de vérifier, et de
+                    // `neurons` poids à chacune ; n + 16 <= neurons.
+                    unsafe {
+                        let (w0, w1) = (_mm256_loadu_ps(weights), _mm256_loadu_ps(weights.add(8)));
+                        for (pixels, sums) in pixels.iter().zip(&mut sums) {
+                            let v = _mm256_set1_ps(*pixels.add(c));
+                            sums[0] = _mm256_fmadd_ps(w0, v, sums[0]);
+                            sums[1] = _mm256_fmadd_ps(w1, v, sums[1]);
+                        }
                     }
+                    weights = weights.wrapping_add(neurons);
                 }
+                pixels = pixels.map(|pixels| pixels.wrapping_add(4));
             }
         }
         for (p, sums) in sums.iter().enumerate() {
             let inverse = _mm256_set1_ps(windows[p].inverse);
             for (j, &sum) in sums.iter().enumerate() {
                 let n = n + 8 * j;
-                // SAFETY : n + 8 <= neurons, et `out` tient quatre fois `neurons`.
+                // SAFETY : n + 8 <= neurons, et `out` tient GROUP fois `neurons`.
                 unsafe {
                     let v = _mm256_fmadd_ps(inverse, sum, _mm256_loadu_ps(bias.as_ptr().add(n)));
                     _mm256_storeu_ps(out.as_mut_ptr().add(p * neurons + n), v);

@@ -17,6 +17,7 @@ mod render;
 pub use node::{Node, Source, Stored, node};
 pub use render::{render_jobs, usual_requests};
 
+use crate::pixel::{Depth, Pixel};
 use crate::plane::{Frame, Plane};
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ pub struct Format {
     pub ssy: u32,
     /// Un plan (gris), ou trois (Y, U, V).
     pub planes: usize,
+    pub depth: Depth,
 }
 
 impl Format {
@@ -47,7 +49,7 @@ impl Format {
     }
 
     /// Une image dont tous les pixels valent `value`.
-    pub fn blank(&self, value: u8) -> Frame {
+    pub fn blank<P: Pixel>(&self, value: P) -> Frame<P> {
         let plane = |(w, h)| Plane::filled(w, h, value);
         Frame { planes: (0..self.planes).map(|i| plane(self.plane_dims(i))).collect() }
     }
@@ -73,31 +75,31 @@ pub fn scale_fps(fps: (u64, u64), mul: u64, div: u64) -> (u64, u64) {
 
 /// Des images, calculées à la demande : leur forme, leur cadence, et l'étape qui les produit.
 #[derive(Clone)]
-pub struct Clip {
+pub struct Clip<P = u8> {
     pub fmt: Format,
     pub fps: (u64, u64),
-    pub node: Node<Frame>,
+    pub node: Node<Frame<P>>,
 }
 
-impl Clip {
+impl<P: Pixel> Clip<P> {
     /// Un clip de `len` images, que `f` calcule d'après leur rang.
     #[track_caller]
     pub fn new(
         fmt: Format,
         fps: (u64, u64),
         len: usize,
-        f: impl Fn(usize) -> Frame + Send + Sync + 'static,
-    ) -> Clip {
+        f: impl Fn(usize) -> Frame<P> + Send + Sync + 'static,
+    ) -> Self {
         Clip { fmt, fps, node: node(len, f) }
     }
 
     /// Des images déjà en mémoire.
-    pub fn from_shared(fmt: Format, fps: (u64, u64), frames: Vec<Arc<Frame>>) -> Clip {
+    pub fn from_shared(fmt: Format, fps: (u64, u64), frames: Vec<Arc<Frame<P>>>) -> Self {
         Clip { fmt, fps, node: Arc::new(Stored(frames)) }
     }
 
     #[cfg(test)]
-    pub fn from_frames(fmt: Format, fps: (u64, u64), frames: Vec<Frame>) -> Clip {
+    pub fn from_frames(fmt: Format, fps: (u64, u64), frames: Vec<Frame<P>>) -> Self {
         Clip::from_shared(fmt, fps, frames.into_iter().map(Arc::new).collect())
     }
 
@@ -110,25 +112,25 @@ impl Clip {
     }
 
     /// L'image de rang `n`, ou la dernière au-delà de la fin.
-    pub fn get(&self, n: usize) -> Arc<Frame> {
+    pub fn get(&self, n: usize) -> Arc<Frame<P>> {
         self.node.get(n)
     }
 
     /// La même, ou la première avant le début : ce que lit au bord un filtre qui regarde les images
     /// voisines.
-    pub fn get_clamped(&self, n: isize) -> Arc<Frame> {
+    pub fn get_clamped(&self, n: isize) -> Arc<Frame<P>> {
         self.get(n.max(0) as usize)
     }
 
     /// Les `n` premières images.
-    pub fn first(&self, n: usize) -> Clip {
+    pub fn first(&self, n: usize) -> Self {
         let src = self.clone();
         Clip::new(self.fmt, self.fps, n, move |i| (*src.get(i)).clone())
     }
 
     /// Chaque image, transformée par `f`.
     #[track_caller]
-    pub fn map(&self, f: impl Fn(&Frame) -> Frame + Send + Sync + 'static) -> Clip {
+    pub fn map(&self, f: impl Fn(&Frame<P>) -> Frame<P> + Send + Sync + 'static) -> Self {
         let src = self.clone();
         Clip::new(self.fmt, self.fps, self.len(), move |n| f(&src.get(n)))
     }
@@ -140,8 +142,8 @@ impl Clip {
     pub fn per_field(
         &self,
         tff: bool,
-        f: impl Fn(usize, &Frame, usize) -> Frame + Send + Sync + 'static,
-    ) -> Clip {
+        f: impl Fn(usize, &Frame<P>, usize) -> Frame<P> + Send + Sync + 'static,
+    ) -> Self {
         let src = self.clone();
         let first = usize::from(!tff);
         Clip::new(self.fmt, scale_fps(self.fps, 2, 1), 2 * self.len(), move |n| {
@@ -152,7 +154,7 @@ impl Clip {
     /// Les images de même rang de deux clips, combinées par `f`. Le résultat a la longueur du premier,
     /// et la dernière image d'un second plus court se répète.
     #[track_caller]
-    pub fn zip(&self, b: &Clip, f: impl Fn(&Frame, &Frame) -> Frame + Send + Sync + 'static) -> Clip {
+    pub fn zip(&self, b: &Self, f: impl Fn(&Frame<P>, &Frame<P>) -> Frame<P> + Send + Sync + 'static) -> Self {
         let (a, b) = (self.clone(), b.clone());
         Clip::new(self.fmt, self.fps, self.len(), move |n| f(&a.get(n), &b.get(n)))
     }
@@ -161,10 +163,10 @@ impl Clip {
     #[track_caller]
     pub fn zip3(
         &self,
-        b: &Clip,
-        c: &Clip,
-        f: impl Fn(&Frame, &Frame, &Frame) -> Frame + Send + Sync + 'static,
-    ) -> Clip {
+        b: &Self,
+        c: &Self,
+        f: impl Fn(&Frame<P>, &Frame<P>, &Frame<P>) -> Frame<P> + Send + Sync + 'static,
+    ) -> Self {
         let (a, b, c) = (self.clone(), b.clone(), c.clone());
         Clip::new(self.fmt, self.fps, self.len(), move |n| f(&a.get(n), &b.get(n), &c.get(n)))
     }
@@ -177,9 +179,9 @@ mod tests {
     /// Au-delà de la fin, un clip rend sa dernière image, qu'il la calcule ou qu'il l'ait en mémoire.
     #[test]
     fn beyond_the_end_comes_the_last_frame() {
-        let fmt = Format { w: 2, h: 2, ssx: 0, ssy: 0, planes: 1 };
+        let fmt = Format { w: 2, h: 2, ssx: 0, ssy: 0, planes: 1, depth: Depth::EIGHT };
         let computed = Clip::new(fmt, (25, 1), 3, move |n| fmt.blank(n as u8));
-        let stored = Clip::from_frames(fmt, (25, 1), (0..3).map(|n| fmt.blank(n)).collect());
+        let stored = Clip::from_frames(fmt, (25, 1), (0..3u8).map(|n| fmt.blank(n)).collect());
         for clip in [computed, stored] {
             assert_eq!([0, 2, 3, 7].map(|n| clip.get(n).planes[0].get(0, 0)), [0, 2, 2, 2]);
             assert_eq!([-5, 1, 9].map(|n| clip.get_clamped(n).planes[0].get(0, 0)), [0, 1, 2]);

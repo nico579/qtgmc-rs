@@ -18,21 +18,22 @@
 use crate::fftw::Dct;
 use crate::mvtools::planes::Patch;
 use crate::mvtools::sad::{SadKernel, luma, satd};
+use crate::pixel::{Depth, Pixel};
 
-pub(in crate::mvtools::search) struct Waves {
+pub(in crate::mvtools::search) struct Waves<P = u8> {
     blk: usize,
-    transform: Transform,
+    transform: Transform<P>,
     weight: Weight,
     /// La somme des pixels du bloc source.
     light: i32,
 }
 
-enum Transform {
+enum Transform<P> {
     Dct {
         plan: Dct,
-        /// Les spectres du bloc source et de l'autre.
-        here: Vec<u8>,
-        there: Vec<u8>,
+        /// Les spectres du bloc source et de l'autre, un pixel par onde.
+        here: Vec<P>,
+        there: Vec<P>,
         /// Combien de fois de plus compter la clarté moyenne.
         mean: i32,
     },
@@ -49,10 +50,10 @@ enum Weight {
     Quarters(i64, u32),
 }
 
-impl Waves {
+impl<P: Pixel> Waves<P> {
     /// La mesure du mode `dct`, ou rien pour 0, la SAD. `weight` : ce que pèsent les spectres dans
     /// les modes où cela dépend de la lumière de l'image, sur 16.
-    pub(in crate::mvtools::search) fn new(dct: i32, weight: i64, blk: usize) -> Option<Waves> {
+    pub(in crate::mvtools::search) fn new(dct: i32, weight: i64, blk: usize, depth: Depth) -> Option<Self> {
         let weight = match dct {
             0 => return None,
             1 | 5 => Weight::Whole,
@@ -63,8 +64,8 @@ impl Waves {
             _ => Weight::Quarters(1, 4),
         };
         let transform = if dct <= 4 {
-            let plan = Dct::new(blk).expect("vérifié par check_dct");
-            let blank = vec![0; blk * blk];
+            let plan = Dct::new(blk, depth).expect("vérifié par check_dct");
+            let blank = vec![P::default(); blk * blk];
             Transform::Dct { plan, here: blank.clone(), there: blank, mean: if dct <= 2 { 3 } else { 0 } }
         } else {
             Transform::Hadamard
@@ -73,16 +74,16 @@ impl Waves {
     }
 
     /// Prend `block` pour bloc source.
-    pub(super) fn enter(&mut self, block: &[u8]) {
+    pub(super) fn enter(&mut self, block: &[P]) {
         self.light = luma(Patch::packed(block, self.blk), self.blk);
         if let Transform::Dct { plan, here, .. } = &mut self.transform {
-            plan.bytes2d(block, 0, self.blk, here);
+            plan.pixels2d(block, 0, self.blk, here);
         }
     }
 
     /// L'écart du bloc source et du bloc `there`, `sad` donnant leur SAD.
     #[inline(never)]
-    pub(super) fn between(&mut self, block: &[u8], there: Patch, sad: impl Fn() -> i64) -> i64 {
+    pub(super) fn between(&mut self, block: &[P], there: Patch<P>, sad: impl Fn() -> i64) -> i64 {
         match self.weight {
             Weight::Whole => self.spectral(block, there),
             Weight::Sixteenths(0) => sad(),
@@ -104,14 +105,14 @@ impl Waves {
     }
 
     /// L'écart des deux spectres.
-    fn spectral(&mut self, block: &[u8], other: Patch) -> i64 {
+    fn spectral(&mut self, block: &[P], other: Patch<P>) -> i64 {
         let blk = self.blk;
         match &mut self.transform {
             Transform::Hadamard => satd(block, other, blk),
             Transform::Dct { plan, here, there, mean } => {
-                plan.bytes2d(other.plane, other.start, other.pitch, there);
+                plan.pixels2d(other.plane, other.start, other.pitch, there);
                 let sad = SadKernel::new(blk, blk).sad(here, Patch::packed(there, blk));
-                let extra = *mean * (i32::from(here[0]) - i32::from(there[0])).abs();
+                let extra = *mean * (here[0].int() - there[0].int()).abs();
                 (sad + i64::from(extra)) * blk as i64 / 2
             }
         }

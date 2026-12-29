@@ -116,6 +116,59 @@ unsafe fn sad_avx2<const W: usize, const H: usize>(here: *const u8, there: *cons
     both(_mm_add_epi64(_mm256_castsi256_si128(sums), _mm256_extracti128_si256::<1>(sums)))
 }
 
+/// La fonction d'AVX2 pour des blocs de `w` pixels de deux octets, s'il y en a une et si le processeur la
+/// connaît.
+pub(super) fn avx2_words(w: usize, h: usize) -> Option<SadFn<u16>> {
+    if !std::is_x86_feature_detected!("avx2") {
+        return None;
+    }
+    let sad: SadFn<u16> = match (w, h) {
+        (8, 4) => words_avx2::<8, 4>,
+        (8, 8) => words_avx2::<8, 8>,
+        (16, 8) => words_avx2::<16, 8>,
+        (16, 16) => words_avx2::<16, 16>,
+        (32, 16) => words_avx2::<32, 16>,
+        (32, 32) => words_avx2::<32, 32>,
+        (64, 32) => words_avx2::<64, 32>,
+        (64, 64) => words_avx2::<64, 64>,
+        _ => return None,
+    };
+    Some(sad)
+}
+
+/// La SAD de blocs de huit pixels de deux octets de large, ou d'un multiple de seize. Il n'y a pas pour
+/// eux de psadbw : un écart se prend dans les deux sens, et le mauvais s'arrête à zéro ; pmaddwd les ajoute
+/// ensuite deux par deux, mais les croit signés, et l'on part donc de ce que cela retranche.
+///
+/// # Safety
+/// Celle de `sad_any`, et AVX2 doit être présent.
+#[target_feature(enable = "avx2")]
+unsafe fn words_avx2<const W: usize, const H: usize>(here: *const u16, there: *const u16, pitch: usize) -> i64 {
+    let rows = if W == 8 { 2 } else { 1 };
+    let mut sums = _mm256_set1_epi32(((W * H / 16) << 16) as i32);
+    for y in (0..H).step_by(rows) {
+        for x in (0..W).step_by(16) {
+            // SAFETY : garanti par l'appelant ; les lignes de `here` se touchent.
+            let (a, b) = unsafe {
+                let there = there.add(y * pitch + x);
+                let b = if W == 8 {
+                    _mm256_loadu2_m128i(there.add(pitch).cast(), there.cast())
+                } else {
+                    _mm256_loadu_si256(there.cast())
+                };
+                (_mm256_loadu_si256(here.add(y * W + x).cast()), b)
+            };
+            let gap = _mm256_or_si256(_mm256_subs_epu16(a, b), _mm256_subs_epu16(b, a));
+            let gap = _mm256_xor_si256(gap, _mm256_set1_epi16(i16::MIN));
+            sums = _mm256_add_epi32(sums, _mm256_madd_epi16(gap, _mm256_set1_epi16(1)));
+        }
+    }
+    // Huit sommes de 32 bits, deux par deux sur 64.
+    let low = _mm256_and_si256(sums, _mm256_set1_epi64x(0xffff_ffff));
+    let sums = _mm256_add_epi64(low, _mm256_srli_epi64::<32>(sums));
+    both(_mm_add_epi64(_mm256_castsi256_si128(sums), _mm256_extracti128_si256::<1>(sums)))
+}
+
 /// La SATD de blocs de quatre pixels de côté, ou d'un multiple de huit.
 #[inline]
 pub(super) fn satd(block: &[u8], there: Patch, blk: usize) -> i64 {

@@ -10,10 +10,16 @@
 //! `rfilter=2` de MSuper (RB2BilinearFiltered).
 
 use super::planes::{Level, PelPlane, average, average_rows};
+use crate::pixel::{Pixel, Wide};
 
 /// Les `count` niveaux de la pyramide, du plus fin, que voici, au plus grossier. Tous ont des marges
 /// de `margin` pixels de luma ; la chroma est `xr` fois plus étroite et `yr` fois moins haute.
-pub(super) fn pyramid(finest: Level, count: usize, margin: usize, (xr, yr): (usize, usize)) -> Vec<Level> {
+pub(super) fn pyramid<P: Pixel>(
+    finest: Level<P>,
+    count: usize,
+    margin: usize,
+    (xr, yr): (usize, usize),
+) -> Vec<Level<P>> {
     let (w, h) = (finest.luma.w, finest.luma.h);
     let mut levels = vec![finest];
     for n in 1..count {
@@ -40,16 +46,16 @@ fn length(length: usize, n: usize, ratio: usize, margin: usize) -> usize {
     (0..n).fold(length, |length, _| (length / ratio + spare) / 2 * ratio)
 }
 
-impl Level {
+impl<P: Pixel> Level<P> {
     /// Le même niveau, les marges de ses plans à zéro.
-    fn without_margins(&self) -> Level {
+    fn without_margins(&self) -> Self {
         Level { luma: self.luma.without_margins(), uv: self.uv.as_ref().map(PelPlane::without_margins) }
     }
 }
 
-impl<const C: usize> PelPlane<C> {
+impl<P: Pixel, const C: usize> PelPlane<P, C> {
     fn without_margins(&self) -> Self {
-        let mut bare = PelPlane { sub: vec![vec![0; self.pitch * self.rows]], pel: 1, ..*self };
+        let mut bare = PelPlane { sub: vec![vec![P::default(); self.pitch * self.rows]], pel: 1, ..*self };
         for y in self.vpad..self.vpad + self.h {
             let used = y * self.pitch + C * self.hpad..y * self.pitch + C * (self.hpad + self.w);
             bare.sub[0][used.clone()].copy_from_slice(&self.sub[0][used]);
@@ -61,38 +67,38 @@ impl<const C: usize> PelPlane<C> {
 crate::simd::multiversion! {
     /// Le plan réduit de moitié, à la taille `size`, et ses marges. S'il manque à `src` une ligne ou une
     /// colonne pour faire le compte, sa marge la fournit.
-    pub(super) fn half<const C: usize>(
-        src: &PelPlane<C>,
+    pub(super) fn half<P: Pixel, const C: usize>(
+        src: &PelPlane<P, C>,
         size: (usize, usize),
         margins: (usize, usize),
-    ) -> PelPlane<C> {
+    ) -> PelPlane<P, C> {
         let (w, h) = size;
         let row = |y: usize| &src.sub[0][(src.vpad + y) * src.pitch + C * src.hpad..][..2 * C * w];
         // Les lignes d'abord, dans une ligne de travail, dont on réduit ensuite les colonnes. Au bord, il
         // ne reste que les deux du milieu.
-        let mut wide = vec![0u8; 2 * C * w];
+        let mut wide = vec![P::default(); 2 * C * w];
         PelPlane::build((w, h), margins, |y, out| {
             if y == 0 || y == h - 1 {
                 average_rows(&mut wide, row(2 * y), row(2 * y + 1));
             } else {
                 weigh_rows(&mut wide, [row(2 * y - 1), row(2 * y), row(2 * y + 1), row(2 * y + 2)]);
             }
-            halve_columns::<C>(out, &wide);
+            halve_columns::<_, C>(out, &wide);
         })
     }
 }
 
 #[inline(always)]
-fn weigh_rows(out: &mut [u8], [a, b, c, d]: [&[u8]; 4]) {
+fn weigh_rows<P: Pixel>(out: &mut [P], [a, b, c, d]: [&[P]; 4]) {
     for ((o, (&a, &b)), (&c, &d)) in out.iter_mut().zip(a.iter().zip(b)).zip(c.iter().zip(d)) {
         *o = weighted(a, b, c, d);
     }
 }
 
-/// Une ligne réduite de moitié, de C octets par pixel. Aux deux bouts, il ne reste de même que les
+/// Une ligne réduite de moitié, de C valeurs par pixel. Aux deux bouts, il ne reste de même que les
 /// deux pixels du milieu.
 #[inline(always)]
-fn halve_columns<const C: usize>(out: &mut [u8], wide: &[u8]) {
+fn halve_columns<P: Pixel, const C: usize>(out: &mut [P], wide: &[P]) {
     let last = out.len() - C;
     for c in 0..C {
         out[c] = average(wide[c], wide[C + c]);
@@ -115,17 +121,19 @@ fn halve_columns<const C: usize>(out: &mut [u8], wide: &[u8]) {
 
 /// (a + 3b + 3c + d) / 8, arrondi.
 #[inline(always)]
-fn weighted(a: u8, b: u8, c: u8, d: u8) -> u8 {
-    ((u16::from(a) + (u16::from(b) + u16::from(c)) * 3 + u16::from(d) + 4) / 8) as u8
+fn weighted<P: Pixel>(a: P, b: P, c: P, d: P) -> P {
+    let (three, half) = (P::Wide::new(3), P::Wide::new(4));
+    P::narrow((a.wide() + (b.wide() + c.wide()) * three + d.wide() + half) >> 3)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mvtools::planes::tests::{
-        assert_same_plane, framed, interleaved, padded_naive, random_bytes, random_plane,
+        assert_same_plane, framed, interleaved, padded_naive, random_pixels, random_plane,
     };
     use crate::mvtools::{SubPixel, Super};
+    use crate::pixel::Depth;
     use crate::plane::Plane;
     use crate::test_util::Lcg;
 
@@ -137,18 +145,18 @@ mod tests {
     }
 
     /// La moitié d'un plan, un pixel après l'autre.
-    fn half_naive(src: &PelPlane, (w, h): (usize, usize)) -> Vec<u8> {
+    fn half_naive<P: Pixel>(src: &PelPlane<P>, (w, h): (usize, usize)) -> Vec<P> {
         // Le pixel i des n que l'on tire d'une ligne ou d'une colonne, dont `at` donne les pixels.
-        let shrink = |i: usize, n: usize, at: &dyn Fn(usize) -> u32| {
+        let shrink = |i: usize, n: usize, at: &dyn Fn(usize) -> i32| {
             if i == 0 || i == n - 1 {
                 (at(2 * i) + at(2 * i + 1) + 1) / 2
             } else {
                 (at(2 * i - 1) + 3 * at(2 * i) + 3 * at(2 * i + 1) + at(2 * i + 2) + 4) / 8
             }
         };
-        let pixel = |x: usize, y: usize| u32::from(src.sub[0][(src.vpad + y) * src.pitch + src.hpad + x]);
+        let pixel = |x: usize, y: usize| src.sub[0][(src.vpad + y) * src.pitch + src.hpad + x].int();
         let shorter = |x: usize, y: usize| shrink(y, h, &|y| pixel(x, y));
-        let both = |x: usize, y: usize| shrink(x, w, &|x| shorter(x, y)) as u8;
+        let both = |x: usize, y: usize| P::new(shrink(x, w, &|x| shorter(x, y)));
         (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| both(x, y)).collect()
     }
 
@@ -156,10 +164,15 @@ mod tests {
     /// entrelacés donnent l'entrelacement de ce que donnent U et V.
     #[test]
     fn half_matches_naive() {
-        let mut rng = Lcg(9);
+        half_matches_naive_on::<u8>(8);
+        half_matches_naive_on::<u16>(16);
+    }
+
+    fn half_matches_naive_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(9), Depth::new(bits).unwrap());
         for (w, h) in [(13usize, 9usize), (16, 16), (688, 23), (3, 3), (2, 2), (5, 1), (1, 4), (4, 2)] {
-            let (size, margins, what) = ((w.div_ceil(2), h.div_ceil(2)), (3, 2), format!("{w}x{h}"));
-            let [u, v] = [(); 2].map(|()| random_plane((w, h), (4, 4), &mut rng));
+            let (size, margins, what) = ((w.div_ceil(2), h.div_ceil(2)), (3, 2), format!("{w}x{h}, {bits} bits"));
+            let [u, v] = [(); 2].map(|()| random_plane::<P>((w, h), (4, 4), depth, &mut rng));
             let [half_u, half_v] = [&u, &v].map(|plane| half(plane, size, margins));
             assert_same_plane(&half_u, &padded_naive(&half_naive(&u, size), size, margins), &what);
             assert_same_plane(&half(&interleaved(&u, &v), size, margins), &interleaved(&half_u, &half_v), &what);
@@ -179,16 +192,16 @@ mod tests {
 
             // Chaque plan tout seul, au deuxième niveau et au troisième.
             let mut alone = |[full, first, second]: [(usize, usize); 3], margins| {
-                let bytes = random_bytes(full.0 * full.1, &mut rng);
-                let one = half(&framed(&bytes, full, margins), first, margins);
+                let pixels: Vec<u8> = random_pixels(full.0 * full.1, Depth::EIGHT, &mut rng);
+                let one = half(&framed(&pixels, full, margins), first, margins);
                 let two = half(&one, second, margins);
-                (Plane::from_vec(full.0, full.1, bytes), [one, two])
+                (Plane::from_vec(full.0, full.1, pixels), [one, two])
             };
             let (y, luma) = alone(sizes, (16, 16));
             let (u, half_u) = alone(sizes.map(chroma), chroma((16, 16)));
             let (v, half_v) = alone(sizes.map(chroma), chroma((16, 16)));
 
-            let sup = Super::new(&[y, u, v], SubPixel::wiener(1), 3, 16, (xr, yr));
+            let sup = Super::new(&[y, u, v], SubPixel::wiener(1), 3, 16, (xr, yr), Depth::EIGHT);
             for n in 0..2 {
                 let level = &sup.levels[n + 1];
                 let what = format!("{w}x{h}, chroma réduite de {xr}x{yr}, niveau {}", n + 1);

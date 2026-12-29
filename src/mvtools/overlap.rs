@@ -8,7 +8,8 @@
 //! Les blocs s'ajoutent ici un à un, comme dans MVTools. `strips` va plus vite quand le recouvrement
 //! est de moitié ; les préréglages rapides, avec leurs blocs de 32 qui se recouvrent de 8, passent par
 //! ici. Le noyau de chaque processeur, `x86` ou `neon`, moyenne un bloc, le multiplie par sa fenêtre et
-//! l'ajoute aux sommes d'un seul tenant, sans passer par un bloc intermédiaire comme le fait MVTools.
+//! l'ajoute aux sommes d'un seul tenant. MVTools passe par un bloc intermédiaire, et `add_base` aussi,
+//! qui sert pour ce que les noyaux ne traitent pas.
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
@@ -19,16 +20,15 @@ use neon as kernels;
 #[cfg(target_arch = "x86_64")]
 use x86 as kernels;
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-pub(super) use kernels::{add_block, handles};
 #[cfg(target_arch = "aarch64")]
 pub(super) use neon::over;
 
-use super::planes::{Patch, deinterleave, grow, with_width};
+use super::planes::{Patch, deinterleave, grow, read_block, with_width};
 use super::{Mv, VectorField};
+use crate::pixel::{Depth, Pixel, Sum, recast};
 use crate::plane::Plane;
 
-/// La grille des blocs sur un plan. Les largeurs sont en octets : un pixel de la chroma entrelacée en
+/// La grille des blocs sur un plan. Les largeurs sont en valeurs : un pixel de la chroma entrelacée en
 /// compte deux.
 #[derive(Clone, Copy)]
 pub(super) struct Grid {
@@ -39,17 +39,19 @@ pub(super) struct Grid {
     pub(super) bsy: usize,
     pub(super) ovx: usize,
     pub(super) ovy: usize,
-    /// Octets par pixel.
+    /// Valeurs par pixel.
     c: usize,
     /// D'un bloc au suivant, dans l'unité des vecteurs, qui sont ceux de la luma, et de combien de
     /// bits les réduire à la taille du plan.
     step: i32,
     xsub: u32,
     ysub: u32,
+    /// La profondeur du plan.
+    pub(super) depth: Depth,
 }
 
 impl Grid {
-    /// La grille du champ `field` sur un plan réduit de `sx` et `sy`, qui compte `c` octets par pixel.
+    /// La grille du champ `field` sur un plan réduit de `sx` et `sy`, qui compte `c` valeurs par pixel.
     pub(super) fn new(field: &VectorField, sx: usize, sy: usize, c: usize) -> Grid {
         let (blocks, overlap) = (field.blocks, field.blocks.overlap());
         Grid {
@@ -63,6 +65,7 @@ impl Grid {
             step: (blocks.step * field.pel) as i32,
             xsub: sx.trailing_zeros(),
             ysub: sy.trailing_zeros(),
+            depth: field.depth,
         }
     }
 
@@ -71,7 +74,7 @@ impl Grid {
         (self.bsx - self.ovx, self.bsy - self.ovy)
     }
 
-    /// Ce que les blocs couvrent du plan : tant d'octets par ligne, et tant de lignes.
+    /// Ce que les blocs couvrent du plan : tant de valeurs par ligne, et tant de lignes.
     pub(super) fn covered(&self) -> (usize, usize) {
         let (stepx, stepy) = self.steps();
         (stepx * self.nbx + self.ovx, stepy * self.nby + self.ovy)
@@ -98,7 +101,7 @@ impl OverlapWindows {
     }
 
     /// Les fenêtres de blocs de nx x ny pixels, qui se recouvrent de ox et de oy ; chaque poids se
-    /// répète pour les `c` octets d'un pixel.
+    /// répète pour les `c` valeurs d'un pixel.
     fn new(nx: usize, ny: usize, ox: usize, oy: usize, c: usize) -> Self {
         let across = slopes(nx, ox).map(|slope| -> Vec<f32> {
             slope.iter().flat_map(|&x| std::iter::repeat_n(x, c)).collect()
@@ -162,14 +165,14 @@ fn slopes(n: usize, o: usize) -> [Vec<f32>; 3] {
 
 /// Où un bloc s'ajoute : les sommes à partir de son coin, dont les lignes se suivent tous les `pitch`,
 /// et la fenêtre qui le pondère.
-pub(super) struct Target<'a> {
-    pub(super) sums: &'a mut [u16],
+pub(super) struct Target<'a, P: Pixel = u8> {
+    pub(super) sums: &'a mut [P::Sum],
     pub(super) pitch: usize,
     pub(super) window: &'a [i16],
 }
 
 /// Un bloc, et ce qu'il pèse dans la moyenne, sur 256.
-pub(super) type Weighted<'a> = (Patch<'a>, u16);
+pub(super) type Weighted<'a, P = u8> = (Patch<'a, P>, u16);
 
 /// Recompose un plan de luma (C = 1) ou les deux de la chroma (C = 2), entrelacés, dont
 /// `block(bx, by, où)` ajoute chaque bloc aux sommes, multiplié par sa fenêtre. Ce qu'aucun bloc ne
@@ -177,25 +180,25 @@ pub(super) type Weighted<'a> = (Patch<'a>, u16);
 ///
 /// MVTools additionne toute l'image avant de la convertir. Mais une ligne est complète dès que la
 /// rangée suivante commence plus bas qu'elle : les sommes n'ont donc ici que la hauteur d'un bloc,
-/// 22 Ko au lieu de 770 pour la luma de la cassette, et chaque ligne passe en octets pendant qu'elle
+/// 22 Ko au lieu de 770 pour la luma de la cassette, et chaque ligne passe en pixels pendant qu'elle
 /// est encore dans le cache.
-pub(super) fn obmc_planes<const C: usize>(
-    src: [&Plane; C],
+pub(super) fn obmc_planes<P: Pixel, const C: usize>(
+    src: [&Plane<P>; C],
     g: &Grid,
-    mut block: impl FnMut(usize, usize, Target),
-) -> [Plane; C] {
+    mut block: impl FnMut(usize, usize, Target<P>),
+) -> [Plane<P>; C] {
     let (w, h) = (src[0].w, src[0].h);
     let ((stepx, stepy), (pitch, rows)) = (g.steps(), g.covered());
     assert!(pitch.is_multiple_of(C) && pitch <= C * w && rows <= h);
     let windows = OverlapWindows::of(g);
-    let mut sums = vec![0u16; g.bsy * pitch];
-    let mut line = vec![0u8; pitch];
+    let mut sums = vec![P::Sum::default(); g.bsy * pitch];
+    let mut line = vec![P::default(); pitch];
     let mut out = src.map(|p| Vec::with_capacity(p.data.len()));
     for by in 0..g.nby {
         if by > 0 {
             // Les lignes que cette rangée partage avec la précédente remontent en tête.
             sums.copy_within(stepy * pitch.., 0);
-            sums[g.ovy * pitch..].fill(0);
+            sums[g.ovy * pitch..].fill(P::Sum::default());
         }
         let row = windows.row(by, g.nby);
         for bx in 0..g.nbx {
@@ -203,7 +206,7 @@ pub(super) fn obmc_planes<const C: usize>(
         }
         let complete = if by + 1 == g.nby { g.bsy } else { stepy };
         for (sums, y) in sums.chunks_exact(pitch).take(complete).zip(by * stepy..) {
-            to_pixels(&mut line, sums);
+            to_pixels(&mut line, sums, g.depth);
             put_line(&line, src, y, &mut out);
         }
     }
@@ -216,7 +219,12 @@ pub(super) fn obmc_planes<const C: usize>(
 /// Ajoute à chaque plan sa ligne y : ce qu'en donnent les blocs, `line`, puis la marge de droite, prise
 /// à la source.
 #[inline(always)]
-pub(super) fn put_line<const C: usize>(line: &[u8], src: [&Plane; C], y: usize, out: &mut [Vec<u8>; C]) {
+pub(super) fn put_line<P: Pixel, const C: usize>(
+    line: &[P],
+    src: [&Plane<P>; C],
+    y: usize,
+    out: &mut [Vec<P>; C],
+) {
     let n = line.len() / C;
     match &mut out[..] {
         [o] => o.extend_from_slice(line),
@@ -229,43 +237,120 @@ pub(super) fn put_line<const C: usize>(line: &[u8], src: [&Plane; C], y: usize, 
 }
 
 crate::simd::multiversion! {
-    /// Les sommes d'une ligne ramenées à des octets : (somme + 16) >> 5, bornée à 255 (ToPixels). On
-    /// peut arrêter l'addition à 65 535 : une somme si grande donne 255 de toute façon.
-    fn to_pixels(out: &mut [u8], sums: &[u16]) {
+    /// Les sommes d'une ligne ramenées à des pixels : (somme + 16) >> 5, bornée au blanc (ToPixels).
+    /// Pour des octets, on peut arrêter l'addition à 65 535 : une somme si grande donne 255 de toute
+    /// façon.
+    fn to_pixels<P: Pixel>(out: &mut [P], sums: &[P::Sum], depth: Depth) {
+        let white = P::Sum::new(P::depth(depth).peak() as u32);
         for (o, &sum) in out.iter_mut().zip(sums) {
-            *o = (sum.saturating_add(16) >> 5).min(255) as u8;
+            *o = P::new((sum.plus(16) >> 5).min(white).get() as i32);
         }
     }
 }
 
-/// Ajoute aux sommes un bloc entier, dont les lignes font `width` octets et se touchent.
-pub(super) fn overs_block(to: Target, pixels: &[u8], width: usize) {
-    with_width!(width, overs_lines(to, pixels, width))
+/// Ajoute aux sommes un bloc de la taille donnée, multiplié par sa fenêtre : le premier bloc seul, de
+/// poids 256, ou sa moyenne avec les autres. Les poids font 256 au total.
+type AddBlock<P = u8> = fn(Target<P>, Weighted<P>, &[Weighted<P>], (usize, usize));
+
+/// De quoi ajouter aux sommes les blocs d'une grille.
+pub(super) struct Adder<P: Pixel> {
+    size: (usize, usize),
+    /// Le noyau du processeur, s'il traite des blocs de cette largeur. Il ne lit que des octets.
+    kernel: Option<AddBlock<P>>,
+    /// Pour `add_base`, la moyenne d'un bloc, et les sommes dont elle vient.
+    mean: Vec<P>,
+    sums: Vec<P::Sum>,
 }
 
-fn overs_lines<const N: usize>(to: Target, pixels: &[u8], width: usize) {
+impl<P: Pixel> Adder<P> {
+    pub(super) fn new(g: &Grid) -> Self {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        let kernel: Option<AddBlock> = if kernels::handles(g.bsx) { Some(kernels::add_block) } else { None };
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        let kernel: Option<AddBlock> = None;
+        let area = g.bsx * g.bsy;
+        Adder {
+            size: (g.bsx, g.bsy),
+            kernel: kernel.and_then(recast),
+            mean: vec![P::default(); area],
+            sums: vec![P::Sum::default(); area],
+        }
+    }
+
+    /// Ajoute `own` seul, de poids 256, ou sa moyenne avec les `refs`.
+    pub(super) fn add(&mut self, to: Target<P>, own: Weighted<P>, refs: &[Weighted<P>]) {
+        match self.kernel {
+            Some(add_block) => add_block(to, own, refs, self.size),
+            None => add_base(to, own, refs, &mut self.mean, &mut self.sums, self.size.0),
+        }
+    }
+}
+
+crate::simd::multiversion! {
+    /// `Adder::add` pour tout processeur et des blocs de toute largeur, `width`. Comme MVTools, on fait
+    /// d'abord la moyenne du bloc, dans `mean`, et on ne l'ajoute qu'ensuite.
+    fn add_base<P: Pixel>(
+        to: Target<P>,
+        own: Weighted<P>,
+        refs: &[Weighted<P>],
+        mean: &mut [P],
+        sums: &mut [P::Sum],
+        width: usize,
+    ) {
+        if refs.is_empty() {
+            read_block(own.0, width, mean);
+        } else {
+            with_width!(width, average_blocks(mean, sums, own, refs, width));
+        }
+        with_width!(width, add_lines(to, mean, width));
+    }
+}
+
+/// La moyenne d'un bloc et de ses références : (128 + Σ pixel · poids) >> 8. Pour des octets, la somme,
+/// 65 408 au plus, tient sur 16 bits. N est la largeur du bloc quand elle est connue à la compilation, 0
+/// sinon.
+#[inline(always)]
+fn average_blocks<P: Pixel, const N: usize>(
+    out: &mut [P],
+    sums: &mut [P::Sum],
+    own: Weighted<P>,
+    refs: &[Weighted<P>],
+    width: usize,
+) {
+    let n = if N > 0 { N } else { width };
+    let size = (n, out.len() / n);
+    sums.fill(P::Sum::new(128));
+    for &(block, weight) in std::iter::once(&own).chain(refs) {
+        for (sums, line) in sums.chunks_exact_mut(n).zip(block.lines(size)) {
+            for (sum, &pixel) in sums.iter_mut().zip(line) {
+                *sum = P::Sum::new(sum.get() + pixel.int() as u32 * u32::from(weight));
+            }
+        }
+    }
+    for (o, &sum) in out.iter_mut().zip(sums.iter()) {
+        *o = P::new((sum >> 8).get() as i32);
+    }
+}
+
+/// Ajoute aux sommes un bloc entier, dont les lignes font `width` valeurs et se touchent. Chaque pixel y
+/// entre multiplié par sa fenêtre : (pixel · fenêtre) >> 6 (OVERS).
+#[inline(always)]
+fn add_lines<P: Pixel, const N: usize>(to: Target<P>, pixels: &[P], width: usize) {
     let n = if N > 0 { N } else { width };
     let lines = pixels.chunks_exact(n).zip(to.window.chunks_exact(n));
     for (y, (pixels, window)) in lines.enumerate() {
         let sums = &mut to.sums[y * to.pitch..][..n];
         for ((sum, &pixel), &weight) in sums.iter_mut().zip(pixels).zip(window) {
-            *sum = sum.saturating_add(over_base(pixel, weight));
+            *sum = sum.plus((pixel.int() as u32 * u32::from(weight as u16)) >> 6);
         }
     }
-}
-
-/// Un pixel multiplié par sa fenêtre : (pixel · fenêtre) >> 6 (OVERS). C'est la moitié haute du produit
-/// de 64 fois l'un par 16 fois l'autre, que les processeurs donnent en une instruction.
-#[inline(always)]
-fn over_base(pixel: u8, weight: i16) -> u16 {
-    ((u32::from(u16::from(pixel) << 6) * u32::from((weight as u16) << 4)) >> 16) as u16
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mvtools::degrain::{degrain_block, normalise_weights};
-    use crate::mvtools::planes::tests::random_bytes;
+    use crate::mvtools::degrain::normalise_weights;
+    use crate::mvtools::planes::tests::random_pixels;
     use crate::test_util::Lcg;
 
     /// La fenêtre d'un bloc est celle que choisit MVTools : par colonnes, « la dernière, sinon la
@@ -299,40 +384,30 @@ mod tests {
     fn to_pixels_matches_mvtools() {
         let sums: Vec<u16> = (0..=65535u16).chain(0..13).collect();
         let mut out = vec![0u8; sums.len()];
-        to_pixels(&mut out, &sums);
+        to_pixels(&mut out, &sums, Depth::EIGHT);
         for (&o, &sum) in out.iter().zip(&sums) {
             assert_eq!(o, ((u32::from(sum) + 16) >> 5).min(255) as u8, "{sum}");
         }
     }
 
-    /// Un pixel multiplié par sa fenêtre, pour tous les pixels et tous les poids.
-    #[test]
-    fn over_base_matches_mvtools() {
-        for weight in 0..=2048i16 {
-            for pixel in 0..=255u8 {
-                assert_eq!(i32::from(over_base(pixel, weight)), (i32::from(pixel) * i32::from(weight)) >> 6);
-            }
-        }
-    }
-
     /// L'assemblage par blocs tel que MVTools le fait : les sommes de toute l'image, puis leur
-    /// conversion en octets.
-    fn obmc_whole<'a>(src: &Plane, g: &Grid, block: impl Fn(usize, usize) -> &'a [u8]) -> Plane {
+    /// conversion en pixels.
+    fn obmc_whole<'a, P: Pixel>(src: &Plane<P>, g: &Grid, block: impl Fn(usize, usize) -> &'a [P]) -> Plane<P> {
         let ((stepx, stepy), (pitch, rows)) = (g.steps(), g.covered());
         let windows = OverlapWindows::of(g);
-        let mut sums = vec![0u16; pitch * rows];
+        let mut sums = vec![0i32; pitch * rows];
         for (by, bx) in (0..g.nby).flat_map(|by| (0..g.nbx).map(move |bx| (by, bx))) {
             let window = windows.get(windows.row(by, g.nby), bx, g.nbx);
             for (i, (&pixel, &weight)) in block(bx, by).iter().zip(window).enumerate() {
-                let sum = &mut sums[(by * stepy + i / g.bsx) * pitch + bx * stepx + i % g.bsx];
-                *sum = sum.saturating_add(((i32::from(pixel) * i32::from(weight)) >> 6) as u16);
+                let place = (by * stepy + i / g.bsx) * pitch + bx * stepx + i % g.bsx;
+                sums[place] += (pixel.int() * i32::from(weight)) >> 6;
             }
         }
         Plane::from_rows(src.w, src.h, |y, out| {
             out.copy_from_slice(src.row(y));
             if y < rows {
                 for (o, &sum) in out.iter_mut().zip(&sums[y * pitch..][..pitch]) {
-                    *o = ((u32::from(sum) + 16) >> 5).min(255) as u8;
+                    *o = P::new(((sum + 16) >> 5).min(g.depth.peak()));
                 }
             }
         })
@@ -342,7 +417,13 @@ mod tests {
     /// entière, que les blocs la couvrent jusqu'au bord ou non.
     #[test]
     fn obmc_rows_match_whole_image() {
-        let mut rng = Lcg(99);
+        obmc_rows_match_whole_image_on::<u8>(8);
+        obmc_rows_match_whole_image_on::<u16>(10);
+        obmc_rows_match_whole_image_on::<u16>(16);
+    }
+
+    fn obmc_rows_match_whole_image_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(99), Depth::new(bits).unwrap());
         let blocks = [
             (8, 8, 4, 4),
             (16, 16, 8, 8),
@@ -356,70 +437,89 @@ mod tests {
         ];
         let images = [(3, 3, 0, 0), (5, 3, 0, 0), (4, 5, 3, 2), (3, 7, 1, 5), (1, 1, 0, 1), (4, 1, 2, 3), (2, 2, 0, 0)];
         for ((bsx, bsy, ovx, ovy), (nbx, nby, right, below)) in blocks.iter().flat_map(|&b| images.map(|i| (b, i))) {
-            let g = Grid { nbx, nby, bsx, bsy, ovx, ovy, c: 1, step: 0, xsub: 0, ysub: 0 };
+            let g = Grid { nbx, nby, bsx, bsy, ovx, ovy, c: 1, step: 0, xsub: 0, ysub: 0, depth };
             let (w, h) = (g.covered().0 + right, g.covered().1 + below);
-            let src = Plane::from_vec(w, h, random_bytes(w * h, &mut rng));
-            let pixels = random_bytes(nbx * nby * bsx * bsy, &mut rng);
+            let src: Plane<P> = Plane::from_vec(w, h, random_pixels(w * h, depth, &mut rng));
+            let pixels: Vec<P> = random_pixels(nbx * nby * bsx * bsy, depth, &mut rng);
             let block = |bx: usize, by: usize| &pixels[(by * nbx + bx) * bsx * bsy..][..bsx * bsy];
-            let [out] = obmc_planes([&src], &g, |bx, by, to| overs_block(to, block(bx, by), bsx));
-            let what = format!("{bsx}x{bsy}, recouvrement {ovx}x{ovy}, {nbx}x{nby} blocs");
+            let mut blocks = Adder::new(&g);
+            let packed = |bx, by| (Patch::packed(block(bx, by), bsx), 256);
+            let [out] = obmc_planes([&src], &g, |bx, by, to| blocks.add(to, packed(bx, by), &[]));
+            let what = format!("{bsx}x{bsy}, recouvrement {ovx}x{ovy}, {nbx}x{nby} blocs, {bits} bits");
             assert!(out == obmc_whole(&src, &g, block), "{what}");
         }
     }
 
-    type AddBlock = fn(Target, Weighted, &[Weighted], (usize, usize));
-
     #[test]
-    fn blocks_match_the_base() {
-        matches_the_base(add_block);
+    fn blocks_match_mvtools() {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        matches_mvtools::<u8>(8, kernels::handles, kernels::add_block);
+        matches_mvtools::<u8>(8, |_| true, by_base);
+        matches_mvtools::<u16>(10, |_| true, by_base);
+        matches_mvtools::<u16>(16, |_| true, by_base);
     }
 
-    /// Un bloc ajouté par `add` vaut celui que moyennent puis pondèrent les fonctions de base : toutes
-    /// les largeurs, de zéro à six références, des poids nuls, extrêmes ou quelconques, des pixels tout
-    /// blancs et des sommes près de saturer.
-    pub(super) fn matches_the_base(add: AddBlock) {
+    fn by_base<P: Pixel>(to: Target<P>, own: Weighted<P>, refs: &[Weighted<P>], (w, h): (usize, usize)) {
+        add_base(to, own, refs, &mut vec![P::default(); w * h], &mut vec![P::Sum::default(); w * h], w);
+    }
+
+    /// Un bloc ajouté par `add` vaut celui que moyenne puis pondère MVTools : toutes les largeurs que
+    /// `handles` accepte, de zéro à six références, des poids nuls, extrêmes ou quelconques, des pixels
+    /// tout blancs et des sommes près de saturer.
+    pub(super) fn matches_mvtools<P: Pixel>(bits: u32, handles: fn(usize) -> bool, add: AddBlock<P>) {
         let sizes = [(4, 4), (4, 7), (8, 1), (8, 4), (8, 8), (16, 16), (24, 5), (32, 16), (32, 32), (64, 64)];
         let mut rng = Lcg(91);
         for size in sizes.into_iter().filter(|&(w, _)| handles(w)) {
             for refs in 0..=6 {
                 for white in [false, true] {
-                    matches_on(add, size, refs, white, &mut rng);
+                    matches_on(add, size, refs, white, Depth::new(bits).unwrap(), &mut rng);
                 }
             }
         }
     }
 
-    fn matches_on(add: AddBlock, (w, h): (usize, usize), refs: usize, white: bool, rng: &mut Lcg) {
-        // Le dernier octet de chaque plan est le dernier du bloc : une lecture de trop se verrait à la
+    fn matches_on<P: Pixel>(
+        add: AddBlock<P>,
+        (w, h): (usize, usize),
+        refs: usize,
+        white: bool,
+        depth: Depth,
+        rng: &mut Lcg,
+    ) {
+        // Le dernier pixel de chaque plan est le dernier du bloc : une lecture de trop se verrait à la
         // vérification des bornes.
         let start = rng.below(20) as usize;
-        let planes: Vec<(Vec<u8>, usize)> = (0..=refs)
+        let planes: Vec<(Vec<P>, usize)> = (0..=refs)
             .map(|_| {
                 let pitch = w + rng.below(40) as usize;
-                let bytes = start + (h - 1) * pitch + w;
-                (if white { vec![255; bytes] } else { random_bytes(bytes, rng) }, pitch)
+                let n = start + (h - 1) * pitch + w;
+                (if white { vec![P::new(depth.peak()); n] } else { random_pixels(n, depth, rng) }, pitch)
             })
             .collect();
         let raw: Vec<i32> = (0..refs).map(|_| [0, 1, 2, 90, 200, 256][rng.below(6) as usize]).collect();
         let mut weights = vec![0u16; refs + 1];
         normalise_weights(&raw, &mut weights);
         let blocks = planes.iter().zip(&weights);
-        let blocks: Vec<Weighted> =
+        let blocks: Vec<Weighted<P>> =
             blocks.map(|((plane, pitch), &weight)| (Patch { plane, start, pitch: *pitch }, weight)).collect();
         // Comme `degrain_blocks` : une référence de poids nul ne se lit pas.
-        let used: Vec<Weighted> = blocks[1..].iter().copied().filter(|&(_, weight)| weight > 0).collect();
+        let used: Vec<Weighted<P>> = blocks[1..].iter().copied().filter(|&(_, weight)| weight > 0).collect();
 
         let window: Vec<i16> =
             (0..w * h).map(|_| if rng.below(3) == 0 { 2048 } else { rng.below(2049) as i16 }).collect();
         let pitch = w + rng.below(9) as usize;
         let near_the_top = |rng: &mut Lcg| if rng.below(4) == 0 { 65_535 - rng.below(9000) } else { rng.below(60_000) };
-        let sums: Vec<u16> = (0..(h - 1) * pitch + w).map(|_| near_the_top(rng) as u16).collect();
+        let sums: Vec<P::Sum> = (0..(h - 1) * pitch + w).map(|_| P::Sum::new(near_the_top(rng) as u32)).collect();
 
         let (mut got, mut want) = (sums.clone(), sums);
         add(Target { sums: &mut got, pitch, window: &window }, blocks[0], &used, (w, h));
-        let (mut pixels, mut means) = (vec![0u8; w * h], vec![0u16; w * h]);
-        degrain_block::<0>(&mut pixels, &mut means, blocks[0], &used, w);
-        overs_block(Target { sums: &mut want, pitch, window: &window }, &pixels, w);
-        assert!(got == want, "bloc de {w}x{h}, poids {weights:?}, blanc {white}");
+        for (i, &over) in window.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let term = |&(block, weight): &Weighted<P>| block.line(y, w)[x].int() * i32::from(weight);
+            let mean = (128 + term(&blocks[0]) + used.iter().map(term).sum::<i32>()) >> 8;
+            let sum = &mut want[y * pitch + x];
+            *sum = sum.plus(((mean * i32::from(over)) >> 6) as u32);
+        }
+        assert!(got == want, "bloc de {w}x{h}, poids {weights:?}, blanc {white}, {depth:?}");
     }
 }

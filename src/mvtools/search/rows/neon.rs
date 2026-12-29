@@ -7,12 +7,15 @@
 //! - Le meilleur vecteur vit dans des registres ordinaires, d'où se tirent les adresses du lot
 //!   suivant. Le faire passer d'un vecteur à l'autre, comme en AVX2, coûterait ici un aller et retour
 //!   entre les deux moitiés du processeur.
+//!
+//! Ce que contient un registre, des octets ou des mots de 16 bits, seul `Lanes` le sait.
 
-use super::{HEXAGON, Kernel, LOTS, Lot, Planes, RING, Refine, RowFn, SQUARE, Side, farthest, walk};
+use super::{HEXAGON, Kernel, LOTS, Lot, Planes, RING, Refine, RowFn, SQUARE, Side, farthest, shallow, walk};
 use crate::mvtools::Mv;
 use crate::mvtools::sad::add_sad;
 use crate::mvtools::search::LevelSearch;
 use crate::mvtools::search::cost::Window;
+use crate::pixel::{Depth, Pixel};
 use std::arch::aarch64::*;
 
 /// NEON fait partie du socle aarch64 : cette recherche y vaut toujours.
@@ -22,24 +25,178 @@ pub(super) fn available() -> bool {
 
 /// La recherche écrite pour des blocs de `bs` pixels de côté et leur chroma entrelacée, de `cw` octets
 /// sur `ch` lignes, ou sans chroma (0 et 0).
-pub(super) fn for_blocks<const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn> {
+pub(super) fn for_bytes<const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn> {
+    for_lanes::<Bytes, PEL>(bs, cw, ch)
+}
+
+/// De même pour des pixels de deux octets, qui ont `depth` bits ; `cw` compte des mots.
+pub(super) fn for_words<const PEL: usize>(bs: usize, cw: usize, ch: usize, depth: Depth) -> Option<RowFn<u16>> {
+    if shallow(bs, cw, ch, depth) {
+        for_lanes::<Shorts, PEL>(bs, cw, ch)
+    } else {
+        for_lanes::<Words, PEL>(bs, cw, ch)
+    }
+}
+
+fn for_lanes<L: Lanes, const PEL: usize>(bs: usize, cw: usize, ch: usize) -> Option<RowFn<L::Pixel>> {
     Some(match (bs, cw, ch) {
-        (16, 0, 0) => walk::<Row<16, 0, 0, PEL>>,
-        (16, 16, 8) => walk::<Row<16, 16, 8, PEL>>,
-        (16, 16, 16) => walk::<Row<16, 16, 16, PEL>>,
-        (16, 32, 16) => walk::<Row<16, 32, 16, PEL>>,
-        (32, 0, 0) => walk::<Row<32, 0, 0, PEL>>,
-        (32, 32, 16) => walk::<Row<32, 32, 16, PEL>>,
-        (32, 32, 32) => walk::<Row<32, 32, 32, PEL>>,
-        (32, 64, 32) => walk::<Row<32, 64, 32, PEL>>,
+        (16, 0, 0) => walk::<Row<L, 16, 0, 0, PEL>>,
+        (16, 16, 8) => walk::<Row<L, 16, 16, 8, PEL>>,
+        (16, 16, 16) => walk::<Row<L, 16, 16, 16, PEL>>,
+        (16, 32, 16) => walk::<Row<L, 16, 32, 16, PEL>>,
+        (32, 0, 0) => walk::<Row<L, 32, 0, 0, PEL>>,
+        (32, 32, 16) => walk::<Row<L, 32, 32, 16, PEL>>,
+        (32, 32, 32) => walk::<Row<L, 32, 32, 32, PEL>>,
+        (32, 64, 32) => walk::<Row<L, 32, 64, 32, PEL>>,
         _ => return None,
     })
 }
 
+/// Ce que tient un registre, et comment s'ajoutent les écarts de deux d'entre eux.
+trait Lanes {
+    type Pixel: Pixel;
+
+    /// Les seize octets d'un registre, et des sommes partielles d'écarts.
+    type Pixels: Copy;
+    type Sums: Copy;
+
+    /// Le plus grand produit d'un éloignement par lambda que sache prendre `charge`.
+    const FARTHEST: f64 = i32::MAX as f64;
+
+    unsafe fn load(p: *const Self::Pixel) -> Self::Pixels;
+    unsafe fn zero() -> Self::Sums;
+
+    /// `acc` et l'écart de deux registres.
+    unsafe fn add(acc: Self::Sums, a: Self::Pixels, b: Self::Pixels) -> Self::Sums;
+
+    /// Deux accumulateurs, réduits à quatre sommes partielles.
+    unsafe fn finish(a: Self::Sums, b: Self::Sums) -> uint32x4_t;
+
+    /// to + ((a · b) >> 8), voie par voie : ce que b 256es prennent à une SAD, ou l'amende d'un
+    /// éloignement, que `farthest` a borné.
+    #[inline(always)]
+    unsafe fn charge(to: uint32x4_t, a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+        // SAFETY : NEON fait partie du socle aarch64.
+        unsafe { vsraq_n_u32::<8>(to, vmulq_u32(a, b)) }
+    }
+}
+
+/// Des octets.
+enum Bytes {}
+
+impl Lanes for Bytes {
+    type Pixel = u8;
+    type Pixels = uint8x16_t;
+    type Sums = uint32x4_t;
+
+    #[inline(always)]
+    unsafe fn load(p: *const u8) -> uint8x16_t {
+        // SAFETY : garanti par l'appelant.
+        unsafe { vld1q_u8(p) }
+    }
+
+    #[inline(always)]
+    unsafe fn zero() -> uint32x4_t {
+        // SAFETY : NEON fait partie du socle aarch64.
+        unsafe { vdupq_n_u32(0) }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: uint32x4_t, a: uint8x16_t, b: uint8x16_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe { add_sad(acc, a, b) }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe { vaddq_u32(a, b) }
+    }
+}
+
+/// Des mots de 16 bits, tous utiles : `uadalp` en ajoute les écarts deux par deux, sur 32 bits.
+enum Words {}
+
+impl Lanes for Words {
+    type Pixel = u16;
+    type Pixels = uint16x8_t;
+    type Sums = uint32x4_t;
+
+    /// Une amende sous 2^27 : ajoutée au double de la plus grande SAD, elle laisse libres trois bits.
+    const FARTHEST: f64 = (1u64 << 35) as f64;
+
+    #[inline(always)]
+    unsafe fn load(p: *const u16) -> uint16x8_t {
+        // SAFETY : garanti par l'appelant.
+        unsafe { vld1q_u16(p) }
+    }
+
+    #[inline(always)]
+    unsafe fn zero() -> uint32x4_t {
+        // SAFETY : NEON fait partie du socle aarch64.
+        unsafe { vdupq_n_u32(0) }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: uint32x4_t, a: uint16x8_t, b: uint16x8_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe { vpadalq_u16(acc, vabdq_u16(a, b)) }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe { vaddq_u32(a, b) }
+    }
+
+    /// Le produit d'une telle SAD peut passer 2^32 : on le prend sur 64 bits.
+    #[inline(always)]
+    unsafe fn charge(to: uint32x4_t, a: uint32x4_t, b: uint32x4_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe {
+            let low = vshrn_n_u64::<8>(vmull_u32(vget_low_u32(a), vget_low_u32(b)));
+            vaddq_u32(to, vshrn_high_n_u64::<8>(low, vmull_high_u32(a, b)))
+        }
+    }
+}
+
+/// Des mots assez peu profonds pour que les écarts de tout un bloc s'ajoutent sur 16 bits (`shallow`).
+enum Shorts {}
+
+impl Lanes for Shorts {
+    type Pixel = u16;
+    type Pixels = uint16x8_t;
+    type Sums = uint16x8_t;
+
+    #[inline(always)]
+    unsafe fn load(p: *const u16) -> uint16x8_t {
+        // SAFETY : garanti par l'appelant.
+        unsafe { vld1q_u16(p) }
+    }
+
+    #[inline(always)]
+    unsafe fn zero() -> uint16x8_t {
+        // SAFETY : NEON fait partie du socle aarch64.
+        unsafe { vdupq_n_u16(0) }
+    }
+
+    #[inline(always)]
+    unsafe fn add(acc: uint16x8_t, a: uint16x8_t, b: uint16x8_t) -> uint16x8_t {
+        // SAFETY : idem.
+        unsafe { vabaq_u16(acc, a, b) }
+    }
+
+    #[inline(always)]
+    unsafe fn finish(a: uint16x8_t, b: uint16x8_t) -> uint32x4_t {
+        // SAFETY : idem.
+        unsafe { vpadalq_u16(vpaddlq_u16(a), b) }
+    }
+}
+
 /// Ce que la recherche garde le long d'une rangée. Les blocs font BS x BS pixels ; ceux de chroma, CW
-/// octets sur CH lignes.
-struct Row<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> {
-    planes: Planes<BS, CW, CH, PEL>,
+/// nombres sur CH lignes.
+struct Row<L: Lanes, const BS: usize, const CW: usize, const CH: usize, const PEL: usize> {
+    planes: Planes<L::Pixel, BS, CW, CH, PEL>,
     /// La fenêtre du bloc en cours, et le mouvement d'ensemble.
     window: Window,
     global: Mv,
@@ -50,16 +207,20 @@ struct Row<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> 
     /// Ce que paient, en 256es de leur SAD, zéro, le mouvement d'ensemble et le vecteur attendu ; puis
     /// un vecteur nouveau, sa SAD comprise.
     tolls: uint32x4_t,
-    new: u32,
+    new: uint32x4_t,
 }
 
 /// Les SAD de huit vecteurs, ou leurs coûts, ou les vecteurs eux-mêmes, x dans les 16 bits du bas et y
 /// dans ceux du haut.
 type Eight = [uint32x4_t; 2];
 
-impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Kernel for Row<BS, CW, CH, PEL> {
+impl<L: Lanes, const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Kernel
+    for Row<L, BS, CW, CH, PEL>
+{
+    type Pixel = L::Pixel;
+
     #[inline(always)]
-    unsafe fn new(search: &LevelSearch, (bx, by): (usize, usize), forward: bool) -> Self {
+    unsafe fn new(search: &LevelSearch<L::Pixel>, (bx, by): (usize, usize), forward: bool) -> Self {
         let rules = &search.rules;
         // SAFETY : garanti par l'appelant.
         unsafe {
@@ -69,9 +230,9 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Kernel
                 global: search.global,
                 refine: Refine::of(rules).expect("vérifié par row_search"),
                 first_row: by == 0,
-                far: farthest(rules.lambda) as u32,
+                far: farthest(rules.lambda, L::FARTHEST) as u32,
                 tolls: vld1q_u32([rules.pzero as u32, rules.pglobal as u32, 0, 0].as_ptr()),
-                new: 256 + rules.pnew as u32,
+                new: vdupq_n_u32(256 + rules.pnew as u32),
             }
         }
     }
@@ -88,18 +249,15 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Kernel
                 return None;
             }
             let (x, y) = unpair(vgetq_lane_u32::<0>(vreinterpretq_u32_s16(expected)));
-            let toll = Toll { x, y, lambda: lambda as u32, new: self.new };
+            let toll = Toll { x, y, lambda: vdupq_n_u32(lambda as u32), new: self.new };
 
             let sad = self.start_sads(vectors);
             // Zéro et le mouvement d'ensemble paient leur droit d'entrée, le vecteur attendu rien, les
             // autres leur éloignement : un produit par vecteur.
             let own = vcombine_u32(vdup_n_u32(!0), vdup_n_u32(0));
             let paid = vbslq_u32(own, sad[0], distance[0]);
-            let price = vsetq_lane_u32::<3>(toll.lambda, self.tolls);
-            let cost = [
-                vsraq_n_u32::<8>(sad[0], vmulq_u32(paid, price)),
-                vsraq_n_u32::<8>(sad[1], vmulq_n_u32(distance[1], toll.lambda)),
-            ];
+            let price = vsetq_lane_u32::<3>(lambda as u32, self.tolls);
+            let cost = [L::charge(sad[0], paid, price), L::charge(sad[1], distance[1], toll.lambda)];
             let (least, rank) = cheapest(cost);
             let (x, y) = unpair(lane(vectors, rank));
 
@@ -126,7 +284,7 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Kernel
     }
 }
 
-impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Row<BS, CW, CH, PEL> {
+impl<L: Lanes, const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Row<L, BS, CW, CH, PEL> {
     /// Les sept vecteurs de départ, dans l'ordre de MVTools : zéro, le mouvement d'ensemble, le vecteur
     /// attendu, la médiane des voisins, et les trois voisins. Le huitième, encore le vecteur attendu,
     /// ne peut l'emporter sur le troisième, son égal. Et le vecteur attendu, dans toutes les voies.
@@ -170,9 +328,9 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Row<BS
             while todo != 0 {
                 let v = vectors[todo.trailing_zeros() as usize & 7];
                 let (x, y) = unpair(v);
-                let mut sad = self.planes.luma.sad(x, y);
+                let mut sad = self.planes.luma.sad::<L>(x, y);
                 if let Some(chroma) = &self.planes.chroma {
-                    sad += chroma.sad(x, y);
+                    sad += chroma.sad::<L>(x, y);
                 }
                 let same = start.map(|s| vceqq_u32(s, vdupq_n_u32(v)));
                 for k in 0..2 {
@@ -211,20 +369,20 @@ impl<const BS: usize, const CW: usize, const CH: usize, const PEL: usize> Row<BS
         let points = &POINTS[LOT];
         // SAFETY : garanti par l'appelant.
         unsafe {
-            let mut sad = self.planes.luma.lot::<LOT>(x, y);
+            let mut sad = self.planes.luma.lot::<L, LOT>(x, y);
             let distance = toll.distance(x, y, points);
-            let mut cost: Eight = std::array::from_fn(|i| {
-                let away = vmulq_n_u32(distance[i], toll.lambda);
-                vsraq_n_u32::<8>(vshrq_n_u32::<8>(away), vmulq_n_u32(sad[i], toll.new))
-            });
+            let mut cost = [vdupq_n_u32(0); 2];
+            for i in 0..2 {
+                cost[i] = L::charge(L::charge(cost[i], distance[i], toll.lambda), sad[i], toll.new);
+            }
             let (mut least, mut rank) = cheapest(cost);
             if let Some(chroma) = &self.planes.chroma
                 && least < best.cost
             {
-                let chroma = chroma.lot::<LOT>(x, y);
+                let chroma = chroma.lot::<L, LOT>(x, y);
                 for i in 0..2 {
                     sad[i] = vaddq_u32(sad[i], chroma[i]);
-                    cost[i] = vsraq_n_u32::<8>(cost[i], vmulq_n_u32(chroma[i], toll.new));
+                    cost[i] = L::charge(cost[i], chroma[i], toll.new);
                 }
                 (least, rank) = cheapest(cost);
             }
@@ -240,8 +398,8 @@ struct Toll {
     /// Le vecteur attendu, l'amende de l'éloignement, et 256 + `pnew`.
     x: i32,
     y: i32,
-    lambda: u32,
-    new: u32,
+    lambda: uint32x4_t,
+    new: uint32x4_t,
 }
 
 impl Toll {
@@ -351,58 +509,61 @@ impl Points {
 
 static POINTS: [Points; 4] = [Points::new(LOTS[0]), Points::new(LOTS[1]), Points::new(LOTS[2]), Points::new(LOTS[3])];
 
-impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize> Side<C, BS, W, H, PEL> {
+impl<P: Pixel, const C: usize, const BS: usize, const W: usize, const H: usize, const PEL: usize>
+    Side<P, C, BS, W, H, PEL>
+{
     /// Les SAD du bloc source contre N blocs de la référence, en quatre sommes partielles chacune. Les
-    /// N avancent ensemble ; en 16 de large, les lignes paires et impaires ont chacune leur
-    /// accumulateur, et au-delà, les colonnes.
+    /// N avancent ensemble ; quand un registre tient toute une ligne, les paires et les impaires ont
+    /// chacune leur accumulateur, et sinon, les colonnes.
     #[inline(always)]
-    unsafe fn sads<const N: usize>(&self, at: [*const u8; N]) -> [uint32x4_t; N] {
+    unsafe fn sads<L: Lanes<Pixel = P>, const N: usize>(&self, at: [*const P; N]) -> [uint32x4_t; N] {
         // SAFETY : garanti par l'appelant ; les blocs comptent un nombre pair de lignes.
         unsafe {
-            let across = if W > 16 { W / 16 } else { 1 };
-            let mut acc = [[vdupq_n_u32(0); 2]; N];
+            let lanes = 16 / size_of::<P>();
+            let across = if W > lanes { W / lanes } else { 1 };
+            let mut acc = [[L::zero(); 2]; N];
             let mut y = 0;
             while y < H {
                 let mut i = 0;
                 while i < 2 * across {
-                    let off = (y + i / across) * self.pitch + i % across * 16;
-                    let s = vld1q_u8(self.src.add(off));
+                    let off = (y + i / across) * self.pitch + i % across * lanes;
+                    let s = L::load(self.src.add(off));
                     let mut n = 0;
                     while n < N {
-                        acc[n][i % 2] = add_sad(acc[n][i % 2], s, vld1q_u8(at[n].add(off)));
+                        acc[n][i % 2] = L::add(acc[n][i % 2], s, L::load(at[n].add(off)));
                         n += 1;
                     }
                     i += 1;
                 }
                 y += 2;
             }
-            acc.map(|[a, b]| vaddq_u32(a, b))
+            acc.map(|[a, b]| L::finish(a, b))
         }
     }
 
     /// La SAD contre le bloc que désigne un seul vecteur.
     #[inline(always)]
-    unsafe fn sad(&self, x: i32, y: i32) -> u32 {
+    unsafe fn sad<L: Lanes<Pixel = P>>(&self, x: i32, y: i32) -> u32 {
         // SAFETY : garanti par l'appelant.
-        unsafe { vaddvq_u32(self.sads([self.at(x, y)])[0]) }
+        unsafe { vaddvq_u32(self.sads::<L, 1>([self.at(x, y)])[0]) }
     }
 
     /// Les SAD des points du lot autour de (x, y).
     #[inline(always)]
-    unsafe fn lot<const LOT: usize>(&self, x: i32, y: i32) -> Eight {
+    unsafe fn lot<L: Lanes<Pixel = P>, const LOT: usize>(&self, x: i32, y: i32) -> Eight {
         let points = &POINTS[LOT];
         // SAFETY : garanti par l'appelant.
         unsafe {
             let at = |i: usize| self.at(x + i32::from(points.x[i]), y + i32::from(points.y[i]));
             match (LOT, Self::YR) {
-                (HEXAGON, 1) => self.hexagon(x, y),
+                (HEXAGON, 1) => self.hexagon::<L>(x, y),
                 (HEXAGON, _) => {
-                    let [a, b, c, d, e, f] = self.sads(std::array::from_fn(at));
+                    let [a, b, c, d, e, f] = self.sads::<L, 6>(std::array::from_fn(at));
                     sums([a, b, c, d, e, f, f, f])
                 }
-                (SQUARE, 1) => self.square(x, y),
-                (SQUARE, _) => self.small_square(x, y),
-                _ => sums(self.sads(std::array::from_fn(at))),
+                (SQUARE, 1) => self.square::<L>(x, y),
+                (SQUARE, _) => self.small_square::<L>(x, y),
+                _ => sums(self.sads::<L, 8>(std::array::from_fn(at))),
             }
         }
     }
@@ -410,20 +571,21 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
     /// L'hexagone autour de (x, y). Ses points ne tombent que dans deux sous-plans, à deux pixels ou
     /// quatre lignes d'écart.
     #[inline(always)]
-    unsafe fn hexagon(&self, x: i32, y: i32) -> Eight {
+    unsafe fn hexagon<L: Lanes<Pixel = P>>(&self, x: i32, y: i32) -> Eight {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let (left, corner) = (self.at(x - 2, y), self.at(x - 1, y - 2));
             let (right, other) = (self.beside(left, x - 2, y, 2), self.beside(corner, x - 1, y - 2, 1));
             let below = 4 / PEL * self.pitch;
-            let [a, b, c, d, e, f] = self.sads([left, corner.add(below), other.add(below), right, other, corner]);
+            let blocks = [left, corner.add(below), other.add(below), right, other, corner];
+            let [a, b, c, d, e, f] = self.sads::<L, 6>(blocks);
             sums([a, b, c, d, e, f, f, f])
         }
     }
 
     /// Le premier tour de carré autour de (x, y).
     #[inline(always)]
-    unsafe fn square(&self, x: i32, y: i32) -> Eight {
+    unsafe fn square<L: Lanes<Pixel = P>>(&self, x: i32, y: i32) -> Eight {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let (up_left, left) = (self.at(x - 1, y - 1), self.at(x - 1, y));
@@ -433,24 +595,26 @@ impl<const C: usize, const BS: usize, const W: usize, const H: usize, const PEL:
             if Self::XR == 2 {
                 // Le plan est réduit en largeur : la colonne du milieu tombe sur celle de gauche ou sur
                 // celle de droite.
-                let [l0, l1, l2, r0, r1, r2] = self.sads([up_left, left, low_left, up_right, right, low_right]);
+                let blocks = [up_left, left, low_left, up_right, right, low_right];
+                let [l0, l1, l2, r0, r1, r2] = self.sads::<L, 6>(blocks);
                 let joins_left = vdupq_n_u32(if x / 2 == (x - 1) / 2 { !0 } else { 0 });
                 let (above, under) = (vbslq_u32(joins_left, l0, r0), vbslq_u32(joins_left, l2, r2));
                 return sums([above, under, l1, r1, l0, l2, r0, r2]);
             }
             let above = self.at(x, y - 1);
-            sums(self.sads([above, above.add(below), left, right, up_left, low_left, up_right, low_right]))
+            let blocks = [above, above.add(below), left, right, up_left, low_left, up_right, low_right];
+            sums(self.sads::<L, 8>(blocks))
         }
     }
 
     /// Le même tour dans un plan réduit de moitié sur les deux axes : ses huit points n'y désignent plus
     /// que quatre blocs au plus, ceux des coins.
     #[inline(always)]
-    unsafe fn small_square(&self, x: i32, y: i32) -> Eight {
+    unsafe fn small_square<L: Lanes<Pixel = P>>(&self, x: i32, y: i32) -> Eight {
         // SAFETY : garanti par l'appelant.
         unsafe {
             let [left, right] = [x - 1, x + 1].map(|x| [self.at(x, y - 1), self.at(x, y + 1)]);
-            let [a, b, c, d] = self.sads([left[0], left[1], right[0], right[1]]);
+            let [a, b, c, d] = self.sads::<L, 4>([left[0], left[1], right[0], right[1]]);
             let corners = vpaddq_u32(vpaddq_u32(a, b), vpaddq_u32(c, d));
             // Le milieu, sur chaque axe, rejoint le coin d'avant ou celui d'après.
             let (right, low) = (usize::from(x / 2 != (x - 1) / 2), usize::from(y / 2 != (y - 1) / 2));

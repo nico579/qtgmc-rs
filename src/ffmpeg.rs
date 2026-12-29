@@ -20,9 +20,10 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 /// Les pixels que nous savons lire, sous les noms que leur donne ffmpeg, qui ne touche pas à ceux de la
 /// vidéo s'ils sont de la liste, et prend sinon les plus proches : le 4:2:2 des cartes de capture, dont il
 /// ne change que le rangement, celui du DV américain, le RVB. Les « yuvj » vont de 0 à 255 : sans eux, il
-/// resserrerait l'échelle. Quant aux 10 bits, nous les refuserons ; mais c'est à nous de le dire, plutôt
-/// qu'à lui de les arrondir en silence.
-const PIXELS: &str = "yuv420p|yuv422p|yuv444p|yuvj420p|yuvj422p|yuvj444p|gray|yuv420p10|yuv422p10|yuv444p10";
+/// resserrerait l'échelle.
+const PIXELS: &str = "yuv420p|yuv422p|yuv444p|yuvj420p|yuvj422p|yuvj444p|gray|\
+                      yuv420p10|yuv422p10|yuv444p10|gray10|yuv420p12|yuv422p12|yuv444p12|gray12|\
+                      yuv420p16|yuv422p16|yuv444p16|gray16";
 
 /// Ce qu'on demande pour le résultat, quand rien n'est écrit après « -- » : du H.264 et de l'AAC, que lisent
 /// tous les appareils.
@@ -117,7 +118,7 @@ fn reading(cli: &Cli) -> Vec<OsString> {
     if let Some(n) = cli.frames {
         args.option("-frames:v", n.to_string());
     }
-    // -strict -1 : sans quoi ffmpeg s'arrête sur les 10 bits, avec un message qui ne parle pas de nous.
+    // -strict -1 : sans quoi ffmpeg refuse d'écrire en y4m plus de 8 bits, que le format d'origine ignorait.
     args.words("-strict -1 -f yuv4mpegpipe -");
     args.whole_clock("0");
     args.0

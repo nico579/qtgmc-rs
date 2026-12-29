@@ -1,13 +1,14 @@
 //! Les plans et les images.
 //!
 //! Une image en couleur se compose de trois plans : la luma (Y), qui dit la lumière, et deux plans de
-//! chroma (U et V), qui disent la couleur et sont souvent plus petits. Chaque pixel est un octet,
-//! comme dans QTGMC sous VapourSynth en 8 bits ; seuls quelques calculs intermédiaires demandent
-//! davantage, d'où le type `T`.
+//! chroma (U et V), qui disent la couleur et sont souvent plus petits. Ses pixels sont le plus souvent
+//! des octets, parfois davantage (`pixel`), et quelques calculs intermédiaires en demandent d'autres
+//! encore, d'où le type `T`.
 //!
 //! Un plan se calcule d'un trait, sur un seul fil. Ce sont les images qu'on calcule à plusieurs (voir
 //! `clip`), comme dans VapourSynth.
 
+use crate::pixel::Pixel;
 use crate::simd::multiversion;
 use std::sync::Arc;
 
@@ -78,13 +79,11 @@ impl<T: Copy + Default> Plane<T> {
             }
         })
     }
-}
 
-impl Plane {
     /// Applique `f` à chaque pixel. Cette boucle n'est pas confiée à AVX2 : `f` lit le plus souvent
     /// une table, et les lectures groupées d'AVX2 sont plus lentes que des lectures d'octets.
-    pub fn map(&self, f: impl Fn(u8) -> u8) -> Plane {
-        Plane::from_rows(self.w, self.h, |y, out| {
+    pub fn map(&self, f: impl Fn(T) -> T) -> Self {
+        Self::from_rows(self.w, self.h, |y, out| {
             for (out, &a) in out.iter_mut().zip(self.row(y)) {
                 *out = f(a);
             }
@@ -92,21 +91,30 @@ impl Plane {
     }
 
     /// Combine deux plans de même taille, pixel par pixel.
-    pub fn zip(&self, b: &Plane, f: impl Fn(u8, u8) -> u8) -> Plane {
+    pub fn zip(&self, b: &Self, f: impl Fn(T, T) -> T) -> Self {
         assert_eq!((self.w, self.h), (b.w, b.h));
-        Plane::from_rows(self.w, self.h, |y, out| zip_row(self.row(y), b.row(y), out, &f))
+        Self::from_rows(self.w, self.h, |y, out| zip_row(self.row(y), b.row(y), out, &f))
     }
 
     /// Combine trois plans de même taille, pixel par pixel.
-    pub fn zip3(&self, b: &Plane, c: &Plane, f: impl Fn(u8, u8, u8) -> u8) -> Plane {
+    pub fn zip3(&self, b: &Self, c: &Self, f: impl Fn(T, T, T) -> T) -> Self {
         assert_eq!((self.w, self.h), (b.w, b.h));
         assert_eq!((self.w, self.h), (c.w, c.h));
-        Plane::from_rows(self.w, self.h, |y, out| zip3_row(self.row(y), b.row(y), c.row(y), out, &f))
+        Self::from_rows(self.w, self.h, |y, out| zip3_row(self.row(y), b.row(y), c.row(y), out, &f))
+    }
+}
+
+impl<P: Pixel> Plane<P> {
+    /// Chaque pixel remplacé par ce qu'en dit la table (`Pixel::table`).
+    pub fn look_up(&self, table: &[P]) -> Self {
+        // La longueur que voit le compilateur le dispense de la vérifier à chaque pixel.
+        let table = &table[..P::VALUES];
+        self.map(|v| table[v.int() as usize])
     }
 }
 
 multiversion! {
-    fn zip_row(a: &[u8], b: &[u8], out: &mut [u8], f: &impl Fn(u8, u8) -> u8) {
+    fn zip_row<T: Copy>(a: &[T], b: &[T], out: &mut [T], f: &impl Fn(T, T) -> T) {
         for ((out, &a), &b) in out.iter_mut().zip(a).zip(b) {
             *out = f(a, b);
         }
@@ -114,7 +122,7 @@ multiversion! {
 }
 
 multiversion! {
-    fn zip3_row(a: &[u8], b: &[u8], c: &[u8], out: &mut [u8], f: &impl Fn(u8, u8, u8) -> u8) {
+    fn zip3_row<T: Copy>(a: &[T], b: &[T], c: &[T], out: &mut [T], f: &impl Fn(T, T, T) -> T) {
         for (((out, &a), &b), &c) in out.iter_mut().zip(a).zip(b).zip(c) {
             *out = f(a, b, c);
         }
@@ -123,13 +131,13 @@ multiversion! {
 
 /// Une image : un plan si elle est en gris, trois si elle est en couleur.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Frame {
-    pub planes: Vec<Plane>,
+pub struct Frame<P = u8> {
+    pub planes: Vec<Plane<P>>,
 }
 
-impl Frame {
+impl<P: Pixel> Frame<P> {
     /// L'image des plans que rend `f`, qui reçoit chaque plan avec son rang.
-    pub fn map_planes(&self, f: impl Fn(usize, &Plane) -> Plane) -> Frame {
+    pub fn map_planes(&self, f: impl Fn(usize, &Plane<P>) -> Plane<P>) -> Frame<P> {
         Frame { planes: self.planes.iter().enumerate().map(|(i, p)| f(i, p)).collect() }
     }
 }

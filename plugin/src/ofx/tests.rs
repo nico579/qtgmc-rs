@@ -7,8 +7,9 @@
 use super::api::*;
 use super::chains::{count, forget};
 use super::colour::{Matrix, Sample, halve, widen};
-use super::{OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
+use super::{Level, OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
 use qtgmc::clip::{Clip, Format};
+use qtgmc::pixel::Depth;
 use qtgmc::plane::{Frame, Plane};
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
 use std::cell::Cell;
@@ -24,7 +25,7 @@ use std::time::Duration;
 const UNKNOWN: Status = 3;
 const BAD_HANDLE: Status = 9;
 
-const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3 };
+const FILM: Format = Format { w: 96, h: 64, ssx: 1, ssy: 0, planes: 3, depth: Depth::EIGHT };
 
 /// Des motifs qui glissent, un peu plus clairs si l'on veut, assez doux pour qu'on puisse les suivre, et peu colorés :
 /// des couleurs vives ne tiendraient pas dans le rouge, le vert et le bleu d'un hôte sur huit bits.
@@ -48,32 +49,41 @@ fn roughened(frame: &Frame) -> Arc<Frame> {
     Arc::new(frame)
 }
 
+/// La même, sur seize bits, dont les huit derniers ne sont pas vides.
+fn deepened(frame: &Frame) -> Arc<Frame<u16>> {
+    let deepen = |plane: &Plane| {
+        let values = plane.data.iter().enumerate().map(|(i, &v)| 256 * u16::from(v) + (89 * i % 251) as u16);
+        Plane::from_vec(plane.w, plane.h, values.collect())
+    };
+    Arc::new(Frame { planes: frame.planes.iter().map(deepen).collect() })
+}
+
 /// Ce que le programme fait de ce film.
-fn whole(film: &[Arc<Frame>], given: &[(&str, &str)]) -> Vec<Arc<Frame>> {
+fn whole<P: Level>(film: &[Arc<Frame<P>>], given: &[(&str, &str)]) -> Vec<Arc<Frame<P>>> {
     let mut p = Params { tff: Some(true), interlaced: true, ..Params::default() };
     given.iter().for_each(|(key, value)| p.set(key, value).unwrap());
-    let input = Clip::from_shared(FILM, (25, 1), film.to_vec());
+    let input = Clip::from_shared(Format { depth: P::DEPTH, ..FILM }, (25, 1), film.to_vec());
     let out = chain(&input, &Inject::default(), &mut Graph::new(resolve(&p).unwrap())).unwrap();
     (0..out.len()).map(|n| out.get(n)).collect()
 }
 
 /// Les lignes d'une image dans les couleurs de l'hôte : il élargit la chroma, et range tout de bas en haut.
-fn show<S: Sample>(matrix: &Matrix, frame: &Frame, pixels: &mut [S]) {
+fn show<P: Level, S: Sample>(matrix: &Matrix, frame: &Frame<P>, pixels: &mut [S]) {
     for (y, row) in pixels.as_chunks_mut::<{ 96 * 4 }>().0.iter_mut().take(64).enumerate() {
-        let (mut u, mut v) = ([0; 96], [0; 96]);
+        let (mut u, mut v) = ([P::default(); 96], [P::default(); 96]);
         widen(frame.planes[1].row(63 - y), &mut u);
         widen(frame.planes[2].row(63 - y), &mut v);
-        matrix.write_row::<S, 4>([frame.planes[0].row(63 - y), &u, &v], row);
+        matrix.write_row::<P, S, 4>([frame.planes[0].row(63 - y), &u, &v], row);
     }
 }
 
 /// Le chemin inverse.
-fn read<S: Sample>(matrix: &Matrix, pixels: &[S]) -> Frame {
-    let mut planes = [96, 48, 48].map(|w| vec![0; w * 64]);
+fn read<P: Level, S: Sample>(matrix: &Matrix, pixels: &[S]) -> Frame<P> {
+    let mut planes = [96, 48, 48].map(|w| vec![P::default(); w * 64]);
     for (y, row) in pixels.as_chunks::<{ 96 * 4 }>().0.iter().take(64).enumerate() {
-        let (mut u, mut v) = ([0; 96], [0; 96]);
+        let (mut u, mut v) = ([P::default(); 96], [P::default(); 96]);
         let y = 63 - y;
-        matrix.read_row::<S, 4>(row, [&mut planes[0][96 * y..96 * (y + 1)], &mut u, &mut v]);
+        matrix.read_row::<P, S, 4>(row, [&mut planes[0][96 * y..96 * (y + 1)], &mut u, &mut v]);
         halve(&u, &mut planes[1][48 * y..48 * (y + 1)]);
         halve(&v, &mut planes[2][48 * y..48 * (y + 1)]);
     }
@@ -190,6 +200,8 @@ struct Editor {
     rough: bool,
     /// Il compte en lumière, et non en nombres de la vidéo.
     linear: bool,
+    /// Le film a seize bits.
+    deep: bool,
     /// Il croise ses rendus : pendant que le greffon attend de lui une image, il lui en fait rendre une autre, par
     /// un autre fil. Voici ce qu'il en a reçu.
     crossed: Option<Mutex<Vec<(usize, Frame)>>>,
@@ -410,6 +422,7 @@ impl Editor {
             bytes,
             rough: false,
             linear: false,
+            deep: false,
             crossed: None,
             rank: None,
             stock: None,
@@ -463,8 +476,8 @@ impl Editor {
         named[name].set.0.lock().unwrap().insert(("OfxParamPropDefault".into(), 0), value);
     }
 
-    fn matrix(&self) -> Matrix {
-        Matrix::new(false, self.bytes, self.linear)
+    fn matrix<P: Level>(&self) -> Matrix {
+        Matrix::new(false, self.bytes, self.linear, P::DEPTH)
     }
 
     /// L'image de la source que montre le montage à cet instant.
@@ -486,10 +499,12 @@ impl Editor {
             frame = &rounded;
         }
         let mut shown = Shown::new(self.bytes, 0.25);
-        if self.bytes {
-            show(&self.matrix(), frame, bytes_of(&mut shown.pixels));
+        if self.deep {
+            show(&self.matrix::<u16>(), &deepened(frame), &mut shown.pixels);
+        } else if self.bytes {
+            show(&self.matrix::<u8>(), frame, bytes_of(&mut shown.pixels));
         } else {
-            show(&self.matrix(), frame, &mut shown.pixels);
+            show(&self.matrix::<u8>(), frame, &mut shown.pixels);
         }
         Some(shown)
     }
@@ -510,8 +525,13 @@ impl Editor {
         (time, frame.expect("le greffon garde un verrou pendant qu'il demande une image"))
     }
 
-    /// Demande une image, comme un vrai : d'abord ce qu'il faudra, puis l'image.
+    /// Demande une image, et la relit sur huit bits.
     fn render(&self, time: usize) -> Result<Frame, String> {
+        self.render_as::<u8>(time)
+    }
+
+    /// Demande une image, comme un vrai : d'abord ce qu'il faudra, puis l'image.
+    fn render_as<P: Level>(&self, time: usize) -> Result<Frame<P>, String> {
         let args = Set::default().with("OfxPropTime", [Value::Double(time as f64)]);
         let args = args.with("OfxImageEffectPropRenderScale", [Value::Double(1.0), Value::Double(1.0)]);
         let args = match self.rank {
@@ -548,10 +568,10 @@ impl Editor {
             None => assert_eq!(status, OK, "un échec sans un mot"),
         }
         if self.bytes {
-            return Ok(read(&self.matrix(), bytes_of(&mut out.pixels)));
+            return Ok(read(&self.matrix::<P>(), bytes_of(&mut out.pixels)));
         }
         assert!(out.pixels.iter().skip(3).step_by(4).all(|&alpha| alpha == 0.25), "l'opacité a changé");
-        Ok(read(&self.matrix(), &out.pixels))
+        Ok(read(&self.matrix::<P>(), &out.pixels))
     }
 }
 
@@ -626,10 +646,10 @@ fn copies_of_the_effect_share_a_chain() {
     let copies = [(); 2].map(|()| Editor::new(film.clone(), 2, 0, false));
     for (time, expected) in expected.iter().enumerate() {
         assert!(copies[time % 2].render(time).unwrap() == **expected, "instant {time}");
-        assert_eq!(count(19), 1, "instant {time}");
+        assert_eq!(count::<u8>(19), 1, "instant {time}");
     }
     drop(copies);
-    assert_eq!(count(19), 0);
+    assert_eq!(count::<u8>(19), 0);
 }
 
 /// Deux clips de même longueur et qui commencent de même passent d'abord pour des copies. Dès qu'ils diffèrent, chacun
@@ -645,7 +665,7 @@ fn a_look_alike_is_not_a_copy() {
         for (clip, expected) in clips.iter().zip(&expected) {
             assert!(clip.render(time).unwrap() == *expected[time], "instant {time}");
         }
-        chains.push(count(21));
+        chains.push(count::<u8>(21));
     }
     assert_eq!((chains[0], chains[41]), (1, 2), "{chains:?}");
 }
@@ -658,10 +678,10 @@ fn a_forgotten_chain_is_given_back() {
     let editor = Editor::new(film, 2, 0, false);
     for (time, expected) in expected.iter().enumerate().take(16).skip(8) {
         assert!(editor.render(time).unwrap() == **expected, "instant {time}");
-        assert_eq!(count(17), 1);
+        assert_eq!(count::<u8>(17), 1);
         if time % 3 == 0 {
             forget(17);
-            assert_eq!(count(17), 0);
+            assert_eq!(count::<u8>(17), 0);
         }
     }
 }
@@ -750,7 +770,7 @@ fn a_host_may_count_in_images() {
             assert!(image == *expected[time + cut] || (cut, time) == (1, 0), "coupe {cut}, instant {time}");
         }
         // Une seule chaîne a suffi, ou deux quand le premier instant a trompé.
-        assert!(count(22) <= 1 + cut);
+        assert!(count::<u8>(22) <= 1 + cut);
     }
 }
 
@@ -801,7 +821,7 @@ fn the_settings_are_obeyed() {
     editor.choose("fieldOrder", Value::Int(2));
     editor.choose("settings", Value::Text(c"TR2=3 Sharpness=0.5".into()));
     // Ce que l'hôte montre sur huit bits n'est pas tout à fait le film : on part de ce qu'il montre.
-    let matrix = Matrix::new(false, true, false);
+    let matrix = Matrix::new(false, true, false, Depth::EIGHT);
     let shown = |frame: &Arc<Frame>| {
         let mut pixels = [0u8; 96 * 64 * 4];
         show(&matrix, frame, &mut pixels);
@@ -814,6 +834,44 @@ fn the_settings_are_obeyed() {
         let ours = editor.render(time).unwrap();
         let off = (0..3).flat_map(|i| ours.planes[i].data.iter().zip(theirs.planes[i].data.iter()));
         assert!(off.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 1, "instant {time}");
+    }
+}
+
+/// Quand on coche « 16 bits », rien ne se perd d'un film qui les a : ce sont les images du programme, au bit près. On
+/// peut cocher et décocher au milieu du film.
+#[test]
+fn sixteen_bits_keep_every_shade() {
+    let film = film(14, 0);
+    let deep: Vec<_> = film.iter().map(|frame| deepened(frame)).collect();
+    let mut editor = Editor::new(film.clone(), 2, 0, false);
+    editor.deep = true;
+    editor.choose("sixteenBits", Value::Int(1));
+    let expected = whole(&deep, &[]);
+    for (time, expected) in expected.iter().enumerate() {
+        assert!(editor.render_as::<u16>(time).unwrap() == **expected, "instant {time}");
+    }
+    assert_eq!((count::<u8>(14), count::<u16>(14)), (0, 1));
+    // L'hôte montre maintenant un film de huit bits, et la case est décochée.
+    editor.deep = false;
+    editor.choose("sixteenBits", Value::Int(0));
+    for (time, expected) in whole(&film, &[]).iter().enumerate().skip(9) {
+        assert!(editor.render(time).unwrap() == **expected, "instant {time}");
+    }
+}
+
+/// Un hôte sur huit bits peut le demander aussi : on calcule finement, et l'on n'arrondit qu'à la fin.
+#[test]
+fn bytes_may_be_worked_on_sixteen_bits() {
+    let film = film(15, 0);
+    let editor = Editor::new(film.clone(), 2, 0, true);
+    editor.choose("sixteenBits", Value::Int(1));
+    let expected = whole(&film, &[]);
+    for (time, theirs) in expected.iter().enumerate() {
+        let ours = editor.render(time).unwrap();
+        // Ce sont à peu près les images de huit bits : d'un calcul à l'autre, un vecteur change çà et là.
+        let gaps = (0..3).flat_map(|i| ours.planes[i].data.iter().zip(theirs.planes[i].data.iter()));
+        let far = gaps.filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        assert!(far < 96 * 64 / 20, "instant {time} : {far} pixels");
     }
 }
 

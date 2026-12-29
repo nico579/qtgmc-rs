@@ -15,25 +15,26 @@ pub(super) use dct::Waves;
 
 use crate::mvtools::planes::{Level, Patch, PelPlane, read_block};
 use crate::mvtools::sad::{SadKernel, luma};
+use crate::pixel::Pixel;
 
-pub(super) struct Measure<'a> {
-    luma: Side<'a, 1>,
-    chroma: Option<Side<'a, 2>>,
+pub(super) struct Measure<'a, P = u8> {
+    luma: Side<'a, P, 1>,
+    chroma: Option<Side<'a, P, 2>>,
     /// La mesure que choisit `dct`, si ce n'est pas la SAD.
-    waves: Option<Waves>,
+    waves: Option<Waves<P>>,
     known_luma: Known,
     known_chroma: Known,
 }
 
-impl<'a> Measure<'a> {
+impl<'a, P: Pixel> Measure<'a, P> {
     /// De quoi comparer des blocs de `blk` pixels de `src` à ceux de `refp` ; avec leur chroma, si
     /// l'on en donne les réductions ; et par la mesure `waves` à la place de la SAD, s'il y en a une.
     pub(super) fn new(
-        src: &'a Level,
-        refp: &'a Level,
+        src: &'a Level<P>,
+        refp: &'a Level<P>,
         blk: usize,
         chroma: Option<(usize, usize)>,
-        waves: Option<Waves>,
+        waves: Option<Waves<P>>,
     ) -> Self {
         let chroma = chroma.map(|ratio| {
             let planes = src.uv.as_ref().zip(refp.uv.as_ref());
@@ -114,25 +115,25 @@ impl<'a> Measure<'a> {
     }
 }
 
-/// Un des plans où l'on compare : la luma, ou la chroma, où U et V alternent (C octets par pixel).
-struct Side<'a, const C: usize> {
-    src: &'a PelPlane<C>,
+/// Un des plans où l'on compare : la luma, ou la chroma, où U et V alternent (C valeurs par pixel).
+struct Side<'a, P, const C: usize> {
+    src: &'a PelPlane<P, C>,
     /// Les sous-plans de l'image où l'on cherche, rangés par position dans le pixel, comme
     /// `PelPlane::at` les désigne ; le masque de cette position, et son nombre de bits.
-    planes: [&'a [u8]; 16],
+    planes: [&'a [P]; 16],
     mask: i32,
     bits: u32,
     /// De combien de bits réduire un vecteur de la luma, en x et en y.
     reduce: (u32, u32),
-    kernel: SadKernel,
+    kernel: SadKernel<P>,
     /// Le bloc source, recopié d'un seul tenant, et sa place dans le plan, dans l'unité des vecteurs.
-    block: Vec<u8>,
+    block: Vec<P>,
     x: i32,
     y: i32,
 }
 
-impl<'a, const C: usize> Side<'a, C> {
-    fn new(src: &'a PelPlane<C>, refp: &'a PelPlane<C>, (xr, yr): (usize, usize), blk: usize) -> Self {
+impl<'a, P: Pixel, const C: usize> Side<'a, P, C> {
+    fn new(src: &'a PelPlane<P, C>, refp: &'a PelPlane<P, C>, (xr, yr): (usize, usize), blk: usize) -> Self {
         let (positions, kernel) = (refp.pel * refp.pel, SadKernel::new(C * (blk / xr), blk / yr));
         assert!(matches!(refp.pel, 1 | 2 | 4) && refp.sub.len() >= positions, "plan sans ses sous-plans");
         assert_eq!(src.pitch, refp.pitch, "deux plans de même taille attendus");
@@ -143,7 +144,7 @@ impl<'a, const C: usize> Side<'a, C> {
             mask: refp.pel as i32 - 1,
             bits: refp.pel.trailing_zeros(),
             reduce: (xr.trailing_zeros(), yr.trailing_zeros()),
-            block: vec![0; kernel.w * kernel.h],
+            block: vec![P::default(); kernel.w * kernel.h],
             kernel,
             x: 0,
             y: 0,
@@ -167,7 +168,7 @@ impl<'a, const C: usize> Side<'a, C> {
 
     /// Le bloc que désigne le vecteur (x, y), déjà réduit.
     #[inline(always)]
-    fn at(&self, (x, y): (i32, i32)) -> Patch<'a> {
+    fn at(&self, (x, y): (i32, i32)) -> Patch<'a, P> {
         let (x, y) = (self.x + x, self.y + y);
         let (position, pitch) = ((x & self.mask) | ((y & self.mask) << self.bits), self.src.pitch);
         let start = (y >> self.bits) as usize * pitch + C * (x >> self.bits) as usize;
@@ -175,7 +176,7 @@ impl<'a, const C: usize> Side<'a, C> {
     }
 
     #[inline(always)]
-    fn sad(&self, there: Patch) -> i64 {
+    fn sad(&self, there: Patch<P>) -> i64 {
         self.kernel.sad(&self.block, there)
     }
 }

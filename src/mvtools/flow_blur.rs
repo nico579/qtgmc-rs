@@ -8,6 +8,7 @@ use super::enlarge::enlarge;
 use super::planes::{PelPlane, SuperClip};
 use super::{Mv, VectorClip, VectorField};
 use crate::clip::Clip;
+use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
 
 /// MFlowBlur, avec `prec=1` : l'image n, étalée sur `blur` pour cent de l'intervalle entre deux
@@ -15,14 +16,14 @@ use crate::plane::{Frame, Plane};
 /// (`after`), ceux de l'image d'après vers la précédente (`before`). Sans eux, au bord du clip ou à un
 /// changement de scène, elle passe telle quelle.
 #[track_caller]
-pub fn mflowblur(
-    sup: &SuperClip,
+pub fn mflowblur<P: Pixel>(
+    sup: &SuperClip<P>,
     after: &VectorClip,
     before: &VectorClip,
     blur: f64,
     thscd1: i64,
     thscd2: i64,
-) -> Clip {
+) -> Clip<P> {
     let (sup, after, before) = (sup.clone(), after.clone(), before.clone());
     let (fmt, fps, len, delta) = (sup.clip.fmt, sup.clip.fps, sup.clip.len(), after.delta);
     // La part des vecteurs à parcourir de chaque côté, en 256es ; le calcul est en simple précision.
@@ -52,13 +53,13 @@ pub fn mflowblur(
 ///
 /// Les points sont pris à pas réguliers, un par unité de vecteur au plus, dans l'image agrandie au
 /// `pel` : les sous-plans de `fine`.
-fn blurred<const C: usize>(
-    fine: &PelPlane<C>,
+fn blurred<P: Pixel, const C: usize>(
+    fine: &PelPlane<P, C>,
     fields: [&VectorField; 2],
     ratio: (usize, usize),
     (w, h): (usize, usize),
     part: i32,
-) -> [Plane; C] {
+) -> [Plane<P>; C] {
     let pel = fine.pel as i32;
     let courses = fields.map(|field| Course::new(field, ratio, (w, h), pel));
     std::array::from_fn(|c| {
@@ -66,7 +67,7 @@ fn blurred<const C: usize>(
             for (x, o) in out.iter_mut().enumerate() {
                 let sample = |dx: i32, dy: i32| {
                     let there = fine.at(x as i32 * pel + dx, y as i32 * pel + dy);
-                    i32::from(there.plane[there.start + c])
+                    there.plane[there.start + c].int()
                 };
                 let (mut sum, mut count) = (sample(0, 0), 1);
                 for course in &courses {
@@ -79,7 +80,7 @@ fn blurred<const C: usize>(
                         count += steps;
                     }
                 }
-                *o = (sum / count) as u8;
+                *o = P::new(sum / count);
             }
         })
     })

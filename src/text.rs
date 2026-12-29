@@ -7,18 +7,18 @@
 
 use crate::clip::{Clip, Format};
 use crate::font::{CHARACTER_HEIGHT, CHARACTER_WIDTH, FONT_BITMAP};
+use crate::pixel::Pixel;
 use crate::plane::Frame;
 
 /// Ce qu'on laisse entre le texte et les bords de l'image.
 const MARGIN: usize = 16;
 
-/// L'encre et le fond, et la chroma de ce qui n'a pas de couleur.
-const INK: u8 = 235;
-const PAPER: u8 = 16;
-const GRAY: u8 = 128;
+/// L'encre et le fond, en niveaux de 8 bits.
+const INK: i32 = 235;
+const PAPER: i32 = 16;
 
 /// Le même texte, écrit sur chaque image de `c`.
-pub fn text(c: &Clip, text: &str) -> Result<Clip, String> {
+pub fn text<P: Pixel>(c: &Clip<P>, text: &str) -> Result<Clip<P>, String> {
     let fmt = c.fmt;
     let (least_w, least_h) = (2 * MARGIN + CHARACTER_WIDTH, 2 * MARGIN + CHARACTER_HEIGHT);
     if fmt.w < least_w || fmt.h < least_h {
@@ -69,19 +69,21 @@ fn rank(code: u8) -> u8 {
 }
 
 /// Écrit un caractère dans la case qui commence en (x, y).
-fn write(frame: &mut Frame, fmt: Format, character: u8, (x, y): (usize, usize)) {
+fn write<P: Pixel>(frame: &mut Frame<P>, fmt: Format, character: u8, (x, y): (usize, usize)) {
+    let [ink, paper] = [INK, PAPER].map(|level| P::new(fmt.depth.scale(level)));
+    let gray = P::new(fmt.depth.neutral());
     let glyph = &FONT_BITMAP[usize::from(character) * CHARACTER_HEIGHT..][..CHARACTER_HEIGHT];
     let luma = &mut frame.planes[0].data_mut()[y * fmt.w..];
     for (row, bits) in luma.chunks_exact_mut(fmt.w).zip(glyph) {
         for (i, pixel) in row[x..][..CHARACTER_WIDTH].iter_mut().enumerate() {
-            *pixel = if bits & (0x80 >> i) != 0 { INK } else { PAPER };
+            *pixel = if bits & (0x80 >> i) != 0 { ink } else { paper };
         }
     }
     for chroma in &mut frame.planes[1..] {
         let w = chroma.w;
         let rows = chroma.data_mut()[(y >> fmt.ssy) * w..].chunks_exact_mut(w);
         for row in rows.take(CHARACTER_HEIGHT >> fmt.ssy) {
-            row[x >> fmt.ssx..][..CHARACTER_WIDTH >> fmt.ssx].fill(GRAY);
+            row[x >> fmt.ssx..][..CHARACTER_WIDTH >> fmt.ssx].fill(gray);
         }
     }
 }
@@ -89,6 +91,7 @@ fn write(frame: &mut Frame, fmt: Format, character: u8, (x, y): (usize, usize)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pixel::Depth;
 
     #[test]
     fn characters_missing_from_the_font_are_underlined() {
@@ -108,8 +111,15 @@ mod tests {
     /// Un « L » au milieu d'une image en 4:2:0 : seule sa case change.
     #[test]
     fn a_character_fills_its_cell() {
-        let fmt = Format { w: 48, h: 48, ssx: 1, ssy: 1, planes: 3 };
-        let clip = Clip::from_frames(fmt, (25, 1), vec![fmt.blank(77)]);
+        a_character_fills_its_cell_on::<u8>(8);
+        a_character_fills_its_cell_on::<u16>(10);
+    }
+
+    fn a_character_fills_its_cell_on<P: Pixel>(bits: u32) {
+        let depth = Depth::new(bits).unwrap();
+        let [back, ink, paper, gray] = [77, INK, PAPER, 128].map(|level| P::new(depth.scale(level)));
+        let fmt = Format { w: 48, h: 48, ssx: 1, ssy: 1, planes: 3, depth };
+        let clip = Clip::from_frames(fmt, (25, 1), vec![fmt.blank(back)]);
         let frame = text(&clip, "L").unwrap().get(0);
         let inside = |p: usize, x: usize, y: usize| {
             let (w, h) = if p == 0 { (8, 16) } else { (4, 8) };
@@ -118,17 +128,16 @@ mod tests {
         };
         for (p, plane) in frame.planes.iter().enumerate() {
             for y in 0..plane.h {
-                for x in 0..plane.w {
-                    let v = plane.get(x, y);
+                for (x, &v) in plane.row(y).iter().enumerate() {
                     let right = match (inside(p, x, y), p) {
-                        (false, _) => v == 77,
-                        (true, 0) => v == INK || v == PAPER,
-                        (true, _) => v == GRAY,
+                        (false, _) => v == back,
+                        (true, 0) => v == ink || v == paper,
+                        (true, _) => v == gray,
                     };
-                    assert!(right, "plan {p}, ({x}, {y}) : {v}");
+                    assert!(right, "{bits} bits, plan {p}, ({x}, {y}) : {v:?}");
                 }
             }
         }
-        assert!(frame.planes[0].data.contains(&INK));
+        assert!(frame.planes[0].data.contains(&ink));
     }
 }

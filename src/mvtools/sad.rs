@@ -26,46 +26,56 @@ use x86 as kernels;
 pub(super) use neon::add_sad;
 
 use super::planes::Patch;
+use crate::pixel::Pixel;
+#[cfg(target_arch = "x86_64")]
+use crate::pixel::recast;
 
 /// La SAD des blocs d'une taille donnée.
 #[derive(Clone, Copy)]
-pub(super) struct SadKernel {
+pub(super) struct SadKernel<P = u8> {
     /// La fonction de cette taille, si elle en a une à elle.
-    fixed: Option<SadFn>,
+    fixed: Option<SadFn<P>>,
     pub(super) w: usize,
     pub(super) h: usize,
 }
 
 /// Le bloc source, d'un seul tenant, puis l'autre et l'écart de deux de ses lignes : trois arguments,
 /// qui passent tous dans des registres.
-type SadFn = unsafe fn(*const u8, *const u8, usize) -> i64;
+type SadFn<P = u8> = unsafe fn(*const P, *const P, usize) -> i64;
 
-impl SadKernel {
-    /// Pour des blocs de `h` lignes de `w` octets.
-    pub(super) fn new(w: usize, h: usize) -> SadKernel {
+impl<P: Pixel> SadKernel<P> {
+    /// Pour des blocs de `h` lignes de `w` pixels.
+    pub(super) fn new(w: usize, h: usize) -> Self {
         #[cfg(target_arch = "x86_64")]
-        if let fixed @ Some(_) = x86::avx2(w, h) {
-            return SadKernel { fixed, w, h };
+        {
+            let fixed = if size_of::<P>() == 1 {
+                x86::avx2(w, h).and_then(recast)
+            } else {
+                x86::avx2_words(w, h).and_then(recast)
+            };
+            if fixed.is_some() {
+                return SadKernel { fixed, w, h };
+            }
         }
         SadKernel::base(w, h)
     }
 
     /// Sans rien demander de plus que le socle du processeur.
-    fn base(w: usize, h: usize) -> SadKernel {
+    fn base(w: usize, h: usize) -> Self {
         // Les blocs carrés, qui sont aussi leur chroma entrelacée en 4:2:2 ; et cette chroma en 4:2:0
         // et en 4:4:4, deux fois plus large que haute.
-        let fixed: Option<SadFn> = match (w, h) {
-            (4, 4) => Some(sad_fixed::<4, 4>),
-            (8, 4) => Some(sad_fixed::<8, 4>),
-            (8, 8) => Some(sad_fixed::<8, 8>),
-            (16, 8) => Some(sad_fixed::<16, 8>),
-            (16, 16) => Some(sad_fixed::<16, 16>),
-            (32, 16) => Some(sad_fixed::<32, 16>),
-            (32, 32) => Some(sad_fixed::<32, 32>),
-            (64, 32) => Some(sad_fixed::<64, 32>),
-            (64, 64) => Some(sad_fixed::<64, 64>),
-            (128, 64) => Some(sad_fixed::<128, 64>),
-            (128, 128) => Some(sad_fixed::<128, 128>),
+        let fixed: Option<SadFn<P>> = match (w, h) {
+            (4, 4) => Some(sad_fixed::<P, 4, 4>),
+            (8, 4) => Some(sad_fixed::<P, 8, 4>),
+            (8, 8) => Some(sad_fixed::<P, 8, 8>),
+            (16, 8) => Some(sad_fixed::<P, 16, 8>),
+            (16, 16) => Some(sad_fixed::<P, 16, 16>),
+            (32, 16) => Some(sad_fixed::<P, 32, 16>),
+            (32, 32) => Some(sad_fixed::<P, 32, 32>),
+            (64, 32) => Some(sad_fixed::<P, 64, 32>),
+            (64, 64) => Some(sad_fixed::<P, 64, 64>),
+            (128, 64) => Some(sad_fixed::<P, 128, 64>),
+            (128, 128) => Some(sad_fixed::<P, 128, 128>),
             _ => None,
         };
         SadKernel { fixed, w, h }
@@ -73,7 +83,7 @@ impl SadKernel {
 
     /// La SAD de `block`, recopié d'un seul tenant, et du bloc `there`.
     #[inline(always)]
-    pub(super) fn sad(&self, block: &[u8], there: Patch) -> i64 {
+    pub(super) fn sad(&self, block: &[P], there: Patch<P>) -> i64 {
         assert!(block.len() >= self.w * self.h);
         let (here, pitch) = (block.as_ptr(), there.pitch);
         let there = there.address((self.w, self.h));
@@ -93,34 +103,63 @@ impl SadKernel {
 /// # Safety
 /// Celle de `sad_any`.
 #[inline(never)]
-unsafe fn sad_fixed<const W: usize, const H: usize>(here: *const u8, there: *const u8, pitch: usize) -> i64 {
+unsafe fn sad_fixed<P: Pixel, const W: usize, const H: usize>(
+    here: *const P,
+    there: *const P,
+    pitch: usize,
+) -> i64 {
     // SAFETY : garanti par l'appelant.
-    unsafe { kernels::sad(here, there, pitch, W, H) }
+    unsafe { sad(here, there, pitch, W, H) }
 }
 
 /// La SAD d'une taille quelconque. Elle reste hors de la boucle de recherche, dont elle occuperait la
 /// pile et les registres sans presque jamais servir.
 ///
 /// # Safety
-/// `here` donne h lignes de w octets, d'un seul tenant, et `there` h lignes de w octets qui se suivent
+/// `here` donne h lignes de w pixels, d'un seul tenant, et `there` h lignes de w pixels qui se suivent
 /// tous les `pitch`.
 #[inline(never)]
-unsafe fn sad_any(here: *const u8, there: *const u8, pitch: usize, w: usize, h: usize) -> i64 {
+unsafe fn sad_any<P: Pixel>(here: *const P, there: *const P, pitch: usize, w: usize, h: usize) -> i64 {
     // SAFETY : garanti par l'appelant.
-    unsafe { kernels::sad(here, there, pitch, w, h) }
+    unsafe { sad(here, there, pitch, w, h) }
+}
+
+/// L'une ou l'autre, par le noyau du processeur pour des octets.
+///
+/// # Safety
+/// Celle de `sad_any`.
+#[inline(always)]
+unsafe fn sad<P: Pixel>(here: *const P, there: *const P, pitch: usize, w: usize, h: usize) -> i64 {
+    // SAFETY : garanti par l'appelant ; un pixel d'un octet est un `u8`.
+    unsafe {
+        if size_of::<P>() == 1 {
+            kernels::sad(here.cast(), there.cast(), pitch, w, h)
+        } else {
+            scalar::sad(here, there, pitch, w, h)
+        }
+    }
 }
 
 /// Le calcul lui-même, pour les autres processeurs et pour les tailles que les noyaux ne traitent pas.
 mod scalar {
+    use crate::pixel::Pixel;
+
     /// # Safety
     /// Celle de `sad_any`.
-    pub(super) unsafe fn sad(here: *const u8, there: *const u8, pitch: usize, w: usize, h: usize) -> i64 {
+    #[inline(always)]
+    pub(super) unsafe fn sad<P: Pixel>(
+        here: *const P,
+        there: *const P,
+        pitch: usize,
+        w: usize,
+        h: usize,
+    ) -> i64 {
         let line = |y: usize| {
             // SAFETY : la ligne y est dans les deux blocs, garantis par l'appelant.
             let (a, b) = unsafe {
                 (std::slice::from_raw_parts(here.add(y * w), w), std::slice::from_raw_parts(there.add(y * pitch), w))
             };
-            a.iter().zip(b).map(|(&a, &b)| i64::from(a.abs_diff(b))).sum::<i64>()
+            i64::from(a.iter().zip(b).map(|(&a, &b)| (a.int() - b.int()).abs()).sum::<i32>())
         };
         (0..h).map(line).sum()
     }
@@ -129,8 +168,8 @@ mod scalar {
 use scalar as kernels;
 
 /// La lumière d'un bloc carré de `blk` pixels : leur somme (LUMA).
-pub(super) fn luma(block: Patch, blk: usize) -> i32 {
-    block.lines((blk, blk)).flatten().map(|&v| i32::from(v)).sum()
+pub(super) fn luma<P: Pixel>(block: Patch<P>, blk: usize) -> i32 {
+    block.lines((blk, blk)).flatten().map(|v| v.int()).sum()
 }
 
 /// La SATD de deux blocs carrés de `blk` pixels, le premier d'un seul tenant : dans chaque carré de
@@ -140,21 +179,23 @@ pub(super) fn luma(block: Patch, blk: usize) -> i32 {
 /// MVTools l'a reprise de x264. La division tombe toujours juste, car |u + v| + |u - v| vaut deux fois
 /// le plus grand des deux : peu importe donc à quel moment on la fait.
 #[inline]
-pub(super) fn satd(block: &[u8], there: Patch, blk: usize) -> i64 {
+pub(super) fn satd<P: Pixel>(block: &[P], there: Patch<P>, blk: usize) -> i64 {
     #[cfg(target_arch = "x86_64")]
-    if blk == 4 || blk.is_multiple_of(8) {
+    if let (Some([block]), Some(there)) = (P::bytes([block]), there.bytes())
+        && (blk == 4 || blk.is_multiple_of(8))
+    {
         return x86::satd(block, there, blk);
     }
     satd_base(block, there, blk)
 }
 
-fn satd_base(block: &[u8], there: Patch, blk: usize) -> i64 {
+fn satd_base<P: Pixel>(block: &[P], there: Patch<P>, blk: usize) -> i64 {
     let here = Patch::packed(block, blk);
     let mut total = 0;
     for by in (0..blk).step_by(4) {
         for bx in (0..blk).step_by(4) {
-            let pixel = |from: Patch, y: usize, x: usize| {
-                i32::from(from.plane[from.start + (by + y) * from.pitch + bx + x])
+            let pixel = |from: Patch<P>, y: usize, x: usize| {
+                from.plane[from.start + (by + y) * from.pitch + bx + x].int()
             };
             let rows: [[i32; 4]; 4] = std::array::from_fn(|y| {
                 hadamard(std::array::from_fn(|x| pixel(here, y, x) - pixel(there, y, x)))
@@ -175,31 +216,37 @@ fn hadamard([a, b, c, d]: [i32; 4]) -> [i32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pixel::Depth;
     use crate::test_util::Lcg;
 
     /// Un bloc d'un seul tenant, et un autre posé dans un plan à peine assez grand pour lui : une
     /// lecture de trop se verrait à la vérification des bornes.
-    fn draw(rng: &mut Lcg, w: usize, h: usize) -> (Vec<u8>, Vec<u8>, usize, usize) {
+    fn draw<P: Pixel>(rng: &mut Lcg, w: usize, h: usize, depth: Depth) -> (Vec<P>, Vec<P>, usize, usize) {
         let (start, pitch) = (rng.below(50) as usize, w + rng.below(40) as usize);
-        let mut bytes = |n: usize| (0..n).map(|_| rng.byte()).collect::<Vec<u8>>();
-        (bytes(w * h), bytes(start + (h - 1) * pitch + w), start, pitch)
+        let mut pixels = |n: usize| (0..n).map(|_| P::new(rng.bits(depth.bits()))).collect::<Vec<P>>();
+        (pixels(w * h), pixels(start + (h - 1) * pitch + w), start, pitch)
     }
 
     /// Toutes les tailles, celles qui ont leur fonction et quelques autres, avec le socle du
     /// processeur et avec ce qu'il a de mieux.
     #[test]
     fn sad_kernels_match_the_base() {
-        let mut rng = Lcg(7);
+        sad_kernels_match_the_base_on::<u8>(8);
+        sad_kernels_match_the_base_on::<u16>(16);
+    }
+
+    fn sad_kernels_match_the_base_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(7), Depth::new(bits).unwrap());
         let square = [2, 4, 8, 16, 32, 64, 128, 48, 12].map(|n| (n, n));
         let others = [(2, 4), (4, 8), (8, 4), (8, 16), (16, 8), (16, 32), (32, 16), (32, 64), (64, 32), (64, 128)];
         for (w, h) in square.into_iter().chain(others).chain([(128, 64), (6, 3), (8, 3), (2, 6), (4, 2)]) {
             for _ in 0..20 {
-                let (block, plane, start, pitch) = draw(&mut rng, w, h);
+                let (block, plane, start, pitch) = draw::<P>(&mut rng, w, h, depth);
                 let there = Patch { plane: &plane, start, pitch };
-                // SAFETY : les deux blocs ont été faits à la taille w x h.
-                let want = unsafe { scalar::sad(block.as_ptr(), there.address((w, h)), pitch, w, h) };
-                assert_eq!(SadKernel::base(w, h).sad(&block, there), want, "{w}x{h}, socle");
-                assert_eq!(SadKernel::new(w, h).sad(&block, there), want, "{w}x{h}, au mieux");
+                let gap = |i: usize| block[i].int().abs_diff(plane[start + i / w * pitch + i % w].int());
+                let want: i64 = (0..w * h).map(|i| i64::from(gap(i))).sum();
+                assert_eq!(SadKernel::base(w, h).sad(&block, there), want, "{w}x{h}, {bits} bits, socle");
+                assert_eq!(SadKernel::new(w, h).sad(&block, there), want, "{w}x{h}, {bits} bits, au mieux");
             }
         }
     }
@@ -217,28 +264,34 @@ mod tests {
     }
 
     /// La SATD suit sa définition, la moitié de la somme des |H·D·Hᵀ| (H, la matrice de Hadamard
-    /// d'ordre 4), sur des blocs quelconques, et sur les écarts extrêmes (0 contre 255), qui éprouvent
-    /// les entiers de 16 bits.
+    /// d'ordre 4), sur des blocs quelconques, et sur les écarts extrêmes (noir contre blanc), qui
+    /// éprouvent les entiers où on la calcule.
     #[test]
     fn satd_matches_its_definition() {
+        satd_matches_its_definition_on::<u8>(8);
+        satd_matches_its_definition_on::<u16>(16);
+    }
+
+    fn satd_matches_its_definition_on<P: Pixel>(bits: u32) {
         const H: [[i32; 4]; 4] = [[1, 1, 1, 1], [1, -1, 1, -1], [1, 1, -1, -1], [1, -1, -1, 1]];
-        let mut rng = Lcg(19);
+        let (mut rng, depth) = (Lcg(19), Depth::new(bits).unwrap());
         for (blk, extreme) in [4, 8, 16, 32].iter().flat_map(|&blk| [(blk, false), (blk, true)]) {
-            let (mut block, mut plane, start, pitch) = draw(&mut rng, blk, blk);
+            let (mut block, mut plane, start, pitch) = draw::<P>(&mut rng, blk, blk, depth);
             if extreme {
-                block.iter_mut().chain(&mut plane).for_each(|v| *v = if *v < 128 { 0 } else { 255 });
+                let to_the_end = |v: P| P::new(if v.int() < depth.neutral() { 0 } else { depth.peak() });
+                block.iter_mut().chain(&mut plane).for_each(|v| *v = to_the_end(*v));
             }
             let wave = |by: usize, bx: usize, u: usize, v: usize| -> i32 {
                 let at = |y: usize, x: usize| ((by + y) * blk + bx + x, start + (by + y) * pitch + bx + x);
-                let gap = |y: usize, x: usize| i32::from(block[at(y, x).0]) - i32::from(plane[at(y, x).1]);
+                let gap = |y: usize, x: usize| block[at(y, x).0].int() - plane[at(y, x).1].int();
                 (0..16).map(|i| H[u][i / 4] * gap(i / 4, i % 4) * H[v][i % 4]).sum()
             };
             let square = |by: usize, bx: usize| (0..16).map(|i| wave(by, bx, i / 4, i % 4).abs()).sum::<i32>() / 2;
             let squares = (0..blk).step_by(4).flat_map(|by| (0..blk).step_by(4).map(move |bx| (by, bx)));
             let want: i64 = squares.map(|(by, bx)| i64::from(square(by, bx))).sum();
             let there = Patch { plane: &plane, start, pitch };
-            assert_eq!(satd_base(&block, there, blk), want, "{blk}x{blk}, extrême {extreme}");
-            assert_eq!(satd(&block, there, blk), want, "{blk}x{blk}, extrême {extreme}");
+            assert_eq!(satd_base(&block, there, blk), want, "{blk}x{blk}, {bits} bits, extrême {extreme}");
+            assert_eq!(satd(&block, there, blk), want, "{blk}x{blk}, {bits} bits, extrême {extreme}");
         }
     }
 }

@@ -106,7 +106,7 @@ pub(super) fn vresharp_row(a: &[u8], b: &[u8], c: &[u8], out: &mut [u8], precise
 /// Les colonnes 1 à n - 2 ; `fused.rs` fait les deux autres. Seule cette expression garde ses
 /// flottants, à cause de sharpAdj, que l'on choisit.
 #[target_feature(enable = "neon")]
-pub(super) fn sharpen_inner(row: &[u8], blur: [&[u8]; 3], sums: &mut [u16], out: &mut [u8], sharp_adj: f32) {
+pub(super) fn sharpen_inner(row: &[u8], blur: [&[u8]; 3], sums: &mut [i16], out: &mut [u8], sharp_adj: f32) {
     let n = out.len();
     assert!(n >= 18 && sums.len() == n && row.len() == n);
     column_sums(blur, sums);

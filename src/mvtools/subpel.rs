@@ -10,6 +10,7 @@
 
 use super::planes::{PelPlane, average, average_rows, grow};
 use super::wiener::wiener;
+use crate::pixel::{Depth, Pixel, Wide};
 
 /// Les filtres au demi-pixel, dans l'ordre de leurs numéros (`sharp` dans MSuper).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,11 +36,11 @@ impl Sharp {
     /// Filtre toute une ligne : `row(i)` en donne les i-ièmes pixels à peser, de gauche à droite ou de
     /// haut en bas.
     #[inline(always)]
-    fn apply<'a>(self, out: &mut [u8], row: impl Fn(usize) -> &'a [u8]) {
+    fn apply<'a, P: Pixel>(self, out: &mut [P], row: impl Fn(usize) -> &'a [P], depth: Depth) {
         match self {
             Sharp::Bilinear => average_rows(out, row(0), row(1)),
-            Sharp::Bicubic => bicubic(out, [row(0), row(1), row(2), row(3)]),
-            Sharp::Wiener => wiener(out, [row(0), row(1), row(2), row(3), row(4), row(5)]),
+            Sharp::Bicubic => bicubic(out, [row(0), row(1), row(2), row(3)], depth),
+            Sharp::Wiener => wiener(out, [row(0), row(1), row(2), row(3), row(4), row(5)], depth),
         }
     }
 }
@@ -72,11 +73,11 @@ impl SubPixel {
     }
 }
 
-impl<const C: usize> PelPlane<C> {
+impl<P: Pixel, const C: usize> PelPlane<P, C> {
     /// Ajoute les sous-plans que demande la précision du mouvement.
-    pub(super) fn refine(&mut self, sub: SubPixel) {
+    pub(super) fn refine(&mut self, sub: SubPixel, depth: Depth) {
         if sub.pel > 1 {
-            half_pel(self, sub.sharp);
+            half_pel(self, sub.sharp, depth);
         }
         if sub.pel > 2 {
             quarter_pel(self);
@@ -89,11 +90,11 @@ crate::simd::multiversion! {
     ///
     /// Le filtre se choisit ici, une fois pour toutes : le compilateur écrit un balayage pour chacun,
     /// au lieu d'un seul qui se poserait la question à chaque ligne.
-    fn half_pel<const C: usize>(plane: &mut PelPlane<C>, sharp: Sharp) {
+    fn half_pel<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>, sharp: Sharp, depth: Depth) {
         match sharp {
-            Sharp::Bilinear => sweep(plane, Sharp::Bilinear),
-            Sharp::Bicubic => sweep(plane, Sharp::Bicubic),
-            Sharp::Wiener => sweep(plane, Sharp::Wiener),
+            Sharp::Bilinear => sweep(plane, Sharp::Bilinear, depth),
+            Sharp::Bicubic => sweep(plane, Sharp::Bicubic, depth),
+            Sharp::Wiener => sweep(plane, Sharp::Wiener, depth),
         }
     }
 }
@@ -102,18 +103,18 @@ crate::simd::multiversion! {
 /// y de chacun ne lit que quelques lignes du plan, ou celle qu'on vient d'écrire, toutes encore dans le
 /// cache.
 #[inline(always)]
-fn sweep<const C: usize>(plane: &mut PelPlane<C>, sharp: Sharp) {
+fn sweep<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>, sharp: Sharp, depth: Depth) {
     let (pitch, rows) = (plane.pitch, plane.rows);
     let row = |y: usize| &plane.sub[0][y * pitch..][..pitch];
     let [mut right, mut below, mut both] = [(); 3].map(|()| Vec::with_capacity(pitch * rows));
     for y in 0..rows {
         let below = grow(&mut below, pitch);
-        between_columns::<C>(sharp, grow(&mut right, pitch), row(y));
-        between_rows(sharp, below, y, rows, row);
+        between_columns::<_, C>(sharp, grow(&mut right, pitch), row(y), depth);
+        between_rows(sharp, below, y, rows, row, depth);
         if sharp == Sharp::Bilinear {
-            between_four::<C>(grow(&mut both, pitch), row(y), row((y + 1).min(rows - 1)));
+            between_four::<_, C>(grow(&mut both, pitch), row(y), row((y + 1).min(rows - 1)));
         } else {
-            between_columns::<C>(sharp, grow(&mut both, pitch), below);
+            between_columns::<_, C>(sharp, grow(&mut both, pitch), below, depth);
         }
     }
     plane.sub.extend([right, below, both]);
@@ -123,48 +124,55 @@ fn sweep<const C: usize>(plane: &mut PelPlane<C>, sharp: Sharp) {
 /// Une ligne vue un demi-pixel plus à droite. Près des bords, où il manque des pixels au filtre, c'est
 /// la moyenne des deux voisins ; et le dernier pixel, qui n'en a qu'un, est recopié.
 #[inline(always)]
-fn between_columns<const C: usize>(sharp: Sharp, out: &mut [u8], row: &[u8]) {
+fn between_columns<P: Pixel, const C: usize>(sharp: Sharp, out: &mut [P], row: &[P], depth: Depth) {
     let (first, last) = (C * (sharp.reach() - 1), out.len() - C);
     let end = last - C * sharp.reach();
     let row = &row[..out.len()];
     for i in (0..first).chain(end..last) {
         out[i] = average(row[i], row[i + C]);
     }
-    sharp.apply(&mut out[first..end], |i| &row[C * i..]);
+    sharp.apply(&mut out[first..end], |i| &row[C * i..], depth);
     out[last..].copy_from_slice(&row[last..]);
 }
 
 /// La même chose entre la ligne y et la suivante, d'un plan qui en compte `rows`.
 #[inline(always)]
-fn between_rows<'a>(sharp: Sharp, out: &mut [u8], y: usize, rows: usize, row: impl Fn(usize) -> &'a [u8]) {
+fn between_rows<'a, P: Pixel>(
+    sharp: Sharp,
+    out: &mut [P],
+    y: usize,
+    rows: usize,
+    row: impl Fn(usize) -> &'a [P],
+    depth: Depth,
+) {
     let first = sharp.reach() - 1;
     if y + 1 == rows {
         out.copy_from_slice(row(y));
     } else if y < first || y + 1 + sharp.reach() >= rows {
         average_rows(out, row(y), row(y + 1));
     } else {
-        sharp.apply(out, |i| row(y - first + i));
+        sharp.apply(out, |i| row(y - first + i), depth);
     }
 }
 
 #[inline(always)]
-fn bicubic(out: &mut [u8], rows: [&[u8]; 4]) {
-    let n = out.len();
+fn bicubic<P: Pixel>(out: &mut [P], rows: [&[P]; 4], depth: Depth) {
+    let (n, wide) = (out.len(), P::Wide::new);
     let [a, b, c, d] = rows.map(|row| &row[..n]);
     for (i, o) in out.iter_mut().enumerate() {
-        let sum = 9 * (i16::from(b[i]) + i16::from(c[i])) - i16::from(a[i]) - i16::from(d[i]);
-        *o = ((sum + 8) >> 4).clamp(0, 255) as u8;
+        let sum = wide(9) * (b[i].wide() + c[i].wide()) - a[i].wide() - d[i].wide();
+        *o = P::bounded((sum + wide(8)) >> 4, depth);
     }
 }
 
 /// La moyenne de quatre pixels en carré : pour le filtre bilinéaire, MVTools ne passe pas par la ligne
 /// du dessous. Dans la dernière colonne il n'en reste que deux.
 #[inline(always)]
-fn between_four<const C: usize>(out: &mut [u8], row: &[u8], next: &[u8]) {
+fn between_four<P: Pixel, const C: usize>(out: &mut [P], row: &[P], next: &[P]) {
     let last = out.len() - C;
     let four = row.iter().zip(&row[C..]).zip(next.iter().zip(&next[C..]));
     for (o, ((&a, &b), (&c, &d))) in out[..last].iter_mut().zip(four) {
-        *o = ((u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d) + 2) >> 2) as u8;
+        *o = P::narrow((a.wide() + b.wide() + c.wide() + d.wide() + P::Wide::new(2)) >> 2);
     }
     average_rows(&mut out[last..], &row[last..], &next[last..]);
 }
@@ -176,9 +184,9 @@ crate::simd::multiversion! {
     /// a déjà quatre : 0, 2, 8 et 10. Chacun des autres est la moyenne de ses deux voisins, d'abord
     /// entre deux lignes, puis entre deux colonnes. Au troisième quart, le second voisin est le plan
     /// d'où l'on est parti, un pixel plus loin.
-    fn quarter_pel<const C: usize>(plane: &mut PelPlane<C>) {
+    fn quarter_pel<P: Pixel, const C: usize>(plane: &mut PelPlane<P, C>) {
         let pitch = plane.pitch;
-        let mut sub: [Vec<u8>; 16] = Default::default();
+        let mut sub: [Vec<P>; 16] = Default::default();
         for (at, known) in [0, 2, 8, 10].into_iter().zip(plane.sub.drain(..)) {
             sub[at] = known;
         }
@@ -188,7 +196,7 @@ crate::simd::multiversion! {
         }
         for y in [0, 4, 8, 12] {
             sub[y + 1] = middle(&sub[y], &sub[y + 2]);
-            sub[y + 3] = middle_right::<C>(&sub[y], &sub[y + 2], pitch);
+            sub[y + 3] = middle_right::<_, C>(&sub[y], &sub[y + 2], pitch);
         }
         plane.sub = sub.into();
         plane.pel = 4;
@@ -197,23 +205,23 @@ crate::simd::multiversion! {
 
 /// À mi-chemin de deux plans.
 #[inline(always)]
-fn middle(a: &[u8], b: &[u8]) -> Vec<u8> {
+fn middle<P: Pixel>(a: &[P], b: &[P]) -> Vec<P> {
     a.iter().zip(b).map(|(&a, &b)| average(a, b)).collect()
 }
 
 /// `a` se lit une ligne plus bas. La dernière n'en a pas : MVTools ne l'écrit pas, et elle reste à
 /// zéro.
 #[inline(always)]
-fn middle_below(a: &[u8], b: &[u8], pitch: usize) -> Vec<u8> {
-    let mut out = vec![0; a.len()];
+fn middle_below<P: Pixel>(a: &[P], b: &[P], pitch: usize) -> Vec<P> {
+    let mut out = vec![P::default(); a.len()];
     average_rows(&mut out, &a[pitch..], b);
     out
 }
 
 /// `a` se lit une colonne plus à droite, et c'est la dernière qui reste à zéro.
 #[inline(always)]
-fn middle_right<const C: usize>(a: &[u8], b: &[u8], pitch: usize) -> Vec<u8> {
-    let mut out = vec![0; a.len()];
+fn middle_right<P: Pixel, const C: usize>(a: &[P], b: &[P], pitch: usize) -> Vec<P> {
+    let mut out = vec![P::default(); a.len()];
     for ((out, a), b) in out.chunks_exact_mut(pitch).zip(a.chunks_exact(pitch)).zip(b.chunks_exact(pitch)) {
         average_rows(out, &a[C..], b);
     }
@@ -230,28 +238,28 @@ pub(super) mod tests {
     const SIZES: [(usize, usize); 4] = [(7, 6), (8, 9), (37, 23), (720, 40)];
 
     /// Le filtre de Wiener en entiers de 32 bits, comme MVTools l'écrit.
-    pub(in crate::mvtools) fn wiener_naive([a, b, c, d, e, f]: [i32; 6]) -> u8 {
-        ((a - 5 * b + 20 * c + 20 * d - 5 * e + f + 16) >> 5).clamp(0, 255) as u8
+    pub(in crate::mvtools) fn wiener_naive([a, b, c, d, e, f]: [i32; 6], depth: Depth) -> i32 {
+        ((a - 5 * b + 20 * c + 20 * d - 5 * e + f + 16) >> 5).clamp(0, depth.peak())
     }
 
     /// La position qui suit d'un demi-pixel le i-ième de n pixels, dont `g(k)` est le k-ième après lui.
-    fn half_naive(sharp: Sharp, i: usize, n: usize, g: impl Fn(isize) -> i32) -> u8 {
+    fn half_naive(sharp: Sharp, i: usize, n: usize, g: impl Fn(isize) -> i32, depth: Depth) -> i32 {
         match sharp {
             Sharp::Bicubic if (1..n - 3).contains(&i) => {
-                ((9 * (g(0) + g(1)) - (g(-1) + g(2)) + 8) >> 4).clamp(0, 255) as u8
+                ((9 * (g(0) + g(1)) - (g(-1) + g(2)) + 8) >> 4).clamp(0, depth.peak())
             }
-            Sharp::Wiener if (2..n - 4).contains(&i) => wiener_naive([g(-2), g(-1), g(0), g(1), g(2), g(3)]),
-            _ => ((g(0) + if i + 1 < n { g(1) } else { g(0) } + 1) >> 1) as u8,
+            Sharp::Wiener if (2..n - 4).contains(&i) => wiener_naive([g(-2), g(-1), g(0), g(1), g(2), g(3)], depth),
+            _ => (g(0) + if i + 1 < n { g(1) } else { g(0) } + 1) >> 1,
         }
     }
 
     /// Les trois sous-plans au demi-pixel, une passe après l'autre comme mvpRefine.
-    fn half_pel_naive(sharp: Sharp, full: &[u8], pitch: usize, rows: usize) -> [Vec<u8>; 3] {
-        let pass = |src: &[u8], step: usize| -> Vec<u8> {
+    fn half_pel_naive<P: Pixel>(sharp: Sharp, full: &[P], pitch: usize, rows: usize, depth: Depth) -> [Vec<P>; 3] {
+        let pass = |src: &[P], step: usize| -> Vec<P> {
             let place = |k: usize| if step == 1 { (k % pitch, pitch) } else { (k / pitch, rows) };
             let pixel = |k: usize| {
                 let (i, n) = place(k);
-                half_naive(sharp, i, n, |d| i32::from(src[k.wrapping_add_signed(d * step as isize)]))
+                P::new(half_naive(sharp, i, n, |d| src[k.wrapping_add_signed(d * step as isize)].int(), depth))
             };
             (0..src.len()).map(pixel).collect()
         };
@@ -260,8 +268,8 @@ pub(super) mod tests {
             let four = |k: usize| {
                 let right = usize::from(k % pitch + 1 < pitch);
                 let below = if k / pitch + 1 < rows { pitch } else { 0 };
-                let sum: u32 = [k, k + right, k + below, k + below + right].iter().map(|&k| u32::from(full[k])).sum();
-                ((sum + 2) >> 2) as u8
+                let sum: i32 = [k, k + right, k + below, k + below + right].iter().map(|&k| full[k].int()).sum();
+                P::new((sum + 2) >> 2)
             };
             (0..full.len()).map(four).collect()
         } else {
@@ -273,26 +281,38 @@ pub(super) mod tests {
     /// Le balayage unique vaut les trois passes de MVTools, valeurs extrêmes comprises.
     #[test]
     fn half_pel_matches_naive() {
-        let mut rng = Lcg(5);
+        half_pel_matches_naive_on::<u8>(8);
+        half_pel_matches_naive_on::<u16>(10);
+        half_pel_matches_naive_on::<u16>(16);
+    }
+
+    fn half_pel_matches_naive_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(5), Depth::new(bits).unwrap());
         for ((pitch, rows), sharp) in SIZES.iter().flat_map(|&size| SHARPS.map(|sharp| (size, sharp))) {
-            let mut plane = random_plane((pitch, rows), (0, 0), &mut rng);
+            let mut plane: PelPlane<P> = random_plane((pitch, rows), (0, 0), depth, &mut rng);
             let full = plane.sub[0].clone();
-            let [right, below, both] = half_pel_naive(sharp, &full, pitch, rows);
-            plane.refine(SubPixel { pel: 2, sharp });
+            let [right, below, both] = half_pel_naive(sharp, &full, pitch, rows, depth);
+            plane.refine(SubPixel { pel: 2, sharp }, depth);
             assert_eq!(plane.pel, 2);
             for (got, want) in plane.sub.iter().zip([full, right, below, both]) {
-                assert!(*got == want, "{sharp:?}, {pitch}x{rows}");
+                assert!(*got == want, "{sharp:?}, {pitch}x{rows}, {bits} bits");
             }
         }
     }
 
     /// Les seize sous-plans au quart de pixel, un par un, comme mvpRefine les fait dans un cadre mis à
-    /// zéro : le plan à faire, les deux dont il est la moyenne, le premier se lisant `shift` octets plus
+    /// zéro : le plan à faire, les deux dont il est la moyenne, le premier se lisant `shift` pixels plus
     /// loin, et la largeur et la hauteur que l'on écrit.
-    fn quarter_pel_naive(sharp: Sharp, full: &[u8], pitch: usize, rows: usize) -> Vec<Vec<u8>> {
-        let mut p = vec![vec![0u8; full.len()]; 16];
+    fn quarter_pel_naive<P: Pixel>(
+        sharp: Sharp,
+        full: &[P],
+        pitch: usize,
+        rows: usize,
+        depth: Depth,
+    ) -> Vec<Vec<P>> {
+        let mut p = vec![vec![P::default(); full.len()]; 16];
         p[0] = full.to_vec();
-        [p[2], p[8], p[10]] = half_pel_naive(sharp, full, pitch, rows);
+        [p[2], p[8], p[10]] = half_pel_naive(sharp, full, pitch, rows, depth);
         let steps = [
             (1, 0, 0, 2, pitch, rows),
             (9, 8, 0, 10, pitch, rows),
@@ -309,7 +329,7 @@ pub(super) mod tests {
         ];
         for (to, a, shift, b, w, h) in steps {
             for k in (0..h).flat_map(|y| y * pitch..y * pitch + w) {
-                p[to][k] = ((u16::from(p[a][k + shift]) + u16::from(p[b][k]) + 1) >> 1) as u8;
+                p[to][k] = P::new((p[a][k + shift].int() + p[b][k].int() + 1) >> 1);
             }
         }
         p
@@ -319,14 +339,19 @@ pub(super) mod tests {
     /// chaque position le bon plan et le bon pixel.
     #[test]
     fn quarter_pel_matches_naive() {
-        let mut rng = Lcg(11);
+        quarter_pel_matches_naive_on::<u8>(8);
+        quarter_pel_matches_naive_on::<u16>(12);
+    }
+
+    fn quarter_pel_matches_naive_on<P: Pixel>(bits: u32) {
+        let (mut rng, depth) = (Lcg(11), Depth::new(bits).unwrap());
         for ((pitch, rows), sharp) in SIZES.iter().flat_map(|&size| SHARPS.map(|sharp| (size, sharp))) {
-            let mut plane = random_plane((pitch, rows), (0, 0), &mut rng);
-            let want = quarter_pel_naive(sharp, &plane.sub[0], pitch, rows);
-            plane.refine(SubPixel { pel: 4, sharp });
+            let mut plane: PelPlane<P> = random_plane((pitch, rows), (0, 0), depth, &mut rng);
+            let want = quarter_pel_naive(sharp, &plane.sub[0], pitch, rows, depth);
+            plane.refine(SubPixel { pel: 4, sharp }, depth);
             assert_eq!((plane.pel, plane.sub.len()), (4, 16));
             for (i, (got, want)) in plane.sub.iter().zip(&want).enumerate() {
-                assert!(got == want, "{sharp:?}, plan {i}, {pitch}x{rows}");
+                assert!(got == want, "{sharp:?}, plan {i}, {pitch}x{rows}, {bits} bits");
             }
             for (y, x) in (0..4 * rows).flat_map(|y| (0..4 * pitch).map(move |x| (y, x))) {
                 let there = plane.at(x as i32, y as i32);
@@ -339,15 +364,15 @@ pub(super) mod tests {
     /// U et V entrelacés donnent l'entrelacement de ce que donnent U et V.
     #[test]
     fn interleaved_chroma_is_refined_like_two_planes() {
-        let mut rng = Lcg(13);
+        let (mut rng, depth) = (Lcg(13), Depth::EIGHT);
         for size in [(13, 9), (16, 16), (344, 23), (3, 3), (2, 2), (5, 1), (4, 2)] {
-            let [u, v] = [(); 2].map(|()| random_plane(size, (4, 4), &mut rng));
+            let [u, v] = [(); 2].map(|()| random_plane::<u8>(size, (4, 4), depth, &mut rng));
             for (pel, sharp) in [2, 4].into_iter().flat_map(|pel| SHARPS.map(|sharp| (pel, sharp))) {
                 let sub = SubPixel { pel, sharp };
                 let (mut u, mut v, mut uv) = (u.clone(), v.clone(), interleaved(&u, &v));
-                u.refine(sub);
-                v.refine(sub);
-                uv.refine(sub);
+                u.refine(sub, depth);
+                v.refine(sub, depth);
+                uv.refine(sub, depth);
                 assert_same_plane(&uv, &interleaved(&u, &v), &format!("{size:?}, pel {pel}, {sharp:?}"));
             }
         }
