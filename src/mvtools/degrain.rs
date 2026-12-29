@@ -6,7 +6,7 @@
 
 use super::overlap::{Adder, Grid, Weighted, obmc_planes};
 use super::planes::{Patch, PelPlane, Super, SuperClip};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use super::strips;
 use super::{Mv, VectorClip, VectorField};
 use crate::clip::Clip;
@@ -112,7 +112,7 @@ fn degrain_planes<P: Pixel, const C: usize>(
     weights: &[u16],
     g: &Grid,
 ) -> [Plane<P>; C] {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let Some(degrain) = strips::degrain(refs.len(), g) {
         return degrain(src, own, refs, weights, g);
     }
@@ -120,7 +120,7 @@ fn degrain_planes<P: Pixel, const C: usize>(
 }
 
 /// `degrain_planes`, vu comme une valeur.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 pub(super) type Degrain<P, const C: usize> =
     fn([&Plane<P>; C], &PelPlane<P, C>, &[(&PelPlane<P, C>, &[Mv])], &[u16], &Grid) -> [Plane<P>; C];
 

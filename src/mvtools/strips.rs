@@ -25,11 +25,11 @@
 //! chacun dans les instructions de son processeur, avec une arithmétique pour les pixels d'un octet et une
 //! pour ceux de deux (`Lanes`) ; U et V entrelacés n'y font qu'un bloc, aussi large que ceux de la luma.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;

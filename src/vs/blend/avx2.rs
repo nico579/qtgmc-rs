@@ -5,7 +5,7 @@
 //! dans `merge_px`, et passe par des produits de 32 bits.
 
 use crate::simd::avx2::{by_32, load, narrow, store, wide};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si `merge_row` peut traiter `n` pixels.
 pub(super) fn handles(n: usize) -> bool {

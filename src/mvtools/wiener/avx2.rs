@@ -1,7 +1,7 @@
 //! Le filtre au demi-pixel en AVX2.
 
 use crate::simd::avx2::{by_32, load, store};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si le processeur a AVX2, et la ligne au moins un lot de 32 pixels.
 pub(super) fn handles(n: usize) -> bool {

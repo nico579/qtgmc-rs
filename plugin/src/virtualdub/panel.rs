@@ -276,14 +276,17 @@ unsafe extern "system" {
     fn CheckDlgButton(dialog: Window, id: i32, checked: u32) -> i32;
     fn IsDlgButtonChecked(dialog: Window, id: i32) -> u32;
     fn EnableWindow(window: Window, enabled: i32) -> i32;
+    // En 32 bits, ces deux-là n'existent que sous leur ancien nom.
+    #[cfg_attr(target_pointer_width = "32", link_name = "SetWindowLongW")]
     fn SetWindowLongPtrW(window: Window, index: i32, value: isize) -> isize;
+    #[cfg_attr(target_pointer_width = "32", link_name = "GetWindowLongW")]
     fn GetWindowLongPtrW(window: Window, index: i32) -> isize;
     fn MessageBoxW(parent: Window, text: *const u16, title: *const u16, kind: u32) -> i32;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::api::PreviewTable;
+    use super::super::api::{PreviewTable, method};
     use super::*;
     use std::cell::Cell;
     use std::ptr::null_mut;
@@ -312,19 +315,21 @@ mod tests {
     }
 
     static COUNTER: PreviewTable = {
-        unsafe extern "C" fn is_enabled(_: *mut Preview) -> bool {
-            true
-        }
-        unsafe extern "C" fn toggle(preview: *mut Preview, _: Window) {
-            let counter = unsafe { &*preview.cast::<Counter>() };
-            counter.toggled.set(counter.toggled.get() + 1);
-        }
-        unsafe extern "C" fn redo(preview: *mut Preview) {
-            let counter = unsafe { &*preview.cast::<Counter>() };
-            counter.redone.set(counter.redone.get() + 1);
-        }
-        unsafe extern "C" fn init_button(preview: *mut Preview, button: Window) {
-            unsafe { &*preview.cast::<Counter>() }.button.set(button);
+        method! {
+            fn is_enabled(_preview: *mut Preview) -> bool {
+                true
+            }
+            fn toggle(preview: *mut Preview, _window: Window) {
+                let counter = unsafe { &*preview.cast::<Counter>() };
+                counter.toggled.set(counter.toggled.get() + 1);
+            }
+            fn redo(preview: *mut Preview) {
+                let counter = unsafe { &*preview.cast::<Counter>() };
+                counter.redone.set(counter.redone.get() + 1);
+            }
+            fn init_button(preview: *mut Preview, button: Window) {
+                unsafe { &*preview.cast::<Counter>() }.button.set(button);
+            }
         }
         PreviewTable { callbacks: [null(); 2], is_enabled, toggle, others: [null(); 2], redo, undo: null(), init_button }
     };

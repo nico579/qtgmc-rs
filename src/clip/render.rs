@@ -30,8 +30,12 @@ struct Launched<P> {
 
 /// Combien d'images calculer à la fois, quand on n'en dit rien : deux par fil, mais 24 au plus. Avec davantage,
 /// les étapes oublieraient des résultats qu'on va leur redemander (`MOST`, dans `node`).
+///
+/// Un programme de 32 bits n'a que 2 Go, qu'il partage avec l'hôte et ses codecs. On s'y tient à huit : une cassette
+/// prend alors 170 Mo quel que soit le processeur, au lieu de 500 quand il a douze fils.
 pub fn usual_requests() -> usize {
-    (2 * rayon::current_num_threads()).min(24)
+    let most = if cfg!(target_pointer_width = "32") { 8 } else { 24 };
+    (2 * rayon::current_num_threads()).min(most)
 }
 
 impl<P: Pixel> Clip<P> {

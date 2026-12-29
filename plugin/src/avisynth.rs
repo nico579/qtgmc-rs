@@ -36,7 +36,7 @@ const MARGIN: usize = 16;
 /// # Safety
 /// AviSynth donne son propre environnement.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avisynth_c_plugin_init(env: *mut Env) -> *const c_char {
+pub unsafe extern "system" fn avisynth_c_plugin_init(env: *mut Env) -> *const c_char {
     crate::stay_loaded();
     let Some(api) = api() else { return c"QTGMC needs AviSynth+ 3.7.1 or later".as_ptr() };
     let arguments = CString::new(arguments()).unwrap();
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn avisynth_c_plugin_init(env: *mut Env) -> *const c_char 
 /// # Safety
 /// Comme [`avisynth_c_plugin_init`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn avisynth_c_plugin_init2(env: *mut Env) -> *const c_char {
+pub unsafe extern "system" fn avisynth_c_plugin_init2(env: *mut Env) -> *const c_char {
     unsafe { avisynth_c_plugin_init(env) }
 }
 
@@ -80,9 +80,9 @@ fn written(value: &Value) -> Option<String> {
         Some(match value.kind as u8 {
             b'b' => if value.content.boolean != 0 { "True" } else { "False" }.to_string(),
             b'i' => value.content.integer.to_string(),
-            b'l' => value.content.long.to_string(),
+            b'l' => value.content.long.get().to_string(),
             b'f' => value.content.float.to_string(),
-            b'd' => value.content.double.to_string(),
+            b'd' => value.content.double.get().to_string(),
             b's' => CStr::from_ptr(value.content.text).to_string_lossy().into_owned(),
             _ => return None,
         })
@@ -90,7 +90,7 @@ fn written(value: &Value) -> Option<String> {
 }
 
 /// Un script demande notre filtre.
-unsafe extern "C" fn create(env: *mut Env, args: Value, functions: *mut c_void) -> Value {
+unsafe extern "system" fn create(env: *mut Env, args: Value, functions: *mut c_void) -> Value {
     // SAFETY : ce que nous avons donné en nous inscrivant, puis la liste qu'AviSynth a vérifiée.
     let (api, args) = unsafe {
         (&*functions.cast::<Api>(), std::slice::from_raw_parts(args.content.array, args.size as usize))
@@ -143,7 +143,7 @@ fn make(api: &'static Api, env: *mut Env, args: &[Value]) -> Result<Value, Strin
     // garde jusque-là : un décodeur recule mal.
     let (before, after) = hosted::reach(format, &p)?;
     unsafe { (api.set_cache_hints)(filter.child, SET_MIN_CAPACITY, (before + after + 1 + MARGIN) as c_int) };
-    let mut value = Value { kind: b'v' as c_short, size: 0, content: Content { long: 0 } };
+    let mut value = Value { kind: b'v' as c_short, size: 0, content: Content { clip: null_mut() } };
     unsafe { (api.set_to_clip)(&mut value, held.clip) };
     Ok(value)
 }
@@ -330,7 +330,7 @@ unsafe fn chain<'a, P: Pixel>(filter: *mut Filter) -> &'a Chain<P> {
     unsafe { &*(*filter).user_data.cast() }
 }
 
-unsafe extern "C" fn get_frame<P: Pixel>(filter: *mut Filter, n: c_int) -> *mut Picture {
+unsafe extern "system" fn get_frame<P: Pixel>(filter: *mut Filter, n: c_int) -> *mut Picture {
     // SAFETY : AviSynth nous appelle avec notre filtre, et une image dont il a borné le rang.
     unsafe {
         let chain = chain::<P>(filter);
@@ -347,7 +347,7 @@ unsafe extern "C" fn get_frame<P: Pixel>(filter: *mut Filter, n: c_int) -> *mut 
 }
 
 /// L'ordre des trames de la source, comme chez -Vit- : qui réentrelace ensuite s'y retrouve.
-unsafe extern "C" fn get_parity<P: Pixel>(filter: *mut Filter, n: c_int) -> c_int {
+unsafe extern "system" fn get_parity<P: Pixel>(filter: *mut Filter, n: c_int) -> c_int {
     unsafe {
         let chain = chain::<P>(filter);
         (chain.api.get_parity)((*filter).child, chain.hosted.origin(n.max(0) as usize) as c_int)
@@ -355,11 +355,11 @@ unsafe extern "C" fn get_parity<P: Pixel>(filter: *mut Filter, n: c_int) -> c_in
 }
 
 /// Un seul filtre suffit à tous les fils : il a déjà les siens.
-unsafe extern "C" fn set_cache_hints(_: *mut Filter, hint: c_int, _: c_int) -> c_int {
+unsafe extern "system" fn set_cache_hints(_: *mut Filter, hint: c_int, _: c_int) -> c_int {
     const NICE_FILTER: c_int = 1;
     if hint == GET_MT_MODE { NICE_FILTER } else { 0 }
 }
 
-unsafe extern "C" fn free_filter<P: Pixel>(filter: *mut Filter) {
+unsafe extern "system" fn free_filter<P: Pixel>(filter: *mut Filter) {
     unsafe { drop(Box::<Chain<P>>::from_raw((*filter).user_data.cast())) }
 }

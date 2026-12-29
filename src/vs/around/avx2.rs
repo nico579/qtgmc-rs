@@ -4,7 +4,7 @@
 //! entière jusqu'à la dernière division.
 
 use crate::simd::avx2::{by_32, narrow, store};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si `conv121_row` peut traiter une ligne de `n` pixels et ses deux bords.
 pub(super) fn handles(n: usize) -> bool {

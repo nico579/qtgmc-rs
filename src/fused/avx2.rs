@@ -3,7 +3,7 @@
 use crate::simd::avx2::{by_32, load, narrow, store, wide};
 use crate::vs::around::avx2::{column_sums, conv121_16, sixteen};
 use crate::vs::blend::avx2::merge;
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si ces lignes peuvent traiter `n` pixels ; il en faut deux de plus à `sharpen_inner`, et
 /// FMA.

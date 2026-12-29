@@ -7,11 +7,11 @@
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod x86;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use x86 as kernels;
 
 use super::fir::{ONE, SHIFT, TAPS};
@@ -20,9 +20,9 @@ use super::fir::{ONE, SHIFT, TAPS};
 /// en 4096es. S'il y a moins de coefficients que de tranches, les dernières ne comptent pas.
 pub(super) fn weighted(taps: &[&[i16]; TAPS], coefs: &[i32], add: i32, out: &mut [i16]) {
     assert!((1..=TAPS).contains(&coefs.len()) && taps.iter().all(|t| t.len() == out.len()));
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     let done = kernels::weighted(taps, coefs, add, out);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
     let done = 0;
     weighted_from(done, taps, coefs, add, out);
 }

@@ -1,6 +1,6 @@
 //! Les outils des noyaux écrits à la main en AVX2, trente-deux pixels par tour.
 
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Appelle `f` au début de chaque lot de 32 pixels d'une ligne de `n`, qui en a au moins 32. Le dernier
 /// lot chevauche le précédent.

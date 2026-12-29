@@ -11,7 +11,7 @@ use crate::mvtools::Mv;
 use crate::mvtools::search::LevelSearch;
 use crate::mvtools::search::cost::Window;
 use crate::pixel::{Depth, Pixel};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si ce processeur a les instructions de cette recherche.
 pub(super) fn available() -> bool {
@@ -588,7 +588,7 @@ const fn pair(x: i32, y: i32) -> i32 {
 /// Les coordonnées du vecteur de la voie 0.
 #[inline(always)]
 unsafe fn unpair(v: __m128i) -> (i32, i32) {
-    // SAFETY : SSE2 fait partie du socle x86-64.
+    // SAFETY : SSE2 fait partie du socle.
     let v = unsafe { _mm_cvtsi128_si32(v) };
     (i32::from(v as i16), v >> 16)
 }

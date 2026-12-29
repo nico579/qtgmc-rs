@@ -107,7 +107,7 @@ impl Filter {
 
     /// L'image du milieu, débruitée mais pas encore arrondie.
     fn denoise<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY : AVX2 et FMA sont présents, on vient de le vérifier.
             return unsafe { self.denoise_fast(stack) };
@@ -116,7 +116,7 @@ impl Filter {
     }
 
     /// Le même code, compilé pour les processeurs qui ont AVX2 et FMA : seule la vitesse change.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "avx2,fma")]
     fn denoise_fast<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         self.denoise_with::<crate::fma::HwFma, P>(stack)

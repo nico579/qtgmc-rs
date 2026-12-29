@@ -116,7 +116,7 @@ pub struct Matrix {
 /// calcul est le même, et ses arrondis aussi. C'est le `multiversion!` de la bibliothèque, qu'elle garde pour elle.
 macro_rules! twice {
     ($loop:ident::<$p:ident, $s:ident, $n:ident>($matrix:ident: &Matrix, $($a:ident: $t:ty),*)) => {{
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         {
             #[target_feature(enable = "avx2")]
             fn avx2<$p: Pixel, $s: Sample, const $n: usize>($matrix: &Matrix, $($a: $t),*) {

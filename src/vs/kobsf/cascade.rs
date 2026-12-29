@@ -8,11 +8,11 @@
 //! La cascade est la même pour tous. Seul le calcul d'une ligne d'octets s'écrit dans les instructions
 //! de chaque processeur, chez `avx2` et chez `neon`.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -109,7 +109,7 @@ fn rolling<P: Pixel, const N: usize>(
 
 /// Une ligne de MakeDiff : `a` - `b`.
 fn difference<P: Pixel>(a: &[P], b: &[P], out: &mut [P], depth: Depth) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([a, b]), Some(out)) = (P::bytes([a, b]), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -129,7 +129,7 @@ multiversion! {
 
 /// Le plus sombre et le plus clair de N lignes, colonne par colonne.
 fn extremes<P: Pixel, const N: usize>(rows: [&[P]; N], low: &mut [P], high: &mut [P]) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(rows), Some(low), Some(high)) = (P::bytes(rows), P::bytes_mut(low), P::bytes_mut(high))
         && kernels::handles(low.len())
     {
@@ -156,7 +156,7 @@ multiversion! {
 /// Deflate de `low` et Inflate de `high` : chaque pixel, ou la moyenne de ses huit voisins si elle
 /// est plus sombre, ou plus claire.
 fn deflate_inflate<P: Pixel>(low: [&[P]; 3], high: [&[P]; 3], crests: &mut [P], hollows: &mut [P]) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(low), Some(high)) = (P::bytes(low), P::bytes(high))
         && let (Some(crests), Some(hollows)) = (P::bytes_mut(crests), P::bytes_mut(hollows))
         && kernels::handles(crests.len())
@@ -186,7 +186,7 @@ fn finish<P: Pixel, const N: usize>(
     out: &mut [P],
     depth: Depth,
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([smooth, diff]), Some(crests), Some(hollows)) =
         (P::bytes([smooth, diff]), P::bytes(crests), P::bytes(hollows))
         && let Some(out) = P::bytes_mut(out)

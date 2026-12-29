@@ -29,7 +29,7 @@ const fn version(major: c_int, minor: c_int) -> c_int {
 /// # Safety
 /// VapourSynth donne son propre greffon, et les fonctions pour l'inscrire.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn VapourSynthPluginInit2(plugin: *mut Plugin, api: *const PluginApi) {
+pub unsafe extern "system" fn VapourSynthPluginInit2(plugin: *mut Plugin, api: *const PluginApi) {
     crate::stay_loaded();
     let mut numbers = qtgmc::VERSION.split('.').map(|number| number.parse().unwrap_or(0));
     let ours = version(numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
@@ -65,7 +65,7 @@ fn arguments() -> String {
 }
 
 /// Un script appelle notre fonction.
-unsafe extern "C" fn create(arguments: *const Map, out: *mut Map, _: *mut c_void, core: *mut Core, api: *const Api) {
+unsafe extern "system" fn create(arguments: *const Map, out: *mut Map, _: *mut c_void, core: *mut Core, api: *const Api) {
     // SAFETY : VapourSynth garde sa table de fonctions tant qu'il vit, et nous n'y survivons pas.
     let api = unsafe { &*api };
     if let Err(text) = guarded(|| make(api, arguments, out, core)) {
@@ -297,7 +297,7 @@ impl<P: Pixel> Filter<P> {
     }
 }
 
-unsafe extern "C" fn get_frame<P: Pixel>(
+unsafe extern "system" fn get_frame<P: Pixel>(
     n: c_int,
     reason: c_int,
     instance: *mut c_void,
@@ -331,6 +331,6 @@ unsafe extern "C" fn get_frame<P: Pixel>(
     }
 }
 
-unsafe extern "C" fn free<P: Pixel>(instance: *mut c_void, _: *mut Core, _: *const Api) {
+unsafe extern "system" fn free<P: Pixel>(instance: *mut c_void, _: *mut Core, _: *const Api) {
     unsafe { drop(Box::<Filter<P>>::from_raw(instance.cast())) }
 }

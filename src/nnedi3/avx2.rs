@@ -9,7 +9,7 @@ use super::predict::{Network, Window, average};
 use super::rows::MARGIN;
 use super::screen::New;
 use crate::fma::HwFma;
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 pub(super) fn available() -> bool {
     std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")

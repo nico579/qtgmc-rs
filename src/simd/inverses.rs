@@ -6,20 +6,20 @@
 //! nombre de chiffres justes par un pas de la méthode de Newton.
 //!
 //! Pour rendre les octets de la référence, il faut se tromper comme elle. Or les chiffres suivants
-//! changent d'un fabricant à l'autre. Sur x86-64, on pose donc au processeur la question qu'elle lui
+//! changent d'un fabricant à l'autre. Sur x86, on pose donc au processeur la question qu'elle lui
 //! pose. Ailleurs, l'instruction n'existe pas, et l'on refait par le calcul la réponse d'un Intel.
 
 /// L'inverse de x, tel que le processeur l'estime (rcpps).
 #[inline(always)]
 #[allow(unused_unsafe)]
 pub(crate) fn rcp_estimate(x: f32) -> f32 {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     {
-        use std::arch::x86_64::{_mm_cvtss_f32, _mm_rcp_ss, _mm_set_ss};
-        // SAFETY : SSE fait partie du socle x86-64.
+        use crate::simd::x86::{_mm_cvtss_f32, _mm_rcp_ss, _mm_set_ss};
+        // SAFETY : SSE fait partie du socle.
         unsafe { _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(x))) }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(target_feature = "sse2"))]
     rcp_intel(x)
 }
 
@@ -27,13 +27,13 @@ pub(crate) fn rcp_estimate(x: f32) -> f32 {
 #[inline(always)]
 #[allow(unused_unsafe)]
 pub(crate) fn rsqrt_estimate(x: f32) -> f32 {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     {
-        use std::arch::x86_64::{_mm_cvtss_f32, _mm_rsqrt_ss, _mm_set_ss};
-        // SAFETY : SSE fait partie du socle x86-64.
+        use crate::simd::x86::{_mm_cvtss_f32, _mm_rsqrt_ss, _mm_set_ss};
+        // SAFETY : SSE fait partie du socle.
         unsafe { _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(x))) }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(target_feature = "sse2"))]
     rsqrt_intel(x)
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn rcp_newton(a: f32) -> f32 {
 /// désignent, et en rend l'inverse, arrondi à douze bits de mantisse. Intel ne publie pas cette règle :
 /// elle a été cherchée sur toutes les mantisses d'un Core i3-8130U, et n'en manque aucune. La division se
 /// fait en `f64` : en `f32`, son propre arrondi mettrait une réponse sur 2 048 du mauvais côté.
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(test, not(target_feature = "sse2")))]
 #[inline(always)]
 pub(super) fn rcp_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0xFFF) | 0x800);
@@ -60,7 +60,7 @@ pub(super) fn rcp_intel(x: f32) -> f32 {
 }
 
 /// Ce qu'il répond à `rsqrtps`, sur dix bits au lieu de onze. x doit être positif.
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(test, not(target_feature = "sse2")))]
 #[inline(always)]
 fn rsqrt_intel(x: f32) -> f32 {
     let middle = f32::from_bits((x.to_bits() & !0x1FFF) | 0x1000);
@@ -68,7 +68,7 @@ fn rsqrt_intel(x: f32) -> f32 {
 }
 
 /// x arrondi à douze bits de mantisse, au plus proche.
-#[cfg(any(test, not(target_arch = "x86_64")))]
+#[cfg(any(test, not(target_feature = "sse2")))]
 #[inline(always)]
 fn round_to_12_bits(x: f64) -> f32 {
     let unit = 1u64 << (52 - 12);
@@ -114,12 +114,12 @@ mod tests {
 
     /// Les formules rendent, bit pour bit, les réponses d'un processeur Intel, sur toutes les mantisses.
     /// Un autre processeur x86 a ses propres tables, et il n'y a alors rien à comparer.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[test]
     #[allow(unused_unsafe)]
     fn intel_estimates_match_the_instructions() {
-        // SAFETY : cpuid existe sur tout x86-64.
-        let id = unsafe { std::arch::x86_64::__cpuid(0) };
+        // SAFETY : cpuid existe sur tout processeur qui a SSE2.
+        let id = unsafe { crate::simd::x86::__cpuid(0) };
         if [id.ebx, id.edx, id.ecx].map(u32::to_le_bytes).concat() != b"GenuineIntel" {
             return;
         }

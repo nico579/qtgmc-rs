@@ -3,10 +3,33 @@
 //! Elle est écrite en C++. Mais une référence n'y est qu'une adresse, et un objet commence par l'adresse d'une table,
 //! où ses fonctions se suivent dans l'ordre où sa classe les déclare. On peut donc l'écrire aussi en Rust.
 //!
+//! En 32 bits, elle emploie trois conventions d'appel. Le filtre et les fonctions de VirtualDub suivent celle du C ; les
+//! objets, celle de Windows (`system`) quand leur classe la nomme, et sinon la leur ([`method!`]). En 64 bits, il n'y en a
+//! plus qu'une.
+//!
 //! Deux fonctions du filtre, `start` et `run`, peuvent finir par une exception de C++ : c'est ainsi que VirtualDub veut
 //! apprendre une erreur. D'où leur `C-unwind`, qui la laisse passer.
 
 use std::ffi::{c_char, c_int, c_long, c_void};
+
+/// Une fonction d'un objet de C++ dont la classe ne nomme pas la convention : son type, ou elle-même. En 32 bits,
+/// l'adresse de l'objet passe par un registre, et le reste par la pile (`thiscall`).
+#[cfg(target_arch = "x86")]
+macro_rules! method {
+    (fn($($argument:ty),*) $(-> $result:ty)?) => { unsafe extern "thiscall" fn($($argument),*) $(-> $result)? };
+    ($(fn $name:ident($($argument:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(unsafe extern "thiscall" fn $name($($argument: $kind),*) $(-> $result)? $body)*
+    };
+}
+#[cfg(not(target_arch = "x86"))]
+macro_rules! method {
+    (fn($($argument:ty),*) $(-> $result:ty)?) => { unsafe extern "C" fn($($argument),*) $(-> $result)? };
+    ($(fn $name:ident($($argument:ident: $kind:ty),*) $(-> $result:ty)? $body:block)*) => {
+        $(unsafe extern "C" fn $name($($argument: $kind),*) $(-> $result)? $body)*
+    };
+}
+#[cfg(test)]
+pub(super) use method;
 
 /// Une fenêtre de Windows.
 pub type Window = *mut c_void;
@@ -201,7 +224,7 @@ pub type Preview = Object<PreviewTable>;
 
 #[repr(C)]
 pub struct PixmapReaderTable {
-    pub info: unsafe extern "C" fn(*mut PixmapReader, *const Pixmap) -> *const PixmapInfo,
+    pub info: method!(fn(*mut PixmapReader, *const Pixmap) -> *const PixmapInfo),
 }
 
 #[repr(C)]
@@ -217,14 +240,14 @@ pub struct PrefetcherTable {
 #[repr(C)]
 pub struct PreviewTable {
     pub callbacks: [*const c_void; 2],
-    pub is_enabled: unsafe extern "C" fn(*mut Preview) -> bool,
-    pub toggle: unsafe extern "C" fn(*mut Preview, Window),
+    pub is_enabled: method!(fn(*mut Preview) -> bool),
+    pub toggle: method!(fn(*mut Preview, Window)),
     pub others: [*const c_void; 2],
     /// Reprend tout depuis le début : le format a pu changer.
-    pub redo: unsafe extern "C" fn(*mut Preview),
+    pub redo: method!(fn(*mut Preview)),
     pub undo: *const c_void,
     /// Confie à l'aperçu le bouton qui l'ouvre.
-    pub init_button: unsafe extern "C" fn(*mut Preview, Window),
+    pub init_button: method!(fn(*mut Preview, Window)),
 }
 
 /// Les fonctions qu'un script peut appeler sur le filtre. La liste finit par une ligne vide.

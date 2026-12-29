@@ -238,7 +238,7 @@ fn round_even(f: f32) -> i32 {
 /// Float2Pixels : des coefficients, qui peuvent être négatifs, en pixels centrés sur le milieu.
 #[inline]
 fn float_to_pixels<P: Pixel>(row: &[f32], shift: u32, out: &mut [P], depth: Depth) {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     if let Some(out) = P::bytes_mut(out) {
         return float_to_bytes(row, shift, out);
     }
@@ -255,12 +255,12 @@ fn float_to_pixels_base<P: Pixel>(row: &[f32], shift: u32, out: &mut [P], depth:
 
 /// La même chose pour des octets, quatre coefficients à la fois (Float2Pixels_SSE2) : cvtps2dq
 /// arrondit comme `round_even`, packs et packus bornent comme `bounded`.
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 #[inline]
 fn float_to_bytes(row: &[f32], shift: u32, out: &mut [u8]) {
-    use std::arch::x86_64::*;
+    use crate::simd::x86::*;
     assert!(row.len().is_multiple_of(4) && out.len() == row.len());
-    // SAFETY : SSE2 fait partie du socle x86-64 ; chaque groupe de quatre valeurs lues et d'octets
+    // SAFETY : SSE2 fait partie du socle ; chaque groupe de quatre valeurs lues et d'octets
     // écrits tient dans `row` et `out` (vérifié).
     unsafe {
         let k = _mm_set1_ps(SQRT_2_DIV_2);

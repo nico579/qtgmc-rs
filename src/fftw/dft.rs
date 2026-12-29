@@ -24,7 +24,7 @@
 
 use super::codelets::*;
 use super::complex::Complex;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use crate::fma::HwFma;
 use crate::fma::{BaseFma, Fma};
 
@@ -97,7 +97,7 @@ impl Dft32 {
 
     /// Des pixels aux fréquences.
     pub fn r2c(input: &[f32], out: &mut [Complex]) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("fma") {
             // SAFETY : FMA est présent, on vient de le vérifier.
             return unsafe { Self::r2c_fma(input, out) };
@@ -107,7 +107,7 @@ impl Dft32 {
 
     /// Des fréquences aux pixels ; `input` sert de brouillon.
     pub fn c2r(input: &mut [Complex], out: &mut [f32]) {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("fma") {
             // SAFETY : FMA est présent, on vient de le vérifier.
             return unsafe { Self::c2r_fma(input, out) };
@@ -115,13 +115,13 @@ impl Dft32 {
         Self::c2r_with::<BaseFma>(input, out)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "fma")]
     fn r2c_fma(input: &[f32], out: &mut [Complex]) {
         Self::r2c_with::<HwFma>(input, out)
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "fma")]
     fn c2r_fma(input: &mut [Complex], out: &mut [f32]) {
         Self::c2r_with::<HwFma>(input, out)
@@ -251,7 +251,7 @@ mod tests {
         (there.get(), back.get())
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "fma")]
     fn dft16_prints_hw(images: usize) -> (u64, u64) {
         dft16_prints::<HwFma>(images)
@@ -268,7 +268,7 @@ mod tests {
         ];
         for (images, want) in pins {
             assert_eq!(dft16_prints::<SoftFma>(images), want, "{images} images, par le calcul");
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(target_feature = "sse2")]
             if std::is_x86_feature_detected!("fma") {
                 // SAFETY : FMA est présent, on vient de le vérifier.
                 assert_eq!(unsafe { dft16_prints_hw(images) }, want, "{images} images, par l'instruction");

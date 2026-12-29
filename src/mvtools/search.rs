@@ -19,7 +19,7 @@ mod measure;
 mod patterns;
 mod predict;
 mod recalculate;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 mod rows;
 
 pub(super) use predict::{from_coarser, global_motion};
@@ -130,9 +130,9 @@ impl<'a, P: Pixel> LevelSearch<'a, P> {
 
     /// La recherche par rangées, si elle sait mener ce niveau.
     fn row_search(&self) -> Option<RowFn<P>> {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         return rows::row_search(self);
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
         None
     }
 

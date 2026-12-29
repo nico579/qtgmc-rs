@@ -3,6 +3,8 @@
 //!
 //! Un greffon en C se lie d'ordinaire à AviSynth.dll, et ne se charge plus sans elle. Le nôtre ouvre aussi chez
 //! d'autres : il cherche donc ces fonctions par leur nom, une fois qu'AviSynth l'a appelé.
+//!
+//! En 32 bits, AviSynth+ les compile avec la convention de Windows (`stdcall`). C'est ce que Rust nomme `system`.
 
 use std::ffi::{CStr, c_char, c_int, c_short, c_uint, c_void};
 use std::sync::OnceLock;
@@ -32,11 +34,29 @@ pub union Content {
     pub clip: *mut c_void,
     pub boolean: c_char,
     pub integer: c_int,
-    pub long: i64,
+    pub long: Wide<i64>,
     pub float: f32,
-    pub double: f64,
+    pub double: Wide<f64>,
     pub text: *const c_char,
     pub array: *const Value,
+}
+
+/// Un nombre de 64 bits. Dans un AviSynth de 32 bits, il ne tient pas dans la valeur, qui n'en donne que l'adresse.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct Wide<T: Copy>(#[cfg(target_pointer_width = "64")] T, #[cfg(target_pointer_width = "32")] *const T);
+
+impl<T: Copy> Wide<T> {
+    /// # Safety
+    /// Ce qu'AviSynth nous a donné, et tant qu'il nous le prête.
+    pub unsafe fn get(self) -> T {
+        #[cfg(target_pointer_width = "64")]
+        return self.0;
+        #[cfg(target_pointer_width = "32")]
+        unsafe {
+            *self.0
+        }
+    }
 }
 
 /// Ce qu'on sait d'un clip avant d'en voir une image.
@@ -62,23 +82,23 @@ pub struct Filter {
     pub child: *mut Clip,
     pub video: VideoInfo,
     pub env: *mut Env,
-    pub get_frame: Option<unsafe extern "C" fn(*mut Filter, c_int) -> *mut Picture>,
-    pub get_parity: Option<unsafe extern "C" fn(*mut Filter, c_int) -> c_int>,
-    pub get_audio: Option<unsafe extern "C" fn(*mut Filter, *mut c_void, i64, i64) -> c_int>,
-    pub set_cache_hints: Option<unsafe extern "C" fn(*mut Filter, c_int, c_int) -> c_int>,
-    pub free_filter: Option<unsafe extern "C" fn(*mut Filter)>,
+    pub get_frame: Option<unsafe extern "system" fn(*mut Filter, c_int) -> *mut Picture>,
+    pub get_parity: Option<unsafe extern "system" fn(*mut Filter, c_int) -> c_int>,
+    pub get_audio: Option<unsafe extern "system" fn(*mut Filter, *mut c_void, i64, i64) -> c_int>,
+    pub set_cache_hints: Option<unsafe extern "system" fn(*mut Filter, c_int, c_int) -> c_int>,
+    pub free_filter: Option<unsafe extern "system" fn(*mut Filter)>,
     pub error: *const c_char,
     pub user_data: *mut c_void,
 }
 
 /// La fonction qu'AviSynth appelle quand un script prononce le nom de la nôtre.
-pub type Create = unsafe extern "C" fn(*mut Env, Value, *mut c_void) -> Value;
+pub type Create = unsafe extern "system" fn(*mut Env, Value, *mut c_void) -> Value;
 
 macro_rules! functions {
     ($($name:ident($($argument:ty),*) $(-> $result:ty)?;)*) => {
         /// Les fonctions d'AviSynth dont on se sert, sous leur nom, moins `avs_`.
         pub struct Api {
-            $(pub $name: unsafe extern "C" fn($($argument),*) $(-> $result)?,)*
+            $(pub $name: unsafe extern "system" fn($($argument),*) $(-> $result)?,)*
         }
 
         impl Api {
@@ -94,7 +114,7 @@ macro_rules! functions {
                 // SAFETY : chacune est ici telle que la déclare `avisynth_c.h`.
                 unsafe {
                     Some(Api { $($name: {
-                        type Function = unsafe extern "C" fn($($argument),*) $(-> $result)?;
+                        type Function = unsafe extern "system" fn($($argument),*) $(-> $result)?;
                         std::mem::transmute::<*const c_void, Function>($name)
                     },)* })
                 }

@@ -4,11 +4,11 @@ use crate::pixel::{Depth, Pixel, Wide};
 use crate::plane::Plane;
 use crate::simd::multiversion;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 pub(crate) mod avx2;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -42,7 +42,7 @@ pub fn merge<P: Pixel>(a: &Plane<P>, b: &Plane<P>, weight: f64) -> Plane<P> {
 
 /// Une ligne de `merge`.
 fn merge_row<P: Pixel>(a: &[P], b: &[P], out: &mut [P], w: i16) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([a, b]), Some(out)) = (P::bytes([a, b]), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -157,7 +157,7 @@ mod tests {
     }
 
     /// Les lignes écrites à la main contre celle de base, pour toutes les paires de pixels.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     #[test]
     fn merge_row_matches_the_base() {
         if !kernels::handles(256) {

@@ -3,7 +3,7 @@
 //! dernier lot de trente-deux chevauche le précédent.
 
 use crate::simd::avx2::{by_32, load, store};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 pub(super) fn handles(w: usize) -> bool {
     w >= 34 && std::is_x86_feature_detected!("avx2")

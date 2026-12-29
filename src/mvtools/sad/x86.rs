@@ -1,7 +1,7 @@
-//! La SAD et la SATD en SSE2, le socle de x86-64, et la SAD en AVX2.
+//! La SAD et la SATD en SSE2, le socle de tout x86, et la SAD en AVX2.
 
 use super::{Patch, SadFn, scalar};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// La SAD de h lignes de w octets. psadbw fait celle de seize octets d'un coup : quand les lignes sont
 /// plus courtes, on en réunit deux ou quatre dans un registre.
@@ -10,7 +10,7 @@ use std::arch::x86_64::*;
 /// Celle de `sad_any`.
 #[inline(always)]
 pub(super) unsafe fn sad(here: *const u8, there: *const u8, pitch: usize, w: usize, h: usize) -> i64 {
-    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle x86-64.
+    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle.
     unsafe {
         let two = |p: *const u8| i64::from(p.cast::<u16>().read_unaligned());
         let four = |p: *const u8| _mm_cvtsi32_si128(p.cast::<i32>().read_unaligned());
@@ -51,7 +51,7 @@ unsafe fn sad_by(
     rows: usize,
     load: impl Fn(*const u8, usize) -> __m128i,
 ) -> i64 {
-    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle x86-64.
+    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle.
     unsafe {
         let mut sums = _mm_setzero_si128();
         for y in (0..h).step_by(rows) {
@@ -65,7 +65,7 @@ unsafe fn sad_by(
 /// La somme des deux moitiés d'un registre.
 #[inline(always)]
 fn both(sums: __m128i) -> i64 {
-    // SAFETY : SSE2 fait partie du socle x86-64.
+    // SAFETY : SSE2 fait partie du socle.
     unsafe { _mm_cvtsi128_si64(sums) + _mm_cvtsi128_si64(_mm_unpackhi_epi64(sums, sums)) }
 }
 
@@ -174,7 +174,7 @@ unsafe fn words_avx2<const W: usize, const H: usize>(here: *const u16, there: *c
 pub(super) fn satd(block: &[u8], there: Patch, blk: usize) -> i64 {
     assert!((blk == 4 || blk.is_multiple_of(8)) && block.len() >= blk * blk);
     let (here, pitch, there) = (block.as_ptr(), there.pitch, there.address((blk, blk)));
-    // SAFETY : on vient de vérifier les deux blocs ; SSE2 fait partie du socle x86-64.
+    // SAFETY : on vient de vérifier les deux blocs ; SSE2 fait partie du socle.
     unsafe {
         let mut sums = _mm_setzero_si128();
         if blk == 4 {
@@ -209,7 +209,7 @@ unsafe fn satd_two_squares<const ONE: bool>(
     there: *const u8,
     there_pitch: usize,
 ) -> __m128i {
-    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle x86-64.
+    // SAFETY : garanti par l'appelant ; SSE2 fait partie du socle.
     unsafe {
         let zero = _mm_setzero_si128();
         let words = |p: *const u8| {

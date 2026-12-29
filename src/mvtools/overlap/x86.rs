@@ -13,7 +13,7 @@
 
 use super::{Target, Weighted};
 use crate::mvtools::planes::fits;
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Les largeurs de bloc que traite ce module. Les blocs de quatre sont, dans la chroma, ceux de huit de
 /// la luma.
@@ -44,7 +44,7 @@ fn add_block_with(avx2: bool, to: Target, own: Weighted, refs: &[Weighted], size
 
 /// Le noyau qui convient à cette taille, pour R références.
 fn add_n<const R: usize>(avx2: bool, to: Target, own: Weighted, refs: &[Weighted], size: (usize, usize)) {
-    // SAFETY : SSE2 fait partie du socle x86-64, et `avx2` n'est vrai que si le processeur a AVX2.
+    // SAFETY : SSE2 fait partie du socle, et `avx2` n'est vrai que si le processeur a AVX2.
     unsafe {
         match size {
             (w, _) if avx2 && w.is_multiple_of(16) => add_avx2::<R, false>(to, own, refs, size),
