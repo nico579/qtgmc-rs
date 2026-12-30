@@ -9,7 +9,7 @@
 //!   logiciels de montage ne les donnent qu'à cette condition ;
 //! - quand les demandes se suivent, il prend de l'avance ([`Hosted::render`]) : une image se calcule tout
 //!   entière sur un seul cœur, et un hôte qui les demande une par une laisserait dormir les autres ;
-//! - quand la mémoire manque, il en prend moins, et recommence ([`Hosted::compute`]).
+//! - quand la mémoire manque, il en prend moins, et recommence.
 //!
 //! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
 
@@ -165,9 +165,15 @@ impl<P: Pixel> Hosted<P> {
         mut fetch: impl FnMut(usize) -> Result<Frame<P>, String>,
     ) -> Result<Arc<Frame<P>>, String> {
         let mut loan = self.lend(plan.sources.clone());
+        let own = self.reach.sources(plan.n..plan.n + 1);
         for n in plan.sources.clone() {
-            if loan.get(n).is_none() {
-                loan.bring(n, fetch(n)?)?;
+            let fetched = self.insist(plan.n, |_| {
+                // Si l'on vient de renoncer à l'avance, il ne faut plus que celles de cette image.
+                let useful = own.contains(&n) || self.jumps.load(Ordering::Relaxed) == plan.jumps;
+                (useful && loan.get(n).is_none()).then(|| fetch(n))
+            })?;
+            if let Some(frame) = fetched {
+                loan.bring(n, frame?)?;
             }
         }
         self.compute(plan, loan)
@@ -179,21 +185,27 @@ impl<P: Pixel> Hosted<P> {
     }
 
     /// L'image promise par `plan`, une fois réunies toutes celles dont elle a besoin.
-    ///
-    /// Si la mémoire manque, à elle ou à une image lancée d'avance, on recommence avec une chaîne plus légère. Une
-    /// image refaite est la même, à l'octet près : l'hôte ne s'en aperçoit qu'au temps qu'elle prend.
     pub fn compute(&self, plan: &Plan, loan: Loan<P>) -> Result<Arc<Frame<P>>, String> {
-        let (mut chain, loan) = (self.chain(), Arc::new(loan));
-        self.launch(&chain, plan, &loan);
+        let loan = Arc::new(loan);
+        self.launch(&self.chain(), plan, &loan);
+        // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
+        self.insist(plan.n, |chain| chain.out.get(plan.n))
+    }
+
+    /// Ce que rend `work`, qu'on fait pour l'image `n`.
+    ///
+    /// Si la mémoire manque, à lui ou à une image lancée d'avance, on recommence avec une chaîne plus légère. Une image
+    /// refaite est la même, à l'octet près : l'hôte ne s'en aperçoit qu'au temps qu'elle prend.
+    fn insist<T>(&self, n: usize, mut work: impl FnMut(&Chain<P>) -> T) -> Result<T, String> {
         loop {
-            // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
-            let done = catch_unwind(AssertUnwindSafe(|| chain.out.get(plan.n)));
-            let short = done.as_ref().map_or_else(|panic| ran_short(&**panic), |_| chain.short.load(Ordering::Relaxed));
-            let lighter = if short { self.lighten(chain, plan.n) } else { None };
-            match (done, lighter) {
-                (Ok(frame), _) => return Ok(frame),
-                (Err(_), Some(lighter)) => chain = lighter,
-                (Err(panic), None) => return Err(format!("frame {}: {}", plan.n, reason(&*panic))),
+            let chain = self.chain();
+            let done = catch_unwind(AssertUnwindSafe(|| work(&chain)));
+            let short = match &done {
+                Ok(_) => chain.short.load(Ordering::Relaxed),
+                Err(panic) => ran_short(&**panic),
+            };
+            if !short || !self.lighten(chain, n) || done.is_ok() {
+                return done.map_err(|panic| format!("frame {n}: {}", reason(&*panic)));
             }
         }
     }
@@ -220,17 +232,16 @@ impl<P: Pixel> Hosted<P> {
         }
     }
 
-    /// La mémoire a manqué à la chaîne `short` pendant qu'on attendait l'image `n`. En voici une plus légère : elle
-    /// prend moitié moins d'avance, et ses étapes gardent moins de résultats. Aucune, s'il n'y a plus d'avance à ôter.
-    fn lighten(&self, short: Arc<Chain<P>>, n: usize) -> Option<Arc<Chain<P>>> {
+    /// La mémoire a manqué avec la chaîne `short`, pendant qu'on travaillait à l'image `n`. On en monte une plus
+    /// légère : elle prend moitié moins d'avance, et ses étapes gardent moins de résultats. Rend `false` s'il n'y a
+    /// plus rien à ôter.
+    fn lighten(&self, short: Arc<Chain<P>>, n: usize) -> bool {
         let mut chain = lock(&self.chain);
         // Un autre fil de l'hôte a pu s'en charger.
         if Arc::ptr_eq(&chain, &short) {
             let ahead = self.ahead();
-            if ahead == 0 {
-                return None;
-            }
-            *chain = Arc::new(Chain { out: sparing(&self.build).ok()?, short: AtomicBool::new(false) });
+            let Some(Ok(out)) = (ahead > 0).then(|| sparing(&self.build)) else { return false };
+            *chain = Arc::new(Chain { out, short: AtomicBool::new(false) });
             self.ahead.store(ahead / 2, Ordering::Relaxed);
             // Les images lancées avec l'ancienne ne serviront plus.
             *lock(&self.next) = n + 1;
@@ -244,7 +255,7 @@ impl<P: Pixel> Hosted<P> {
         while old.strong_count() > 0 {
             thread::sleep(Duration::from_millis(1));
         }
-        Some(self.chain())
+        true
     }
 
     fn batch(&self) -> usize {
@@ -569,6 +580,30 @@ mod tests {
             }
         }
         assert_eq!(hosted.ahead(), 0);
+    }
+
+    /// Elle manque aussi à qui recopie les images de la source. On redemande celle-là, sauf si elle ne servait qu'à
+    /// l'avance ; les autres de l'avance non plus ne sont pas demandées.
+    #[test]
+    fn a_source_frame_is_asked_again_when_memory_ran_short() {
+        let film = film(28);
+        let expected = whole(&film, &settings(&[("Preset", "Draft")]));
+        let hosted = short_of_memory(&film, |_, _| false);
+        for (n, lead) in [(20, usual_requests() / 2), (21, usual_requests() / 4)] {
+            let (plan, own) = (hosted.plan(n), hosted.reach.sources(n..n + 1));
+            let mut asked = Vec::new();
+            let fetch = |i: usize| {
+                asked.push(i);
+                if asked.len() == 1 { resume_unwind(Box::new(NO_ROOM)) } else { Ok(film[i].clone()) }
+            };
+            assert!(*hosted.render(&plan, fetch).unwrap() == expected[n]);
+            assert_eq!(hosted.ahead(), lead);
+            if n == 20 {
+                assert_eq!((asked[0], asked[1..].to_vec()), (own.start, own.collect()));
+            } else {
+                assert_eq!((asked, plan.sources.end > own.end + 1), (vec![own.end], lead > 1));
+            }
+        }
     }
 
     /// Si elle manque même à l'image qu'on attend, l'hôte l'apprend. Et quand elle revient, le film reprend.

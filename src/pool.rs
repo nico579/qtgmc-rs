@@ -64,6 +64,15 @@ impl<T> Pool<T> {
         found.unwrap_or_else(|| new_block(n))
     }
 
+    /// Rend au système les blocs qui attendent.
+    fn empty(&self) {
+        let mut blocks = self.blocks();
+        let idle = std::mem::take(&mut blocks.idle);
+        blocks.waiting = 0;
+        drop(blocks);
+        drop(idle);
+    }
+
     /// Note qu'un bloc sert, d'où qu'il vienne.
     fn lend(&self, block: &Vec<T>) {
         self.blocks().lent += block.capacity();
@@ -106,20 +115,32 @@ pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
 /// ou, s'il n'y peut rien, dit ce qui manque à son hôte, qui garde la main. Celle-ci ne s'annonce donc pas d'elle-même,
 /// comme le font les autres.
 fn new_block<T>(n: usize) -> Vec<T> {
-    let mut block = Vec::new();
-    if !fits(n.saturating_mul(size_of::<T>())) || block.try_reserve_exact(n).is_err() {
-        resume_unwind(Box::new(NO_ROOM));
-    }
-    block
+    let spared = || {
+        // Ce que la réserve gardait fera peut-être l'affaire.
+        u8::pool().empty();
+        u16::pool().empty();
+        i16::pool().empty();
+        take(n)
+    };
+    take(n).or_else(spared).unwrap_or_else(|| resume_unwind(Box::new(NO_ROOM)))
 }
 
-/// Peut-on prendre `bytes` octets de plus ? Un programme de 32 bits n'a que 2 Go d'adresses, 4 s'il les demande, et
-/// nous les partageons avec l'hôte : on lui en laisse 256 Mo, car il ne saurait peut-être pas, lui, se passer de ce
-/// qu'il veut.
-#[cfg(all(windows, target_pointer_width = "32"))]
-fn fits(bytes: usize) -> bool {
+/// Le bloc, si le système l'a, et si l'hôte n'en est pas trop à l'étroit.
+///
+/// Un programme de 32 bits n'a que 2 Go d'adresses, 4 s'il les demande, et nous les partageons avec lui : on lui en
+/// laisse 256 Mo, car il ne saurait peut-être pas, lui, se passer de ce qu'il veut. En deçà, on ne prend plus que ce
+/// qui ne lui ôte rien : une place déjà rendue, que Windows gardait sous la main.
+fn take<T>(n: usize) -> Option<Vec<T>> {
     const LEFT_TO_THE_HOST: u64 = 256 << 20;
+    let (mut block, before) = (Vec::new(), free_addresses());
+    block.try_reserve_exact(n).ok()?;
+    let after = free_addresses();
+    (after >= LEFT_TO_THE_HOST.min(before)).then_some(block)
+}
 
+/// Combien d'octets un programme de 32 bits peut encore adresser.
+#[cfg(all(windows, target_pointer_width = "32"))]
+fn free_addresses() -> u64 {
     /// MEMORYSTATUSEX, dans l'API de Windows. Des adresses : combien il y en a, et combien sont libres.
     #[repr(C)]
     #[derive(Default)]
@@ -140,13 +161,13 @@ fn fits(bytes: usize) -> bool {
     let mut status = Status { size: size_of::<Status>() as u32, ..Status::default() };
     // SAFETY : Windows ne remplit que cette structure, dont on lui dit la taille.
     let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
-    !known || status.addresses[1] >= bytes as u64 + LEFT_TO_THE_HOST
+    if known { status.addresses[1] } else { u64::MAX }
 }
 
 /// En 64 bits, les adresses ne manquent pas : seul le système sait s'il a encore de la mémoire.
 #[cfg(not(all(windows, target_pointer_width = "32")))]
-fn fits(_bytes: usize) -> bool {
-    true
+fn free_addresses() -> u64 {
+    u64::MAX
 }
 
 /// Les pixels d'un plan, qui se lisent comme une tranche. Quand plus personne ne s'en sert, leur
