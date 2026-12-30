@@ -929,7 +929,7 @@ n'ouvrira que par curiosité, sont dans les autres fichiers.
 | Chaque réglage, en une phrase | `src/qtgmc/params.rs` | tous |
 | Ne calculer que ce qu'on demande | `src/clip.rs`, puis `node.rs` et `render.rs` dans son dossier | |
 | Les tubes et leur fenêtre | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
-| Trente-deux pixels d'un coup | `src/simd.rs`, les fichiers `avx2.rs`, `x86.rs` et `neon.rs` | |
+| Trente-deux pixels d'un coup | `src/simd.rs`, les fichiers `avx2.rs`, `lanes.rs`, `x86.rs` et `neon.rs` | |
 | La carte graphique | `src/nnedi3/gpu.rs` et `src/nnedi3/kernels.cl`, puis `src/opencl.rs` | `opencl`, `device` |
 
 Le détail de chaque opération, avec les mesures et les essais manqués, est dans

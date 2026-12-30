@@ -918,7 +918,7 @@ only out of curiosity, are in the other files. The comments of the program are i
 | Each setting, in one sentence | `src/qtgmc/params.rs` | all |
 | Computing only what is asked for | `src/clip.rs`, then `node.rs` and `render.rs` in its folder | |
 | The pipes and their window | `src/ffmpeg.rs`, `src/stream.rs`, `src/y4m.rs` | |
-| Thirty-two pixels at a stroke | `src/simd.rs`, the files `avx2.rs`, `x86.rs` and `neon.rs` | |
+| Thirty-two pixels at a stroke | `src/simd.rs`, the files `avx2.rs`, `lanes.rs`, `x86.rs` and `neon.rs` | |
 | The graphics card | `src/nnedi3/gpu.rs` and `src/nnedi3/kernels.cl`, then `src/opencl.rs` | `opencl`, `device` |
 
 The detail of each operation, with the measurements and the failed attempts, is written in

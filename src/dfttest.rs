@@ -14,6 +14,9 @@
 //! que QTGMC lui donne : `sigma`, `tbsize` et `planes`, les autres par défaut. La référence installée est
 //! pourtant la révision 7 : docs/debruiteurs.md dit pourquoi, et ce qui les sépare.
 //!
+//! Tant de blocs font tant de calculs qu'on ne les mène pas un par un : huit voisins passent de front, chacun
+//! dans une voie des registres du processeur (`simd::Lanes`), et en ressortent comme s'ils étaient passés seuls.
+//!
 //! Quelle que soit la profondeur du clip, tout se calcule en niveaux de 8 bits, avec leurs fractions :
 //! `sigma` a donc partout le même sens.
 
@@ -21,14 +24,20 @@ use crate::clip::Clip;
 use crate::fftw::{Complex, Dft16};
 use crate::fma::{BaseFma, Fma};
 use crate::pixel::{Depth, Pixel};
-use crate::plane::Plane;
+use crate::plane::{Plane, folded};
 use crate::pool::filled;
-use crate::simd::{rcp_newton, truncate};
+use crate::simd::{BaseLanes, Lanes, truncate};
 
 /// Le côté d'un bloc, ses pixels dans une image, et le pas d'un bloc au suivant.
 const SIDE: usize = 16;
 const PIXELS: usize = SIDE * SIDE;
 const STEP: usize = 4;
+/// Ce que deux blocs voisins ont en commun sur une ligne.
+const OVERLAP: usize = SIDE - STEP;
+/// Combien de pas font un bloc : autant de blocs se partagent chaque pixel d'une ligne.
+const SHARES: usize = SIDE / STEP;
+/// Une ligne de blocs en compte un multiple de ceci, le plus qu'un processeur mène de front.
+const ABREAST: usize = 8;
 
 /// DFTTest(c, sigma, tbsize = images, planes). Un bloc réunit une, trois ou cinq images. Les plans qu'on
 /// ne demande pas passent tels quels.
@@ -62,7 +71,7 @@ struct Filter {
     images: usize,
     dft: Dft16,
     /// Ce que pèse chacun de ses pixels, le même dans toutes les images.
-    window: Vec<f32>,
+    window: [f32; PIXELS],
     /// Les ondes d'un bloc tout blanc.
     flat: Vec<Complex>,
     /// La puissance du bruit dans une onde.
@@ -78,13 +87,15 @@ impl Filter {
         // La transformée aller et retour multiplie les pixels par leur nombre : la fenêtre, qui sert à
         // l'aller et au retour, en porte la racine.
         let scale = 1.0 / ((PIXELS * images) as f64).sqrt();
-        let window: Vec<f32> = (0..PIXELS).map(|i| (bell[i / SIDE] * bell[i % SIDE] * scale) as f32).collect();
+        let window = std::array::from_fn(|i| (bell[i / SIDE] * bell[i % SIDE] * scale) as f32);
 
-        let weights = || (0..images).flat_map(|_| &window);
+        let weights = || (0..images).flat_map(|_| window);
         let power = weights().fold(0f32, |power, w| power + w * w);
-        let white: Vec<f32> = weights().map(|w| 255.0 * w).collect();
         let mut flat = vec![Complex::default(); dft.complex_len()];
-        dft.r2c::<BaseFma>(&white, &mut flat);
+        for image in flat.chunks_exact_mut(Dft16::IMAGE) {
+            Dft16::r2c::<BaseFma, f32>(&window.map(|w| 255.0 * w), image);
+        }
+        dft.forward_in_time::<BaseFma, f32>(&mut flat);
         Some(Filter { images, dft, window, flat, noise: sigma / (1.0 / power), depth })
     }
 
@@ -92,67 +103,92 @@ impl Filter {
     fn plane<P: Pixel>(&self, stack: &[&Plane<P>]) -> Plane<P> {
         let (w, h, depth) = (stack[0].w, stack[0].h, P::depth(self.depth));
         // Un nombre entier de blocs, et de quoi couvrir les bords autant de fois que le reste.
-        let padded = |n: usize| n.next_multiple_of(SIDE) + 2 * (SIDE - STEP);
-        let (wide, high) = (padded(w), padded(h));
-        let (left, top) = ((wide - w) / 2, (high - h) / 2);
-        let stack: Vec<Plane<P>> = stack.iter().map(|plane| plane.framed((left, top), (wide, high))).collect();
+        let padded = |n: usize| n.next_multiple_of(SIDE) + 2 * OVERLAP;
+        let (left, top) = ((padded(w) - w) / 2, (padded(h) - h) / 2);
+        // Des blocs de plus, à droite, complètent le dernier groupe. Ils ne touchent pas à l'image, qui
+        // finit avant eux.
+        let wide = (padded(w) - OVERLAP).next_multiple_of(STEP * ABREAST) + OVERLAP;
+        let from = |i: usize, first: usize, n: usize| folded(i as isize - first as isize, n);
+        let columns: Vec<usize> = in_files(wide).map(|x| from(x, left, w)).collect();
+        let rows: Vec<usize> = (0..padded(h)).map(|y| from(y, top, h)).collect();
+        let stack: Vec<Plane<P>> = stack.iter().map(|plane| plane.rearranged(&columns, &rows)).collect();
+
         let sums = self.denoise(&stack);
         let level = depth.scale(1) as f32;
+        let mut line = vec![0f32; wide];
         Plane::from_rows(w, h, |y, out| {
-            let sums = &sums[(y + top) * wide + left..][..w];
-            for (out, &sum) in out.iter_mut().zip(sums) {
+            let files = sums[(y + top) * wide..][..wide].chunks_exact(wide / STEP);
+            for (file, sums) in files.enumerate() {
+                line.chunks_exact_mut(STEP).zip(sums).for_each(|(step, &sum)| step[file] = sum);
+            }
+            for (out, &sum) in out.iter_mut().zip(&line[left..]) {
                 *out = P::bounded(truncate(sum * level + 0.5), depth);
             }
         })
     }
 
-    /// L'image du milieu, débruitée mais pas encore arrondie.
+    /// L'image du milieu, débruitée mais pas encore arrondie, rangée par files comme celles de `stack`.
     fn denoise<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY : AVX2 et FMA sont présents, on vient de le vérifier.
             return unsafe { self.denoise_fast(stack) };
         }
-        self.denoise_with::<BaseFma, P>(stack)
+        self.denoise_with::<BaseFma, BaseLanes, P>(stack)
     }
 
-    /// Le même code, compilé pour les processeurs qui ont AVX2 et FMA : seule la vitesse change.
+    /// Huit blocs de front, pour les processeurs qui ont AVX2 et FMA : seule la vitesse change.
     #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "avx2,fma")]
     fn denoise_fast<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
-        self.denoise_with::<crate::fma::HwFma, P>(stack)
+        self.denoise_with::<crate::fma::HwFma, crate::simd::Eight, P>(stack)
     }
 
     #[inline(always)]
-    fn denoise_with<F: Fma, P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
+    fn denoise_with<F: Fma, V: Lanes, P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         let (w, h) = (stack[0].w, stack[0].h);
+        let blocks = (w - OVERLAP) / STEP;
+        assert!(blocks.is_multiple_of(ABREAST));
         let mut sums = filled(w * h, 0f32);
-        let mut pixels = vec![0f32; self.images * PIXELS];
+        let mut pixels = [V::default(); PIXELS];
         let mut waves = vec![Complex::default(); self.dft.complex_len()];
         for y in (0..=h - SIDE).step_by(STEP) {
-            for x in (0..=w - SIDE).step_by(STEP) {
-                for (image, pixels) in stack.iter().zip(pixels.chunks_exact_mut(PIXELS)) {
-                    self.take(image, (x, y), pixels);
+            for block in (0..blocks).step_by(V::LANES) {
+                for (image, waves) in stack.iter().zip(waves.chunks_exact_mut(Dft16::IMAGE)) {
+                    self.take(image, (block, y), &mut pixels);
+                    Dft16::r2c::<F, V>(&pixels, waves);
                 }
-                self.dft.r2c::<F>(&pixels, &mut waves);
+                self.dft.forward_in_time::<F, V>(&mut waves);
                 self.clean(&mut waves);
-                self.dft.c2r::<F>(&mut waves, &mut pixels);
-                let middle = &pixels[self.images / 2 * PIXELS..][..PIXELS];
-                self.add::<F>(middle, &mut sums[y * w + x..], w);
+                self.dft.backward_in_time::<F, V>(&mut waves);
+                // On ne garde que l'image du milieu : inutile de refaire les pixels des autres.
+                let middle = &mut waves[self.images / 2 * Dft16::IMAGE..];
+                Dft16::c2r::<F, V>(middle, &mut pixels);
+                self.add::<F, V>(&pixels, &mut sums[y * w + block..], w);
             }
         }
         sums
     }
 
-    /// Les pixels d'un bloc dans une image, pesés par la fenêtre.
+    /// Les pixels de plusieurs blocs qui se suivent, dans une image, pesés par la fenêtre. Le premier de ces
+    /// blocs commence à la ligne y, et `block` est son rang sur cette ligne.
     #[inline(always)]
-    fn take<P: Pixel>(&self, image: &Plane<P>, (x, y): (usize, usize), out: &mut [f32]) {
+    fn take<V: Lanes, P: Pixel>(
+        &self,
+        image: &Plane<P>,
+        (block, y): (usize, usize),
+        out: &mut [V; PIXELS],
+    ) {
         // Une puissance de deux : la division tombe juste.
         let level = 1.0 / P::depth(self.depth).scale(1) as f32;
-        let lines = out.chunks_exact_mut(SIDE).zip(self.window.chunks_exact(SIDE));
-        for (y, (out, weights)) in (y..).zip(lines) {
-            for ((out, &pixel), weight) in out.iter_mut().zip(&image.row(y)[x..][..SIDE]).zip(weights) {
-                *out = pixel.real() * level * weight;
+        for line in 0..SIDE {
+            for file in 0..STEP {
+                let at = (y + line) * image.w + file * (image.w / STEP) + block;
+                let pixels = &image.data[at..][..SHARES - 1 + V::LANES];
+                for step in 0..SHARES {
+                    let i = line * SIDE + step * STEP + file;
+                    out[i] = V::pixels(&pixels[step..]) * V::all(self.window[i] * level);
+                }
             }
         }
     }
@@ -160,28 +196,41 @@ impl Filter {
     /// Retire à chaque onde ce que le bruit a dû lui donner. On met d'abord de côté l'aplat qui a la
     /// lumière du bloc, pour que ses ondes les plus faibles ne passent pas pour du bruit.
     #[inline(always)]
-    fn clean(&self, waves: &mut [Complex]) {
-        let level = waves[0].re / self.flat[0].re;
-        for (wave, &flat) in waves.iter_mut().zip(&self.flat) {
-            let flat = flat * level;
+    fn clean<V: Lanes>(&self, waves: &mut [Complex<V>]) {
+        let level = waves[0].re / V::all(self.flat[0].re);
+        for (wave, flat) in waves.iter_mut().zip(&self.flat) {
+            let flat = Complex { re: V::all(flat.re), im: V::all(flat.im) } * level;
             let detail = *wave - flat;
             let power = detail.re * detail.re + detail.im * detail.im;
-            let kept = (power - self.noise) * rcp_newton(power + 1e-15);
-            // Ce test écarte aussi ce qui n'est pas un nombre, comme l'instruction maxps.
-            *wave = detail * if kept > 0.0 { kept } else { 0.0 } + flat;
+            let kept = (power - V::all(self.noise)) * (power + V::all(1e-15)).rcp_newton();
+            *wave = detail * kept.positive() + flat;
         }
     }
 
-    /// Ajoute un bloc, pesé encore une fois, à l'image, dont les lignes font `w` pixels.
+    /// Ajoute les mêmes blocs, pesés encore une fois, à l'image, dont les lignes font `w` pixels.
     #[inline(always)]
-    fn add<F: Fma>(&self, block: &[f32], sums: &mut [f32], w: usize) {
-        let lines = block.chunks_exact(SIDE).zip(self.window.chunks_exact(SIDE));
-        for (sums, (block, weights)) in sums.chunks_mut(w).zip(lines) {
-            for ((sum, &pixel), &weight) in sums[..SIDE].iter_mut().zip(block).zip(weights) {
-                *sum = F::fma(pixel, weight, *sum);
+    fn add<F: Fma, V: Lanes>(&self, blocks: &[V; PIXELS], sums: &mut [f32], w: usize) {
+        // Chaque pixel reçoit la part de quatre de ces blocs, et un autre ordre changerait le dernier chiffre
+        // de leur somme. Il faut le leur, de gauche à droite : d'abord celui que le pixel termine.
+        for step in (0..SHARES).rev() {
+            for line in 0..SIDE {
+                for file in 0..STEP {
+                    let i = line * SIDE + step * STEP + file;
+                    let sums = &mut sums[line * w + file * (w / STEP) + step..][..V::LANES];
+                    V::fma::<F>(blocks[i], V::all(self.window[i]), V::load(sums)).store(sums);
+                }
             }
         }
     }
+}
+
+/// Les pixels d'une ligne, rangés en quatre files : 0, 4, 8..., puis 1, 5, 9..., et ainsi de suite.
+///
+/// Un bloc commence quatre pixels après le précédent. Le premier pixel de huit blocs qui se suivent est donc en
+/// 0, 4, 8... 28, et le deuxième en 1, 5, 9... 29 : dans une file, ces huit-là se touchent, et le processeur les
+/// lit d'un coup.
+fn in_files(w: usize) -> impl Iterator<Item = usize> {
+    (0..STEP).flat_map(move |file| (file..w).step_by(STEP))
 }
 
 /// Une ligne de la fenêtre : une cloche de Hann. Un pixel y tombe sous quatre blocs ; ses quatre poids
@@ -270,13 +319,17 @@ mod tests {
         }
     }
 
-    /// Avec ou sans l'instruction FMA, les mêmes sommes, au dernier chiffre près compris.
+    /// Plusieurs blocs de front, par l'instruction FMA, ou un par un, par le calcul : les mêmes sommes, dernier
+    /// chiffre compris.
     #[test]
-    fn soft_and_hardware_fusion_agree() {
+    fn blocks_abreast_agree_with_blocks_alone() {
         let mut draws = Lcg(7);
-        let stack: Vec<Plane> = (0..3).map(|n| noisy(96, 64, 17 * n, &mut || draws.next() >> 58)).collect();
-        let filter = Filter::new(8.0, 3, Depth::EIGHT).unwrap();
-        assert_eq!(filter.denoise_with::<SoftFma, _>(&stack), filter.denoise(&stack));
+        let stack: Vec<Plane> = (0..5).map(|n| noisy(108, 64, 17 * n, &mut || draws.next() >> 58)).collect();
+        for images in [1, 3, 5] {
+            let filter = Filter::new(8.0, images, Depth::EIGHT).unwrap();
+            let one_by_one = filter.denoise_with::<SoftFma, f32, _>(&stack[..images]);
+            assert_eq!(one_by_one, filter.denoise(&stack[..images]), "{images} images");
+        }
     }
 
     /// Une image unie est tout aplat : il n'y a rien à lui retirer.

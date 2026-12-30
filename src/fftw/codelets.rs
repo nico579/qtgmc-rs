@@ -29,6 +29,7 @@
 
 use super::complex::*;
 use crate::fma::Fma;
+use crate::simd::Lanes;
 
 /// rdft/scalar/r2r/e10_8.c
 pub(super) fn e10_8(x: &[f32], y: &mut [f32]) {
@@ -155,16 +156,17 @@ pub(super) fn r2cf_8(x: &[f32], y: &mut [f32]) {
 }
 
 /// rdft/scalar/r2cf/r2cf_16.c
-pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
+#[inline(always)]
+pub(super) fn r2cf_16<V: Lanes>(x: &[V], y: &mut [V]) {
     // Une seule vérification de longueur : les accès suivants en sont dispensés.
     let (x, y) = (&x[..16], &mut y[..16]);
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let T3: f32; let T6: f32; let T7: f32; let Tz: f32; let Ti: f32; let Ta: f32; let Td: f32; let Te: f32; let TA: f32; let Th: f32; let Tq: f32; let TV: f32; let TF: f32; let TP: f32; let Tx: f32;
-    let TU: f32; let TE: f32; let TM: f32; let Tg: f32; let Tf: f32; let TJ: f32; let TQ: f32;
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let T3: V; let T6: V; let T7: V; let Tz: V; let Ti: V; let Ta: V; let Td: V; let Te: V; let TA: V; let Th: V; let Tq: V; let TV: V; let TF: V; let TP: V; let Tx: V;
+    let TU: V; let TE: V; let TM: V; let Tg: V; let Tf: V; let TJ: V; let TQ: V;
     {
-        let T1: f32; let T2: f32; let T4: f32; let T5: f32;
+        let T1: V; let T2: V; let T4: V; let T5: V;
         T1 = x[0];
         T2 = x[8];
         T3 = T1 + T2;
@@ -176,7 +178,7 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
         Ti = T4 - T5;
     }
     {
-        let T8: f32; let T9: f32; let Tb: f32; let Tc: f32;
+        let T8: V; let T9: V; let Tb: V; let Tc: V;
         T8 = x[2];
         T9 = x[10];
         Ta = T8 + T9;
@@ -190,9 +192,9 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
     TA = KP707106781 * (Tg + Tf);
     Th = KP707106781 * (Tf - Tg);
     {
-        let Tm: f32; let TN: f32; let Tp: f32; let TO: f32;
+        let Tm: V; let TN: V; let Tp: V; let TO: V;
         {
-            let Tk: f32; let Tl: f32; let Tn: f32; let To: f32;
+            let Tk: V; let Tl: V; let Tn: V; let To: V;
             Tk = x[15];
             Tl = x[7];
             Tm = Tk - Tl;
@@ -208,9 +210,9 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
         TP = TN - TO;
     }
     {
-        let Tt: f32; let TK: f32; let Tw: f32; let TL: f32;
+        let Tt: V; let TK: V; let Tw: V; let TL: V;
         {
-            let Tr: f32; let Ts: f32; let Tu: f32; let Tv: f32;
+            let Tr: V; let Ts: V; let Tu: V; let Tv: V;
             Tr = x[1];
             Ts = x[9];
             Tt = Tr - Ts;
@@ -228,7 +230,7 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
     y[4] = T7 - Te;
     y[12] = TV - TU;
     {
-        let Tj: f32; let Ty: f32; let TD: f32; let TG: f32;
+        let Tj: V; let Ty: V; let TD: V; let TG: V;
         Tj = Th - Ti;
         Ty = Tq - Tx;
         y[15] = Tj + Ty;
@@ -239,7 +241,7 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
         y[1] = TD + TG;
     }
     {
-        let TB: f32; let TC: f32; let TH: f32; let TI: f32;
+        let TB: V; let TC: V; let TH: V; let TI: V;
         TB = Tz - TA;
         TC = Tx + Tq;
         y[5] = TB - TC;
@@ -254,7 +256,7 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
     y[6] = TJ - TQ;
     y[2] = TJ + TQ;
     {
-        let TR: f32; let TS: f32; let TT: f32; let TW: f32;
+        let TR: V; let TS: V; let TT: V; let TW: V;
         TR = Td - Ta;
         TS = KP707106781 * (TP - TM);
         y[14] = TR + TS;
@@ -267,21 +269,22 @@ pub(super) fn r2cf_16(x: &[f32], y: &mut [f32]) {
 }
 
 /// rdft/scalar/r2cf/r2cf_32.c
-pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
+#[inline(always)]
+pub(super) fn r2cf_32<V: Lanes>(x: &[V], y: &mut [V]) {
     // Une seule vérification de longueur : les accès suivants en sont dispensés.
     let (x, y) = (&x[..32], &mut y[..32]);
-    const KP555570233: f32 = 0.555570233019602224742830813948532874374937191_f64 as f32;
-    const KP831469612: f32 = 0.831469612302545237078788377617905756738560812_f64 as f32;
-    const KP195090322: f32 = 0.195090322016128267848284868477022240927691618_f64 as f32;
-    const KP980785280: f32 = 0.980785280403230449126182236134239036973933731_f64 as f32;
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let T7: f32; let T2b: f32; let Tv: f32; let T1l: f32; let Te: f32; let T2o: f32; let Ty: f32; let T1k: f32; let Tt: f32; let T2d: f32; let TF: f32; let T1h: f32; let Tm: f32; let T2c: f32; let TC: f32;
-    let T1i: f32; let T1Z: f32; let T22: f32; let T2k: f32; let T2j: f32; let T1e: f32; let T1C: f32; let T19: f32; let T1B: f32; let T1S: f32; let T1V: f32; let T2h: f32; let T2g: f32; let TX: f32; let T1z: f32;
-    let TS: f32; let T1y: f32;
+    let KP555570233 = V::all(0.555570233019602224742830813948532874374937191_f64 as f32);
+    let KP831469612 = V::all(0.831469612302545237078788377617905756738560812_f64 as f32);
+    let KP195090322 = V::all(0.195090322016128267848284868477022240927691618_f64 as f32);
+    let KP980785280 = V::all(0.980785280403230449126182236134239036973933731_f64 as f32);
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let T7: V; let T2b: V; let Tv: V; let T1l: V; let Te: V; let T2o: V; let Ty: V; let T1k: V; let Tt: V; let T2d: V; let TF: V; let T1h: V; let Tm: V; let T2c: V; let TC: V;
+    let T1i: V; let T1Z: V; let T22: V; let T2k: V; let T2j: V; let T1e: V; let T1C: V; let T19: V; let T1B: V; let T1S: V; let T1V: V; let T2h: V; let T2g: V; let TX: V; let T1z: V;
+    let TS: V; let T1y: V;
     {
-        let T1: f32; let T2: f32; let T3: f32; let T4: f32; let T5: f32; let T6: f32;
+        let T1: V; let T2: V; let T3: V; let T4: V; let T5: V; let T6: V;
         T1 = x[0];
         T2 = x[16];
         T3 = T1 + T2;
@@ -294,9 +297,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1l = T4 - T5;
     }
     {
-        let Ta: f32; let Tw: f32; let Td: f32; let Tx: f32;
+        let Ta: V; let Tw: V; let Td: V; let Tx: V;
         {
-            let T8: f32; let T9: f32; let Tb: f32; let Tc: f32;
+            let T8: V; let T9: V; let Tb: V; let Tc: V;
             T8 = x[4];
             T9 = x[20];
             Ta = T8 + T9;
@@ -312,9 +315,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1k = KP707106781 * (Tx - Tw);
     }
     {
-        let Tp: f32; let TD: f32; let Ts: f32; let TE: f32;
+        let Tp: V; let TD: V; let Ts: V; let TE: V;
         {
-            let Tn: f32; let To: f32; let Tq: f32; let Tr: f32;
+            let Tn: V; let To: V; let Tq: V; let Tr: V;
             Tn = x[30];
             To = x[14];
             Tp = Tn + To;
@@ -330,9 +333,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1h = (KP382683432 * TD) - KP923879532 * TE;
     }
     {
-        let Ti: f32; let TA: f32; let Tl: f32; let TB: f32;
+        let Ti: V; let TA: V; let Tl: V; let TB: V;
         {
-            let Tg: f32; let Th: f32; let Tj: f32; let Tk: f32;
+            let Tg: V; let Th: V; let Tj: V; let Tk: V;
             Tg = x[2];
             Th = x[18];
             Ti = Tg + Th;
@@ -348,9 +351,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1i = KP382683432 * TA + (KP923879532 * TB);
     }
     {
-        let T11: f32; let T1X: f32; let T1d: f32; let T1Y: f32; let T14: f32; let T20: f32; let T17: f32; let T21: f32; let T1a: f32; let T18: f32;
+        let T11: V; let T1X: V; let T1d: V; let T1Y: V; let T14: V; let T20: V; let T17: V; let T21: V; let T1a: V; let T18: V;
         {
-            let TZ: f32; let T10: f32; let T1b: f32; let T1c: f32;
+            let TZ: V; let T10: V; let T1b: V; let T1c: V;
             TZ = x[31];
             T10 = x[15];
             T11 = TZ - T10;
@@ -361,7 +364,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
             T1Y = T1b + T1c;
         }
         {
-            let T12: f32; let T13: f32; let T15: f32; let T16: f32;
+            let T12: V; let T13: V; let T15: V; let T16: V;
             T12 = x[3];
             T13 = x[19];
             T14 = T12 - T13;
@@ -383,9 +386,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1B = T11 - T18;
     }
     {
-        let TK: f32; let T1Q: f32; let TW: f32; let T1R: f32; let TN: f32; let T1T: f32; let TQ: f32; let T1U: f32; let TT: f32; let TR: f32;
+        let TK: V; let T1Q: V; let TW: V; let T1R: V; let TN: V; let T1T: V; let TQ: V; let T1U: V; let TT: V; let TR: V;
         {
-            let TI: f32; let TJ: f32; let TU: f32; let TV: f32;
+            let TI: V; let TJ: V; let TU: V; let TV: V;
             TI = x[1];
             TJ = x[17];
             TK = TI - TJ;
@@ -396,7 +399,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
             T1R = TU + TV;
         }
         {
-            let TL: f32; let TM: f32; let TO: f32; let TP: f32;
+            let TL: V; let TM: V; let TO: V; let TP: V;
             TL = x[5];
             TM = x[21];
             TN = TL - TM;
@@ -418,7 +421,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T1y = TK - TR;
     }
     {
-        let Tf: f32; let Tu: f32; let T27: f32; let T28: f32; let T29: f32; let T2a: f32;
+        let Tf: V; let Tu: V; let T27: V; let T28: V; let T29: V; let T2a: V;
         Tf = T7 + Te;
         Tu = Tm + Tt;
         T27 = Tf + Tu;
@@ -431,7 +434,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         y[0] = T27 + T2a;
     }
     {
-        let T1P: f32; let T25: f32; let T24: f32; let T26: f32; let T1W: f32; let T23: f32;
+        let T1P: V; let T25: V; let T24: V; let T26: V; let T1W: V; let T23: V;
         T1P = T7 - Te;
         T25 = Tt - Tm;
         T1W = T1S - T1V;
@@ -444,7 +447,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         y[28] = T25 + T26;
     }
     {
-        let T2f: f32; let T2v: f32; let T2p: f32; let T2r: f32; let T2m: f32; let T2q: f32; let T2u: f32; let T2w: f32; let T2e: f32; let T2n: f32;
+        let T2f: V; let T2v: V; let T2p: V; let T2r: V; let T2m: V; let T2q: V; let T2u: V; let T2w: V; let T2e: V; let T2n: V;
         T2e = KP707106781 * (T2c + T2d);
         T2f = T2b + T2e;
         T2v = T2b - T2e;
@@ -452,7 +455,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         T2p = T2n - T2o;
         T2r = T2o + T2n;
         {
-            let T2i: f32; let T2l: f32; let T2s: f32; let T2t: f32;
+            let T2i: V; let T2l: V; let T2s: V; let T2t: V;
             T2i = KP923879532 * T2g + (KP382683432 * T2h);
             T2l = (KP923879532 * T2j) - KP382683432 * T2k;
             T2m = T2i + T2l;
@@ -472,9 +475,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         y[10] = T2v - T2w;
     }
     {
-        let TH: f32; let T1t: f32; let T1s: f32; let T1u: f32; let T1g: f32; let T1o: f32; let T1n: f32; let T1p: f32;
+        let TH: V; let T1t: V; let T1s: V; let T1u: V; let T1g: V; let T1o: V; let T1n: V; let T1p: V;
         {
-            let Tz: f32; let TG: f32; let T1q: f32; let T1r: f32;
+            let Tz: V; let TG: V; let T1q: V; let T1r: V;
             Tz = Tv + Ty;
             TG = TC + TF;
             TH = Tz + TG;
@@ -485,7 +488,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
             T1u = T1r - T1q;
         }
         {
-            let TY: f32; let T1f: f32; let T1j: f32; let T1m: f32;
+            let TY: V; let T1f: V; let T1j: V; let T1m: V;
             TY = KP980785280 * TS + (KP195090322 * TX);
             T1f = (KP980785280 * T19) - KP195090322 * T1e;
             T1g = TY + T1f;
@@ -505,9 +508,9 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
         y[9] = T1t - T1u;
     }
     {
-        let T1x: f32; let T1N: f32; let T1M: f32; let T1O: f32; let T1E: f32; let T1I: f32; let T1H: f32; let T1J: f32;
+        let T1x: V; let T1N: V; let T1M: V; let T1O: V; let T1E: V; let T1I: V; let T1H: V; let T1J: V;
         {
-            let T1v: f32; let T1w: f32; let T1K: f32; let T1L: f32;
+            let T1v: V; let T1w: V; let T1K: V; let T1L: V;
             T1v = Tv - Ty;
             T1w = T1i + T1h;
             T1x = T1v + T1w;
@@ -518,7 +521,7 @@ pub(super) fn r2cf_32(x: &[f32], y: &mut [f32]) {
             T1O = T1L - T1K;
         }
         {
-            let T1A: f32; let T1D: f32; let T1F: f32; let T1G: f32;
+            let T1A: V; let T1D: V; let T1F: V; let T1G: V;
             T1A = KP831469612 * T1y + (KP555570233 * T1z);
             T1D = (KP831469612 * T1B) - KP555570233 * T1C;
             T1E = T1A + T1D;
@@ -1226,17 +1229,18 @@ pub(super) fn hf2_16(cr: &mut [f32], ci: &mut [f32], w: &[f32]) {
 }
 
 /// rdft/scalar/r2cb/r2cb_16.c
-pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
+#[inline(always)]
+pub(super) fn r2cb_16<V: Lanes>(y: &[V], x: &mut [V]) {
     // Une seule vérification de longueur : les accès suivants en sont dispensés.
     let (y, x) = (&y[..16], &mut x[..16]);
-    const KP1_847759065: f32 = 1.847759065022573512256366378793576573644833252_f64 as f32;
-    const KP765366864: f32 = 0.765366864730179543456919968060797733522689125_f64 as f32;
-    const KP1_414213562: f32 = 1.414213562373095048801688724209698078569671875_f64 as f32;
-    const KP2_000000000: f32 = 2.000000000000000000000000000000000000000000000_f64 as f32;
-    let T9: f32; let TS: f32; let Tl: f32; let TG: f32; let T6: f32; let TR: f32; let Ti: f32; let TD: f32; let Td: f32; let Tq: f32; let Tg: f32; let Tt: f32; let Tn: f32; let Tu: f32; let TV: f32;
-    let TU: f32; let TN: f32; let TK: f32;
+    let KP1_847759065 = V::all(1.847759065022573512256366378793576573644833252_f64 as f32);
+    let KP765366864 = V::all(0.765366864730179543456919968060797733522689125_f64 as f32);
+    let KP1_414213562 = V::all(1.414213562373095048801688724209698078569671875_f64 as f32);
+    let KP2_000000000 = V::all(2.000000000000000000000000000000000000000000000_f64 as f32);
+    let T9: V; let TS: V; let Tl: V; let TG: V; let T6: V; let TR: V; let Ti: V; let TD: V; let Td: V; let Tq: V; let Tg: V; let Tt: V; let Tn: V; let Tu: V; let TV: V;
+    let TU: V; let TN: V; let TK: V;
     {
-        let T7: f32; let T8: f32; let TE: f32; let Tj: f32; let Tk: f32; let TF: f32;
+        let T7: V; let T8: V; let TE: V; let Tj: V; let Tk: V; let TF: V;
         T7 = y[2];
         T8 = y[6];
         TE = T7 - T8;
@@ -1249,9 +1253,9 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         TG = KP1_414213562 * (TE - TF);
     }
     {
-        let T5: f32; let TC: f32; let T3: f32; let TA: f32;
+        let T5: V; let TC: V; let T3: V; let TA: V;
         {
-            let T4: f32; let TB: f32; let T1: f32; let T2: f32;
+            let T4: V; let TB: V; let T1: V; let T2: V;
             T4 = y[4];
             T5 = KP2_000000000 * T4;
             TB = y[12];
@@ -1267,9 +1271,9 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         TD = TA - TC;
     }
     {
-        let TI: f32; let TM: f32; let TL: f32; let TJ: f32;
+        let TI: V; let TM: V; let TL: V; let TJ: V;
         {
-            let Tb: f32; let Tc: f32; let To: f32; let Tp: f32;
+            let Tb: V; let Tc: V; let To: V; let Tp: V;
             Tb = y[1];
             Tc = y[7];
             Td = Tb + Tc;
@@ -1280,7 +1284,7 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
             TM = To + Tp;
         }
         {
-            let Te: f32; let Tf: f32; let Tr: f32; let Ts: f32;
+            let Te: V; let Tf: V; let Tr: V; let Ts: V;
             Te = y[5];
             Tf = y[3];
             Tg = Te + Tf;
@@ -1298,7 +1302,7 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         TK = TI - TJ;
     }
     {
-        let Ta: f32; let Th: f32; let TT: f32; let TW: f32;
+        let Ta: V; let Th: V; let TT: V; let TW: V;
         Ta = T6 + T9;
         Th = KP2_000000000 * (Td + Tg);
         x[8] = Ta - Th;
@@ -1309,7 +1313,7 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         x[3] = TT + TW;
     }
     {
-        let TX: f32; let TY: f32; let Tm: f32; let Tv: f32;
+        let TX: V; let TY: V; let Tm: V; let Tv: V;
         TX = TR + TS;
         TY = KP1_847759065 * TU + (KP765366864 * TV);
         x[7] = TX - TY;
@@ -1320,7 +1324,7 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         x[2] = Tm + Tv;
     }
     {
-        let Tw: f32; let Tx: f32; let TH: f32; let TO: f32;
+        let Tw: V; let Tx: V; let TH: V; let TO: V;
         Tw = Ti + Tl;
         Tx = KP1_414213562 * (Tn + Tu);
         x[6] = Tw - Tx;
@@ -1331,7 +1335,7 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
         x[1] = TH + TO;
     }
     {
-        let TP: f32; let TQ: f32; let Ty: f32; let Tz: f32;
+        let TP: V; let TQ: V; let Ty: V; let Tz: V;
         TP = TD - TG;
         TQ = KP765366864 * TK + (KP1_847759065 * TN);
         x[5] = TP - TQ;
@@ -1344,23 +1348,24 @@ pub(super) fn r2cb_16(y: &[f32], x: &mut [f32]) {
 }
 
 /// rdft/scalar/r2cb/r2cb_32.c
-pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
+#[inline(always)]
+pub(super) fn r2cb_32<V: Lanes>(y: &[V], x: &mut [V]) {
     // Une seule vérification de longueur : les accès suivants en sont dispensés.
     let (y, x) = (&y[..32], &mut x[..32]);
-    const KP1_662939224: f32 = 1.662939224605090474157576755235811513477121624_f64 as f32;
-    const KP1_111140466: f32 = 1.111140466039204449485661627897065748749874382_f64 as f32;
-    const KP1_961570560: f32 = 1.961570560806460898252364472268478073947867462_f64 as f32;
-    const KP390180644: f32 = 0.390180644032256535696569736954044481855383236_f64 as f32;
-    const KP765366864: f32 = 0.765366864730179543456919968060797733522689125_f64 as f32;
-    const KP1_847759065: f32 = 1.847759065022573512256366378793576573644833252_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    const KP1_414213562: f32 = 1.414213562373095048801688724209698078569671875_f64 as f32;
-    const KP2_000000000: f32 = 2.000000000000000000000000000000000000000000000_f64 as f32;
-    let T9: f32; let T2c: f32; let TB: f32; let T1y: f32; let T6: f32; let T2b: f32; let Ty: f32; let T1v: f32; let Th: f32; let T2e: f32; let T2f: f32; let TD: f32; let TK: f32; let T1C: f32; let T1F: f32;
-    let T1h: f32; let Tp: f32; let T2i: f32; let T2m: f32; let TN: f32; let T13: f32; let T1K: f32; let T1Y: f32; let T1k: f32; let Tw: f32; let TU: f32; let T1l: f32; let TW: f32; let T1V: f32; let T2j: f32;
-    let T1R: f32; let T2l: f32;
+    let KP1_662939224 = V::all(1.662939224605090474157576755235811513477121624_f64 as f32);
+    let KP1_111140466 = V::all(1.111140466039204449485661627897065748749874382_f64 as f32);
+    let KP1_961570560 = V::all(1.961570560806460898252364472268478073947867462_f64 as f32);
+    let KP390180644 = V::all(0.390180644032256535696569736954044481855383236_f64 as f32);
+    let KP765366864 = V::all(0.765366864730179543456919968060797733522689125_f64 as f32);
+    let KP1_847759065 = V::all(1.847759065022573512256366378793576573644833252_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let KP1_414213562 = V::all(1.414213562373095048801688724209698078569671875_f64 as f32);
+    let KP2_000000000 = V::all(2.000000000000000000000000000000000000000000000_f64 as f32);
+    let T9: V; let T2c: V; let TB: V; let T1y: V; let T6: V; let T2b: V; let Ty: V; let T1v: V; let Th: V; let T2e: V; let T2f: V; let TD: V; let TK: V; let T1C: V; let T1F: V;
+    let T1h: V; let Tp: V; let T2i: V; let T2m: V; let TN: V; let T13: V; let T1K: V; let T1Y: V; let T1k: V; let Tw: V; let TU: V; let T1l: V; let TW: V; let T1V: V; let T2j: V;
+    let T1R: V; let T2l: V;
     {
-        let T7: f32; let T8: f32; let T1w: f32; let Tz: f32; let TA: f32; let T1x: f32;
+        let T7: V; let T8: V; let T1w: V; let Tz: V; let TA: V; let T1x: V;
         T7 = y[4];
         T8 = y[12];
         T1w = T7 - T8;
@@ -1373,9 +1378,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         T1y = KP1_414213562 * (T1w - T1x);
     }
     {
-        let T5: f32; let T1u: f32; let T3: f32; let T1s: f32;
+        let T5: V; let T1u: V; let T3: V; let T1s: V;
         {
-            let T4: f32; let T1t: f32; let T1: f32; let T2: f32;
+            let T4: V; let T1t: V; let T1: V; let T2: V;
             T4 = y[8];
             T5 = KP2_000000000 * T4;
             T1t = y[24];
@@ -1391,9 +1396,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         T1v = T1s - T1u;
     }
     {
-        let Td: f32; let T1A: f32; let TG: f32; let T1E: f32; let Tg: f32; let T1D: f32; let TJ: f32; let T1B: f32;
+        let Td: V; let T1A: V; let TG: V; let T1E: V; let Tg: V; let T1D: V; let TJ: V; let T1B: V;
         {
-            let Tb: f32; let Tc: f32; let TE: f32; let TF: f32;
+            let Tb: V; let Tc: V; let TE: V; let TF: V;
             Tb = y[2];
             Tc = y[14];
             Td = Tb + Tc;
@@ -1404,7 +1409,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
             T1E = TE + TF;
         }
         {
-            let Te: f32; let Tf: f32; let TH: f32; let TI: f32;
+            let Te: V; let Tf: V; let TH: V; let TI: V;
             Te = y[10];
             Tf = y[6];
             Tg = Te + Tf;
@@ -1424,9 +1429,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         T1h = KP2_000000000 * (TJ + TG);
     }
     {
-        let Tl: f32; let T1I: f32; let TZ: f32; let T1X: f32; let To: f32; let T1W: f32; let T12: f32; let T1J: f32;
+        let Tl: V; let T1I: V; let TZ: V; let T1X: V; let To: V; let T1W: V; let T12: V; let T1J: V;
         {
-            let Tj: f32; let Tk: f32; let TX: f32; let TY: f32;
+            let Tj: V; let Tk: V; let TX: V; let TY: V;
             Tj = y[1];
             Tk = y[15];
             Tl = Tj + Tk;
@@ -1437,7 +1442,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
             T1X = TX + TY;
         }
         {
-            let Tm: f32; let Tn: f32; let T10: f32; let T11: f32;
+            let Tm: V; let Tn: V; let T10: V; let T11: V;
             Tm = y[9];
             Tn = y[7];
             To = Tm + Tn;
@@ -1457,9 +1462,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         T1k = T12 + TZ;
     }
     {
-        let Ts: f32; let T1L: f32; let TT: f32; let T1M: f32; let Tv: f32; let T1O: f32; let TQ: f32; let T1P: f32;
+        let Ts: V; let T1L: V; let TT: V; let T1M: V; let Tv: V; let T1O: V; let TQ: V; let T1P: V;
         {
-            let Tq: f32; let Tr: f32; let TR: f32; let TS: f32;
+            let Tq: V; let Tr: V; let TR: V; let TS: V;
             Tq = y[5];
             Tr = y[11];
             Ts = Tq + Tr;
@@ -1470,7 +1475,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
             T1M = TR + TS;
         }
         {
-            let Tt: f32; let Tu: f32; let TO: f32; let TP: f32;
+            let Tt: V; let Tu: V; let TO: V; let TP: V;
             Tt = y[3];
             Tu = y[13];
             Tv = Tt + Tu;
@@ -1485,7 +1490,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         T1l = TT + TQ;
         TW = Ts - Tv;
         {
-            let T1T: f32; let T1U: f32; let T1N: f32; let T1Q: f32;
+            let T1T: V; let T1U: V; let T1N: V; let T1Q: V;
             T1T = T1L + T1M;
             T1U = T1O + T1P;
             T1V = KP707106781 * (T1T - T1U);
@@ -1497,7 +1502,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         }
     }
     {
-        let Tx: f32; let T1r: f32; let Ti: f32; let T1q: f32; let Ta: f32;
+        let Tx: V; let T1r: V; let Ti: V; let T1q: V; let Ta: V;
         Tx = KP2_000000000 * (Tp + Tw);
         T1r = KP2_000000000 * (T1l + T1k);
         Ta = T6 + T9;
@@ -1509,7 +1514,7 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[8] = T1q - T1r;
     }
     {
-        let T1i: f32; let T1o: f32; let T1n: f32; let T1p: f32; let T1g: f32; let T1j: f32; let T1m: f32;
+        let T1i: V; let T1o: V; let T1n: V; let T1p: V; let T1g: V; let T1j: V; let T1m: V;
         T1g = T6 - T9;
         T1i = T1g - T1h;
         T1o = T1g + T1h;
@@ -1523,9 +1528,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[12] = T1o - T1p;
     }
     {
-        let TM: f32; let T16: f32; let T15: f32; let T17: f32;
+        let TM: V; let T16: V; let T15: V; let T17: V;
         {
-            let TC: f32; let TL: f32; let TV: f32; let T14: f32;
+            let TC: V; let TL: V; let TV: V; let T14: V;
             TC = Ty - TB;
             TL = KP1_414213562 * (TD - TK);
             TM = TC + TL;
@@ -1541,9 +1546,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[10] = T16 - T17;
     }
     {
-        let T2t: f32; let T2x: f32; let T2w: f32; let T2y: f32;
+        let T2t: V; let T2x: V; let T2w: V; let T2y: V;
         {
-            let T2r: f32; let T2s: f32; let T2u: f32; let T2v: f32;
+            let T2r: V; let T2s: V; let T2u: V; let T2v: V;
             T2r = T2b + T2c;
             T2s = KP1_847759065 * T2e + (KP765366864 * T2f);
             T2t = T2r - T2s;
@@ -1559,9 +1564,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[15] = T2x - T2y;
     }
     {
-        let T1a: f32; let T1e: f32; let T1d: f32; let T1f: f32;
+        let T1a: V; let T1e: V; let T1d: V; let T1f: V;
         {
-            let T18: f32; let T19: f32; let T1b: f32; let T1c: f32;
+            let T18: V; let T19: V; let T1b: V; let T1c: V;
             T18 = Ty + TB;
             T19 = KP1_414213562 * (TD + TK);
             T1a = T18 - T19;
@@ -1577,9 +1582,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[14] = T1e - T1f;
     }
     {
-        let T25: f32; let T29: f32; let T28: f32; let T2a: f32;
+        let T25: V; let T29: V; let T28: V; let T2a: V;
         {
-            let T23: f32; let T24: f32; let T26: f32; let T27: f32;
+            let T23: V; let T24: V; let T26: V; let T27: V;
             T23 = T1v - T1y;
             T24 = KP765366864 * T1C + (KP1_847759065 * T1F);
             T25 = T23 - T24;
@@ -1595,9 +1600,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[13] = T29 - T2a;
     }
     {
-        let T2h: f32; let T2p: f32; let T2o: f32; let T2q: f32;
+        let T2h: V; let T2p: V; let T2o: V; let T2q: V;
         {
-            let T2d: f32; let T2g: f32; let T2k: f32; let T2n: f32;
+            let T2d: V; let T2g: V; let T2k: V; let T2n: V;
             T2d = T2b - T2c;
             T2g = (KP765366864 * T2e) - KP1_847759065 * T2f;
             T2h = T2d + T2g;
@@ -1613,9 +1618,9 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
         x[11] = T2p - T2q;
     }
     {
-        let T1H: f32; let T21: f32; let T20: f32; let T22: f32;
+        let T1H: V; let T21: V; let T20: V; let T22: V;
         {
-            let T1z: f32; let T1G: f32; let T1S: f32; let T1Z: f32;
+            let T1z: V; let T1G: V; let T1S: V; let T1Z: V;
             T1z = T1v + T1y;
             T1G = (KP1_847759065 * T1C) - KP765366864 * T1F;
             T1H = T1z + T1G;
@@ -1634,31 +1639,31 @@ pub(super) fn r2cb_32(y: &[f32], x: &mut [f32]) {
 
 /// dft/simd/common/n1fv_3.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1fv_3_avx2<F: Fma>(x: &[Complex; 3], y: &mut [Complex; 3]) {
-    const KP500000000: f32 = 0.500000000000000000000000000000000000000000000_f64 as f32;
-    const KP866025403: f32 = 0.866025403784438646763723170752936183471402627_f64 as f32;
-    let T1: Complex; let T4: Complex; let T6: Complex; let T2: Complex; let T3: Complex; let T5: Complex;
+pub(super) fn n1fv_3_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 3], y: &mut [Complex<V>; 3]) {
+    let KP500000000 = V::all(0.500000000000000000000000000000000000000000000_f64 as f32);
+    let KP866025403 = V::all(0.866025403784438646763723170752936183471402627_f64 as f32);
+    let T1: Complex<V>; let T4: Complex<V>; let T6: Complex<V>; let T2: Complex<V>; let T3: Complex<V>; let T5: Complex<V>;
     T1 = x[0];
     T2 = x[1];
     T3 = x[2];
     T4 = vadd(T2, T3);
     T6 = vbyi(vmul(splat(KP866025403), vsub(T3, T2)));
     y[0] = vadd(T1, T4);
-    T5 = vfnms::<F>(splat(KP500000000), T4, T1);
+    T5 = vfnms::<F, V>(splat(KP500000000), T4, T1);
     y[2] = vsub(T5, T6);
     y[1] = vadd(T5, T6);
 }
 
 /// dft/simd/common/n1fv_16.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let Tp: Complex; let T13: Complex; let Tu: Complex; let TN: Complex; let Tm_a: Complex; let Tm_b: Complex; let T14: Complex; let Tv_a: Complex; let Tv_b: Complex; let TY: Complex; let T7: Complex; let T17: Complex; let Ty: Complex; let TT: Complex; let Te: Complex; let T16: Complex; let Tx: Complex;
-    let TQ: Complex;
+pub(super) fn n1fv_16_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 16], y: &mut [Complex<V>; 16]) {
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let Tp: Complex<V>; let T13: Complex<V>; let Tu: Complex<V>; let TN: Complex<V>; let Tm_a: Complex<V>; let Tm_b: Complex<V>; let T14: Complex<V>; let Tv_a: Complex<V>; let Tv_b: Complex<V>; let TY: Complex<V>; let T7: Complex<V>; let T17: Complex<V>; let Ty: Complex<V>; let TT: Complex<V>; let Te: Complex<V>; let T16: Complex<V>; let Tx: Complex<V>;
+    let TQ: Complex<V>;
     {
-        let Tn: Complex; let To: Complex; let TM: Complex; let Ts: Complex; let Tt: Complex; let TL: Complex;
+        let Tn: Complex<V>; let To: Complex<V>; let TM: Complex<V>; let Ts: Complex<V>; let Tt: Complex<V>; let TL: Complex<V>;
         Tn = x[4];
         To = x[12];
         TM = vadd(Tn, To);
@@ -1671,9 +1676,9 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         TN = vsub(TL, TM);
     }
     {
-        let Ti: Complex; let TW: Complex; let Tl: Complex; let TX: Complex;
+        let Ti: Complex<V>; let TW: Complex<V>; let Tl: Complex<V>; let TX: Complex<V>;
         {
-            let Tg: Complex; let Th: Complex; let Tj: Complex; let Tk: Complex;
+            let Tg: Complex<V>; let Th: Complex<V>; let Tj: Complex<V>; let Tk: Complex<V>;
             Tg = x[14];
             Th = x[6];
             Ti = vsub(Tg, Th);
@@ -1691,9 +1696,9 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         TY = vsub(TW, TX);
     }
     {
-        let T3: Complex; let TR: Complex; let T6: Complex; let TS: Complex;
+        let T3: Complex<V>; let TR: Complex<V>; let T6: Complex<V>; let TS: Complex<V>;
         {
-            let T1: Complex; let T2: Complex; let T4: Complex; let T5: Complex;
+            let T1: Complex<V>; let T2: Complex<V>; let T4: Complex<V>; let T5: Complex<V>;
             T1 = x[15];
             T2 = x[7];
             T3 = vsub(T1, T2);
@@ -1703,15 +1708,15 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
             T6 = vsub(T4, T5);
             TS = vadd(T4, T5);
         }
-        T7 = vfnms::<F>(splat(KP923879532), T6, vmul(splat(KP382683432), T3));
+        T7 = vfnms::<F, V>(splat(KP923879532), T6, vmul(splat(KP382683432), T3));
         T17 = vadd(TR, TS);
-        Ty = vfma::<F>(splat(KP923879532), T3, vmul(splat(KP382683432), T6));
+        Ty = vfma::<F, V>(splat(KP923879532), T3, vmul(splat(KP382683432), T6));
         TT = vsub(TR, TS);
     }
     {
-        let Ta: Complex; let TO: Complex; let Td: Complex; let TP: Complex;
+        let Ta: Complex<V>; let TO: Complex<V>; let Td: Complex<V>; let TP: Complex<V>;
         {
-            let T8: Complex; let T9: Complex; let Tb: Complex; let Tc: Complex;
+            let T8: Complex<V>; let T9: Complex<V>; let Tb: Complex<V>; let Tc: Complex<V>;
             T8 = x[1];
             T9 = x[9];
             Ta = vsub(T8, T9);
@@ -1721,13 +1726,13 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
             Td = vsub(Tb, Tc);
             TP = vadd(Tb, Tc);
         }
-        Te = vfma::<F>(splat(KP382683432), Ta, vmul(splat(KP923879532), Td));
+        Te = vfma::<F, V>(splat(KP382683432), Ta, vmul(splat(KP923879532), Td));
         T16 = vadd(TO, TP);
-        Tx = vfnms::<F>(splat(KP382683432), Td, vmul(splat(KP923879532), Ta));
+        Tx = vfnms::<F, V>(splat(KP382683432), Td, vmul(splat(KP923879532), Ta));
         TQ = vsub(TO, TP);
     }
     {
-        let T15: Complex; let T18: Complex; let T19: Complex; let T1a: Complex;
+        let T15: Complex<V>; let T18: Complex<V>; let T19: Complex<V>; let T1a: Complex<V>;
         T15 = vadd(T13, T14);
         T18 = vadd(T16, T17);
         y[8] = vsub(T15, T18);
@@ -1738,29 +1743,29 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         y[4] = vadd(T19, T1a);
     }
     {
-        let TV: Complex; let T11: Complex; let T10: Complex; let T12: Complex; let TU_a: Complex; let TU_b: Complex; let TZ_a: Complex; let TZ_b: Complex;
+        let TV: Complex<V>; let T11: Complex<V>; let T10: Complex<V>; let T12: Complex<V>; let TU_a: Complex<V>; let TU_b: Complex<V>; let TZ_a: Complex<V>; let TZ_b: Complex<V>;
         TU_a = splat(KP707106781);
         TU_b = vadd(TQ, TT);
-        TV = vfma::<F>(TU_a, TU_b, TN);
-        T11 = vfnms::<F>(TU_a, TU_b, TN);
+        TV = vfma::<F, V>(TU_a, TU_b, TN);
+        T11 = vfnms::<F, V>(TU_a, TU_b, TN);
         TZ_a = splat(KP707106781);
         TZ_b = vsub(TT, TQ);
-        T10 = vbyi(vfma::<F>(TZ_a, TZ_b, TY));
-        T12 = vbyi(vfms::<F>(TZ_a, TZ_b, TY));
+        T10 = vbyi(vfma::<F, V>(TZ_a, TZ_b, TY));
+        T12 = vbyi(vfms::<F, V>(TZ_a, TZ_b, TY));
         y[14] = vsub(TV, T10);
         y[6] = vadd(T11, T12);
         y[2] = vadd(TV, T10);
         y[10] = vsub(T11, T12);
     }
     {
-        let Tr: Complex; let TB: Complex; let TA: Complex; let TC: Complex;
+        let Tr: Complex<V>; let TB: Complex<V>; let TA: Complex<V>; let TC: Complex<V>;
         {
-            let Tf: Complex; let Tq: Complex; let Tw: Complex; let Tz: Complex;
+            let Tf: Complex<V>; let Tq: Complex<V>; let Tw: Complex<V>; let Tz: Complex<V>;
             Tf = vsub(T7, Te);
-            Tq = vfms::<F>(Tm_a, Tm_b, Tp);
+            Tq = vfms::<F, V>(Tm_a, Tm_b, Tp);
             Tr = vbyi(vsub(Tf, Tq));
             TB = vbyi(vadd(Tq, Tf));
-            Tw = vfma::<F>(Tv_a, Tv_b, Tu);
+            Tw = vfma::<F, V>(Tv_a, Tv_b, Tu);
             Tz = vadd(Tx, Ty);
             TA = vsub(Tw, Tz);
             TC = vadd(Tw, Tz);
@@ -1771,14 +1776,14 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         y[1] = vadd(TB, TC);
     }
     {
-        let TF: Complex; let TJ: Complex; let TI: Complex; let TK: Complex;
+        let TF: Complex<V>; let TJ: Complex<V>; let TI: Complex<V>; let TK: Complex<V>;
         {
-            let TD: Complex; let TE: Complex; let TG: Complex; let TH: Complex;
-            TD = vfnms::<F>(Tv_a, Tv_b, Tu);
+            let TD: Complex<V>; let TE: Complex<V>; let TG: Complex<V>; let TH: Complex<V>;
+            TD = vfnms::<F, V>(Tv_a, Tv_b, Tu);
             TE = vadd(Te, T7);
             TF = vadd(TD, TE);
             TJ = vsub(TD, TE);
-            TG = vfma::<F>(Tm_a, Tm_b, Tp);
+            TG = vfma::<F, V>(Tm_a, Tm_b, Tp);
             TH = vsub(Ty, Tx);
             TI = vbyi(vadd(TG, TH));
             TK = vbyi(vsub(TH, TG));
@@ -1792,21 +1797,21 @@ pub(super) fn n1fv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
 
 /// dft/simd/common/n1fv_32.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
-    const KP195090322: f32 = 0.195090322016128267848284868477022240927691618_f64 as f32;
-    const KP980785280: f32 = 0.980785280403230449126182236134239036973933731_f64 as f32;
-    const KP555570233: f32 = 0.555570233019602224742830813948532874374937191_f64 as f32;
-    const KP831469612: f32 = 0.831469612302545237078788377617905756738560812_f64 as f32;
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let T1T: Complex; let T1W: Complex; let T2K: Complex; let T2x: Complex; let T16: Complex; let T1A: Complex; let Tb: Complex; let T1p: Complex; let TT: Complex; let T1v: Complex; let TY: Complex; let T1w: Complex; let T27: Complex; let T2a: Complex; let T2b: Complex;
-    let T2H: Complex; let T2O: Complex; let TC: Complex; let T1s: Complex; let TH: Complex; let T1t: Complex; let T20: Complex; let T23: Complex; let T24: Complex; let T2E: Complex; let T2N: Complex; let T2g: Complex; let T2j: Complex; let Tq: Complex; let T1B: Complex;
-    let T19: Complex; let T1q: Complex; let T2A_a: Complex; let T2A_b: Complex; let T2L_a: Complex; let T2L_b: Complex;
+pub(super) fn n1fv_32_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 32], y: &mut [Complex<V>; 32]) {
+    let KP195090322 = V::all(0.195090322016128267848284868477022240927691618_f64 as f32);
+    let KP980785280 = V::all(0.980785280403230449126182236134239036973933731_f64 as f32);
+    let KP555570233 = V::all(0.555570233019602224742830813948532874374937191_f64 as f32);
+    let KP831469612 = V::all(0.831469612302545237078788377617905756738560812_f64 as f32);
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let T1T: Complex<V>; let T1W: Complex<V>; let T2K: Complex<V>; let T2x: Complex<V>; let T16: Complex<V>; let T1A: Complex<V>; let Tb: Complex<V>; let T1p: Complex<V>; let TT: Complex<V>; let T1v: Complex<V>; let TY: Complex<V>; let T1w: Complex<V>; let T27: Complex<V>; let T2a: Complex<V>; let T2b: Complex<V>;
+    let T2H: Complex<V>; let T2O: Complex<V>; let TC: Complex<V>; let T1s: Complex<V>; let TH: Complex<V>; let T1t: Complex<V>; let T20: Complex<V>; let T23: Complex<V>; let T24: Complex<V>; let T2E: Complex<V>; let T2N: Complex<V>; let T2g: Complex<V>; let T2j: Complex<V>; let Tq: Complex<V>; let T1B: Complex<V>;
+    let T19: Complex<V>; let T1q: Complex<V>; let T2A_a: Complex<V>; let T2A_b: Complex<V>; let T2L_a: Complex<V>; let T2L_b: Complex<V>;
     {
-        let T3: Complex; let T1R: Complex; let T15: Complex; let T1S: Complex; let T6: Complex; let T1U: Complex; let T9: Complex; let T1V: Complex; let T12_a: Complex; let T12_b: Complex; let Ta_a: Complex; let Ta_b: Complex;
+        let T3: Complex<V>; let T1R: Complex<V>; let T15: Complex<V>; let T1S: Complex<V>; let T6: Complex<V>; let T1U: Complex<V>; let T9: Complex<V>; let T1V: Complex<V>; let T12_a: Complex<V>; let T12_b: Complex<V>; let Ta_a: Complex<V>; let Ta_b: Complex<V>;
         {
-            let T1: Complex; let T2: Complex; let T13: Complex; let T14: Complex;
+            let T1: Complex<V>; let T2: Complex<V>; let T13: Complex<V>; let T14: Complex<V>;
             T1 = x[0];
             T2 = x[16];
             T3 = vsub(T1, T2);
@@ -1817,7 +1822,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1S = vadd(T13, T14);
         }
         {
-            let T4: Complex; let T5: Complex; let T7: Complex; let T8: Complex;
+            let T4: Complex<V>; let T5: Complex<V>; let T7: Complex<V>; let T8: Complex<V>;
             T4 = x[4];
             T5 = x[20];
             T6 = vsub(T4, T5);
@@ -1833,17 +1838,17 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         T2x = vsub(T1R, T1S);
         T12_a = splat(KP707106781);
         T12_b = vsub(T9, T6);
-        T16 = vfms::<F>(T12_a, T12_b, T15);
-        T1A = vfma::<F>(T12_a, T12_b, T15);
+        T16 = vfms::<F, V>(T12_a, T12_b, T15);
+        T1A = vfma::<F, V>(T12_a, T12_b, T15);
         Ta_a = splat(KP707106781);
         Ta_b = vadd(T6, T9);
-        Tb = vfma::<F>(Ta_a, Ta_b, T3);
-        T1p = vfnms::<F>(Ta_a, Ta_b, T3);
+        Tb = vfma::<F, V>(Ta_a, Ta_b, T3);
+        T1p = vfnms::<F, V>(Ta_a, Ta_b, T3);
     }
     {
-        let TL: Complex; let T25: Complex; let TX: Complex; let T26: Complex; let TO: Complex; let T28: Complex; let TR: Complex; let T29: Complex;
+        let TL: Complex<V>; let T25: Complex<V>; let TX: Complex<V>; let T26: Complex<V>; let TO: Complex<V>; let T28: Complex<V>; let TR: Complex<V>; let T29: Complex<V>;
         {
-            let TJ: Complex; let TK: Complex; let TV: Complex; let TW: Complex;
+            let TJ: Complex<V>; let TK: Complex<V>; let TV: Complex<V>; let TW: Complex<V>;
             TJ = x[31];
             TK = x[15];
             TL = vsub(TJ, TK);
@@ -1854,7 +1859,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T26 = vadd(TV, TW);
         }
         {
-            let TM: Complex; let TN: Complex; let TP: Complex; let TQ: Complex;
+            let TM: Complex<V>; let TN: Complex<V>; let TP: Complex<V>; let TQ: Complex<V>;
             TM = x[3];
             TN = x[19];
             TO = vsub(TM, TN);
@@ -1865,28 +1870,28 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T29 = vadd(TP, TQ);
         }
         {
-            let TS_a: Complex; let TS_b: Complex; let TU_a: Complex; let TU_b: Complex; let T2F: Complex; let T2G: Complex;
+            let TS_a: Complex<V>; let TS_b: Complex<V>; let TU_a: Complex<V>; let TU_b: Complex<V>; let T2F: Complex<V>; let T2G: Complex<V>;
             TS_a = splat(KP707106781);
             TS_b = vadd(TO, TR);
-            TT = vfma::<F>(TS_a, TS_b, TL);
-            T1v = vfnms::<F>(TS_a, TS_b, TL);
+            TT = vfma::<F, V>(TS_a, TS_b, TL);
+            T1v = vfnms::<F, V>(TS_a, TS_b, TL);
             TU_a = splat(KP707106781);
             TU_b = vsub(TR, TO);
-            TY = vfms::<F>(TU_a, TU_b, TX);
-            T1w = vfma::<F>(TU_a, TU_b, TX);
+            TY = vfms::<F, V>(TU_a, TU_b, TX);
+            T1w = vfma::<F, V>(TU_a, TU_b, TX);
             T27 = vadd(T25, T26);
             T2a = vadd(T28, T29);
             T2b = vsub(T27, T2a);
             T2F = vsub(T25, T26);
             T2G = vsub(T29, T28);
-            T2H = vfnms::<F>(splat(KP382683432), T2G, vmul(splat(KP923879532), T2F));
-            T2O = vfma::<F>(splat(KP382683432), T2F, vmul(splat(KP923879532), T2G));
+            T2H = vfnms::<F, V>(splat(KP382683432), T2G, vmul(splat(KP923879532), T2F));
+            T2O = vfma::<F, V>(splat(KP382683432), T2F, vmul(splat(KP923879532), T2G));
         }
     }
     {
-        let Tu: Complex; let T1Y: Complex; let TG: Complex; let T1Z: Complex; let Tx: Complex; let T21: Complex; let TA: Complex; let T22: Complex;
+        let Tu: Complex<V>; let T1Y: Complex<V>; let TG: Complex<V>; let T1Z: Complex<V>; let Tx: Complex<V>; let T21: Complex<V>; let TA: Complex<V>; let T22: Complex<V>;
         {
-            let Ts: Complex; let Tt: Complex; let TE: Complex; let TF: Complex;
+            let Ts: Complex<V>; let Tt: Complex<V>; let TE: Complex<V>; let TF: Complex<V>;
             Ts = x[1];
             Tt = x[17];
             Tu = vsub(Ts, Tt);
@@ -1897,7 +1902,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1Z = vadd(TE, TF);
         }
         {
-            let Tv: Complex; let Tw: Complex; let Ty: Complex; let Tz: Complex;
+            let Tv: Complex<V>; let Tw: Complex<V>; let Ty: Complex<V>; let Tz: Complex<V>;
             Tv = x[5];
             Tw = x[21];
             Tx = vsub(Tv, Tw);
@@ -1908,28 +1913,28 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T22 = vadd(Ty, Tz);
         }
         {
-            let TB_a: Complex; let TB_b: Complex; let TD_a: Complex; let TD_b: Complex; let T2C: Complex; let T2D: Complex;
+            let TB_a: Complex<V>; let TB_b: Complex<V>; let TD_a: Complex<V>; let TD_b: Complex<V>; let T2C: Complex<V>; let T2D: Complex<V>;
             TB_a = splat(KP707106781);
             TB_b = vadd(Tx, TA);
-            TC = vfma::<F>(TB_a, TB_b, Tu);
-            T1s = vfnms::<F>(TB_a, TB_b, Tu);
+            TC = vfma::<F, V>(TB_a, TB_b, Tu);
+            T1s = vfnms::<F, V>(TB_a, TB_b, Tu);
             TD_a = splat(KP707106781);
             TD_b = vsub(TA, Tx);
-            TH = vfms::<F>(TD_a, TD_b, TG);
-            T1t = vfma::<F>(TD_a, TD_b, TG);
+            TH = vfms::<F, V>(TD_a, TD_b, TG);
+            T1t = vfma::<F, V>(TD_a, TD_b, TG);
             T20 = vadd(T1Y, T1Z);
             T23 = vadd(T21, T22);
             T24 = vsub(T20, T23);
             T2C = vsub(T1Y, T1Z);
             T2D = vsub(T22, T21);
-            T2E = vfma::<F>(splat(KP923879532), T2C, vmul(splat(KP382683432), T2D));
-            T2N = vfnms::<F>(splat(KP382683432), T2C, vmul(splat(KP923879532), T2D));
+            T2E = vfma::<F, V>(splat(KP923879532), T2C, vmul(splat(KP382683432), T2D));
+            T2N = vfnms::<F, V>(splat(KP382683432), T2C, vmul(splat(KP923879532), T2D));
         }
     }
     {
-        let Te: Complex; let T2h: Complex; let To: Complex; let T2f: Complex; let Th: Complex; let T2i: Complex; let Tl: Complex; let T2e: Complex; let Ti: Complex; let Tp: Complex;
+        let Te: Complex<V>; let T2h: Complex<V>; let To: Complex<V>; let T2f: Complex<V>; let Th: Complex<V>; let T2i: Complex<V>; let Tl: Complex<V>; let T2e: Complex<V>; let Ti: Complex<V>; let Tp: Complex<V>;
         {
-            let Tc: Complex; let Td: Complex; let Tm: Complex; let Tn: Complex;
+            let Tc: Complex<V>; let Td: Complex<V>; let Tm: Complex<V>; let Tn: Complex<V>;
             Tc = x[2];
             Td = x[18];
             Te = vsub(Tc, Td);
@@ -1940,7 +1945,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T2f = vadd(Tm, Tn);
         }
         {
-            let Tf: Complex; let Tg: Complex; let Tj: Complex; let Tk: Complex;
+            let Tf: Complex<V>; let Tg: Complex<V>; let Tj: Complex<V>; let Tk: Complex<V>;
             Tf = x[10];
             Tg = x[26];
             Th = vsub(Tf, Tg);
@@ -1952,14 +1957,14 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
         T2g = vadd(T2e, T2f);
         T2j = vadd(T2h, T2i);
-        Ti = vfnms::<F>(splat(KP382683432), Th, vmul(splat(KP923879532), Te));
-        Tp = vfma::<F>(splat(KP923879532), Tl, vmul(splat(KP382683432), To));
+        Ti = vfnms::<F, V>(splat(KP382683432), Th, vmul(splat(KP923879532), Te));
+        Tp = vfma::<F, V>(splat(KP923879532), Tl, vmul(splat(KP382683432), To));
         Tq = vadd(Ti, Tp);
         T1B = vsub(Tp, Ti);
         {
-            let T17: Complex; let T18: Complex; let T2y: Complex; let T2z: Complex;
-            T17 = vfnms::<F>(splat(KP923879532), To, vmul(splat(KP382683432), Tl));
-            T18 = vfma::<F>(splat(KP382683432), Te, vmul(splat(KP923879532), Th));
+            let T17: Complex<V>; let T18: Complex<V>; let T2y: Complex<V>; let T2z: Complex<V>;
+            T17 = vfnms::<F, V>(splat(KP923879532), To, vmul(splat(KP382683432), Tl));
+            T18 = vfma::<F, V>(splat(KP382683432), Te, vmul(splat(KP923879532), Th));
             T19 = vsub(T17, T18);
             T1q = vadd(T18, T17);
             T2y = vsub(T2h, T2i);
@@ -1971,19 +1976,19 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
     }
     {
-        let T2d: Complex; let T2n: Complex; let T2m: Complex; let T2o: Complex;
+        let T2d: Complex<V>; let T2n: Complex<V>; let T2m: Complex<V>; let T2o: Complex<V>;
         {
-            let T1X: Complex; let T2c_a: Complex; let T2c_b: Complex; let T2k: Complex; let T2l_a: Complex; let T2l_b: Complex;
+            let T1X: Complex<V>; let T2c_a: Complex<V>; let T2c_b: Complex<V>; let T2k: Complex<V>; let T2l_a: Complex<V>; let T2l_b: Complex<V>;
             T1X = vsub(T1T, T1W);
             T2c_a = splat(KP707106781);
             T2c_b = vadd(T24, T2b);
-            T2d = vfma::<F>(T2c_a, T2c_b, T1X);
-            T2n = vfnms::<F>(T2c_a, T2c_b, T1X);
+            T2d = vfma::<F, V>(T2c_a, T2c_b, T1X);
+            T2n = vfnms::<F, V>(T2c_a, T2c_b, T1X);
             T2k = vsub(T2g, T2j);
             T2l_a = splat(KP707106781);
             T2l_b = vsub(T2b, T24);
-            T2m = vbyi(vfma::<F>(T2l_a, T2l_b, T2k));
-            T2o = vbyi(vfms::<F>(T2l_a, T2l_b, T2k));
+            T2m = vbyi(vfma::<F, V>(T2l_a, T2l_b, T2k));
+            T2o = vbyi(vfms::<F, V>(T2l_a, T2l_b, T2k));
         }
         y[28] = vsub(T2d, T2m);
         y[12] = vadd(T2n, T2o);
@@ -1991,9 +1996,9 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[20] = vsub(T2n, T2o);
     }
     {
-        let T2r: Complex; let T2v: Complex; let T2u: Complex; let T2w: Complex;
+        let T2r: Complex<V>; let T2v: Complex<V>; let T2u: Complex<V>; let T2w: Complex<V>;
         {
-            let T2p: Complex; let T2q: Complex; let T2s: Complex; let T2t: Complex;
+            let T2p: Complex<V>; let T2q: Complex<V>; let T2s: Complex<V>; let T2t: Complex<V>;
             T2p = vadd(T1T, T1W);
             T2q = vadd(T2j, T2g);
             T2r = vadd(T2p, T2q);
@@ -2009,14 +2014,14 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[24] = vsub(T2v, T2w);
     }
     {
-        let T2V: Complex; let T2Z: Complex; let T2Y: Complex; let T30: Complex;
+        let T2V: Complex<V>; let T2Z: Complex<V>; let T2Y: Complex<V>; let T30: Complex<V>;
         {
-            let T2T: Complex; let T2U: Complex; let T2W: Complex; let T2X: Complex;
+            let T2T: Complex<V>; let T2U: Complex<V>; let T2W: Complex<V>; let T2X: Complex<V>;
             T2T = vsub(T2H, T2E);
-            T2U = vfms::<F>(T2L_a, T2L_b, T2K);
+            T2U = vfms::<F, V>(T2L_a, T2L_b, T2K);
             T2V = vbyi(vsub(T2T, T2U));
             T2Z = vbyi(vadd(T2U, T2T));
-            T2W = vfnms::<F>(T2A_a, T2A_b, T2x);
+            T2W = vfnms::<F, V>(T2A_a, T2A_b, T2x);
             T2X = vsub(T2O, T2N);
             T2Y = vsub(T2W, T2X);
             T30 = vadd(T2W, T2X);
@@ -2027,14 +2032,14 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[6] = vadd(T2Z, T30);
     }
     {
-        let T2J: Complex; let T2R: Complex; let T2Q: Complex; let T2S: Complex;
+        let T2J: Complex<V>; let T2R: Complex<V>; let T2Q: Complex<V>; let T2S: Complex<V>;
         {
-            let T2B: Complex; let T2I: Complex; let T2M: Complex; let T2P: Complex;
-            T2B = vfma::<F>(T2A_a, T2A_b, T2x);
+            let T2B: Complex<V>; let T2I: Complex<V>; let T2M: Complex<V>; let T2P: Complex<V>;
+            T2B = vfma::<F, V>(T2A_a, T2A_b, T2x);
             T2I = vadd(T2E, T2H);
             T2J = vadd(T2B, T2I);
             T2R = vsub(T2B, T2I);
-            T2M = vfma::<F>(T2L_a, T2L_b, T2K);
+            T2M = vfma::<F, V>(T2L_a, T2L_b, T2K);
             T2P = vadd(T2N, T2O);
             T2Q = vbyi(vadd(T2M, T2P));
             T2S = vbyi(vsub(T2P, T2M));
@@ -2045,24 +2050,24 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[18] = vsub(T2R, T2S);
     }
     {
-        let T1r: Complex; let T1C: Complex; let T1M: Complex; let T1K: Complex; let T1F: Complex; let T1N: Complex; let T1y: Complex; let T1J: Complex;
+        let T1r: Complex<V>; let T1C: Complex<V>; let T1M: Complex<V>; let T1K: Complex<V>; let T1F: Complex<V>; let T1N: Complex<V>; let T1y: Complex<V>; let T1J: Complex<V>;
         T1r = vadd(T1p, T1q);
         T1C = vadd(T1A, T1B);
         T1M = vsub(T1p, T1q);
         T1K = vsub(T1B, T1A);
         {
-            let T1D: Complex; let T1E: Complex; let T1u: Complex; let T1x: Complex;
-            T1D = vfnms::<F>(splat(KP555570233), T1s, vmul(splat(KP831469612), T1t));
-            T1E = vfma::<F>(splat(KP555570233), T1v, vmul(splat(KP831469612), T1w));
+            let T1D: Complex<V>; let T1E: Complex<V>; let T1u: Complex<V>; let T1x: Complex<V>;
+            T1D = vfnms::<F, V>(splat(KP555570233), T1s, vmul(splat(KP831469612), T1t));
+            T1E = vfma::<F, V>(splat(KP555570233), T1v, vmul(splat(KP831469612), T1w));
             T1F = vadd(T1D, T1E);
             T1N = vsub(T1E, T1D);
-            T1u = vfma::<F>(splat(KP831469612), T1s, vmul(splat(KP555570233), T1t));
-            T1x = vfnms::<F>(splat(KP555570233), T1w, vmul(splat(KP831469612), T1v));
+            T1u = vfma::<F, V>(splat(KP831469612), T1s, vmul(splat(KP555570233), T1t));
+            T1x = vfnms::<F, V>(splat(KP555570233), T1w, vmul(splat(KP831469612), T1v));
             T1y = vadd(T1u, T1x);
             T1J = vsub(T1x, T1u);
         }
         {
-            let T1z: Complex; let T1G: Complex; let T1P: Complex; let T1Q: Complex;
+            let T1z: Complex<V>; let T1G: Complex<V>; let T1P: Complex<V>; let T1Q: Complex<V>;
             T1z = vadd(T1r, T1y);
             T1G = vbyi(vadd(T1C, T1F));
             y[29] = vsub(T1z, T1G);
@@ -2073,7 +2078,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             y[27] = vsub(T1Q, T1P);
         }
         {
-            let T1H: Complex; let T1I: Complex; let T1L: Complex; let T1O: Complex;
+            let T1H: Complex<V>; let T1I: Complex<V>; let T1L: Complex<V>; let T1O: Complex<V>;
             T1H = vsub(T1r, T1y);
             T1I = vbyi(vsub(T1F, T1C));
             y[19] = vsub(T1H, T1I);
@@ -2085,24 +2090,24 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
     }
     {
-        let Tr: Complex; let T1a: Complex; let T1k: Complex; let T1i: Complex; let T1d: Complex; let T1l: Complex; let T10: Complex; let T1h: Complex;
+        let Tr: Complex<V>; let T1a: Complex<V>; let T1k: Complex<V>; let T1i: Complex<V>; let T1d: Complex<V>; let T1l: Complex<V>; let T10: Complex<V>; let T1h: Complex<V>;
         Tr = vadd(Tb, Tq);
         T1a = vadd(T16, T19);
         T1k = vsub(Tb, Tq);
         T1i = vsub(T19, T16);
         {
-            let T1b: Complex; let T1c: Complex; let TI: Complex; let TZ: Complex;
-            T1b = vfnms::<F>(splat(KP195090322), TC, vmul(splat(KP980785280), TH));
-            T1c = vfma::<F>(splat(KP195090322), TT, vmul(splat(KP980785280), TY));
+            let T1b: Complex<V>; let T1c: Complex<V>; let TI: Complex<V>; let TZ: Complex<V>;
+            T1b = vfnms::<F, V>(splat(KP195090322), TC, vmul(splat(KP980785280), TH));
+            T1c = vfma::<F, V>(splat(KP195090322), TT, vmul(splat(KP980785280), TY));
             T1d = vadd(T1b, T1c);
             T1l = vsub(T1c, T1b);
-            TI = vfma::<F>(splat(KP980785280), TC, vmul(splat(KP195090322), TH));
-            TZ = vfnms::<F>(splat(KP195090322), TY, vmul(splat(KP980785280), TT));
+            TI = vfma::<F, V>(splat(KP980785280), TC, vmul(splat(KP195090322), TH));
+            TZ = vfnms::<F, V>(splat(KP195090322), TY, vmul(splat(KP980785280), TT));
             T10 = vadd(TI, TZ);
             T1h = vsub(TZ, TI);
         }
         {
-            let T11: Complex; let T1e: Complex; let T1n: Complex; let T1o: Complex;
+            let T11: Complex<V>; let T1e: Complex<V>; let T1n: Complex<V>; let T1o: Complex<V>;
             T11 = vadd(Tr, T10);
             T1e = vbyi(vadd(T1a, T1d));
             y[31] = vsub(T11, T1e);
@@ -2113,7 +2118,7 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             y[25] = vsub(T1o, T1n);
         }
         {
-            let T1f: Complex; let T1g: Complex; let T1j: Complex; let T1m: Complex;
+            let T1f: Complex<V>; let T1g: Complex<V>; let T1j: Complex<V>; let T1m: Complex<V>;
             T1f = vsub(Tr, T10);
             T1g = vbyi(vsub(T1d, T1a));
             y[17] = vsub(T1f, T1g);
@@ -2128,32 +2133,32 @@ pub(super) fn n1fv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
 
 /// dft/simd/common/n1bv_3.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1bv_3_avx2<F: Fma>(x: &[Complex; 3], y: &mut [Complex; 3]) {
-    const KP500000000: f32 = 0.500000000000000000000000000000000000000000000_f64 as f32;
-    const KP866025403: f32 = 0.866025403784438646763723170752936183471402627_f64 as f32;
-    let T4: Complex; let T3: Complex; let T5: Complex; let T1: Complex; let T2: Complex; let T6: Complex;
+pub(super) fn n1bv_3_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 3], y: &mut [Complex<V>; 3]) {
+    let KP500000000 = V::all(0.500000000000000000000000000000000000000000000_f64 as f32);
+    let KP866025403 = V::all(0.866025403784438646763723170752936183471402627_f64 as f32);
+    let T4: Complex<V>; let T3: Complex<V>; let T5: Complex<V>; let T1: Complex<V>; let T2: Complex<V>; let T6: Complex<V>;
     T4 = x[0];
     T1 = x[1];
     T2 = x[2];
     T3 = vbyi(vmul(splat(KP866025403), vsub(T1, T2)));
     T5 = vadd(T1, T2);
     y[0] = vadd(T4, T5);
-    T6 = vfnms::<F>(splat(KP500000000), T5, T4);
+    T6 = vfnms::<F, V>(splat(KP500000000), T5, T4);
     y[1] = vadd(T3, T6);
     y[2] = vsub(T6, T3);
 }
 
 /// dft/simd/common/n1bv_5.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1bv_5_avx2<F: Fma>(x: &[Complex; 5], y: &mut [Complex; 5]) {
-    const KP250000000: f32 = 0.250000000000000000000000000000000000000000000_f64 as f32;
-    const KP587785252: f32 = 0.587785252292473129168705954639072768597652438_f64 as f32;
-    const KP951056516: f32 = 0.951056516295153572116439333379382143405698634_f64 as f32;
-    const KP559016994: f32 = 0.559016994374947424102293417182819058860154590_f64 as f32;
-    let Tb: Complex; let T3: Complex; let Tc: Complex; let T6: Complex; let Ta_a: Complex; let Ta_b: Complex;
+pub(super) fn n1bv_5_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 5], y: &mut [Complex<V>; 5]) {
+    let KP250000000 = V::all(0.250000000000000000000000000000000000000000000_f64 as f32);
+    let KP587785252 = V::all(0.587785252292473129168705954639072768597652438_f64 as f32);
+    let KP951056516 = V::all(0.951056516295153572116439333379382143405698634_f64 as f32);
+    let KP559016994 = V::all(0.559016994374947424102293417182819058860154590_f64 as f32);
+    let Tb: Complex<V>; let T3: Complex<V>; let Tc: Complex<V>; let T6: Complex<V>; let Ta_a: Complex<V>; let Ta_b: Complex<V>;
     Tb = x[0];
     {
-        let T1: Complex; let T2: Complex; let T8: Complex; let T4: Complex; let T5: Complex; let T9: Complex;
+        let T1: Complex<V>; let T2: Complex<V>; let T8: Complex<V>; let T4: Complex<V>; let T5: Complex<V>; let T9: Complex<V>;
         T1 = x[1];
         T2 = x[4];
         T8 = vadd(T1, T2);
@@ -2168,12 +2173,12 @@ pub(super) fn n1bv_5_avx2<F: Fma>(x: &[Complex; 5], y: &mut [Complex; 5]) {
     }
     y[0] = vadd(Tb, Tc);
     {
-        let T7: Complex; let Tf: Complex; let Te: Complex; let Tg: Complex; let Td: Complex;
-        T7 = vbyi(vfma::<F>(splat(KP951056516), T3, vmul(splat(KP587785252), T6)));
-        Tf = vbyi(vfnms::<F>(splat(KP951056516), T6, vmul(splat(KP587785252), T3)));
-        Td = vfnms::<F>(splat(KP250000000), Tc, Tb);
-        Te = vfma::<F>(Ta_a, Ta_b, Td);
-        Tg = vfnms::<F>(Ta_a, Ta_b, Td);
+        let T7: Complex<V>; let Tf: Complex<V>; let Te: Complex<V>; let Tg: Complex<V>; let Td: Complex<V>;
+        T7 = vbyi(vfma::<F, V>(splat(KP951056516), T3, vmul(splat(KP587785252), T6)));
+        Tf = vbyi(vfnms::<F, V>(splat(KP951056516), T6, vmul(splat(KP587785252), T3)));
+        Td = vfnms::<F, V>(splat(KP250000000), Tc, Tb);
+        Te = vfma::<F, V>(Ta_a, Ta_b, Td);
+        Tg = vfnms::<F, V>(Ta_a, Ta_b, Td);
         y[1] = vadd(T7, Te);
         y[3] = vsub(Tg, Tf);
         y[4] = vsub(Te, T7);
@@ -2183,14 +2188,14 @@ pub(super) fn n1bv_5_avx2<F: Fma>(x: &[Complex; 5], y: &mut [Complex; 5]) {
 
 /// dft/simd/common/n1bv_16.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let Tp: Complex; let T13: Complex; let Tu: Complex; let TY: Complex; let Tm_a: Complex; let Tm_b: Complex; let T14: Complex; let Tv_a: Complex; let Tv_b: Complex; let TU: Complex; let T7: Complex; let T16: Complex; let Tx: Complex; let TN: Complex; let Te: Complex; let T17: Complex; let Ty: Complex;
-    let TQ: Complex;
+pub(super) fn n1bv_16_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 16], y: &mut [Complex<V>; 16]) {
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let Tp: Complex<V>; let T13: Complex<V>; let Tu: Complex<V>; let TY: Complex<V>; let Tm_a: Complex<V>; let Tm_b: Complex<V>; let T14: Complex<V>; let Tv_a: Complex<V>; let Tv_b: Complex<V>; let TU: Complex<V>; let T7: Complex<V>; let T16: Complex<V>; let Tx: Complex<V>; let TN: Complex<V>; let Te: Complex<V>; let T17: Complex<V>; let Ty: Complex<V>;
+    let TQ: Complex<V>;
     {
-        let Tn: Complex; let To: Complex; let TX: Complex; let Ts: Complex; let Tt: Complex; let TW: Complex;
+        let Tn: Complex<V>; let To: Complex<V>; let TX: Complex<V>; let Ts: Complex<V>; let Tt: Complex<V>; let TW: Complex<V>;
         Tn = x[4];
         To = x[12];
         TX = vadd(Tn, To);
@@ -2203,9 +2208,9 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         TY = vsub(TW, TX);
     }
     {
-        let Ti: Complex; let TS: Complex; let Tl: Complex; let TT: Complex;
+        let Ti: Complex<V>; let TS: Complex<V>; let Tl: Complex<V>; let TT: Complex<V>;
         {
-            let Tg: Complex; let Th: Complex; let Tj: Complex; let Tk: Complex;
+            let Tg: Complex<V>; let Th: Complex<V>; let Tj: Complex<V>; let Tk: Complex<V>;
             Tg = x[2];
             Th = x[10];
             Ti = vsub(Tg, Th);
@@ -2223,9 +2228,9 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         TU = vsub(TS, TT);
     }
     {
-        let T3: Complex; let TL: Complex; let T6: Complex; let TM: Complex;
+        let T3: Complex<V>; let TL: Complex<V>; let T6: Complex<V>; let TM: Complex<V>;
         {
-            let T1: Complex; let T2: Complex; let T4: Complex; let T5: Complex;
+            let T1: Complex<V>; let T2: Complex<V>; let T4: Complex<V>; let T5: Complex<V>;
             T1 = x[1];
             T2 = x[9];
             T3 = vsub(T1, T2);
@@ -2235,15 +2240,15 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
             T6 = vsub(T4, T5);
             TM = vadd(T4, T5);
         }
-        T7 = vfnms::<F>(splat(KP382683432), T6, vmul(splat(KP923879532), T3));
+        T7 = vfnms::<F, V>(splat(KP382683432), T6, vmul(splat(KP923879532), T3));
         T16 = vadd(TL, TM);
-        Tx = vfma::<F>(splat(KP382683432), T3, vmul(splat(KP923879532), T6));
+        Tx = vfma::<F, V>(splat(KP382683432), T3, vmul(splat(KP923879532), T6));
         TN = vsub(TL, TM);
     }
     {
-        let Ta: Complex; let TO: Complex; let Td: Complex; let TP: Complex;
+        let Ta: Complex<V>; let TO: Complex<V>; let Td: Complex<V>; let TP: Complex<V>;
         {
-            let T8: Complex; let T9: Complex; let Tb: Complex; let Tc: Complex;
+            let T8: Complex<V>; let T9: Complex<V>; let Tb: Complex<V>; let Tc: Complex<V>;
             T8 = x[15];
             T9 = x[7];
             Ta = vsub(T8, T9);
@@ -2253,13 +2258,13 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
             Td = vsub(Tb, Tc);
             TP = vadd(Tb, Tc);
         }
-        Te = vfma::<F>(splat(KP923879532), Ta, vmul(splat(KP382683432), Td));
+        Te = vfma::<F, V>(splat(KP923879532), Ta, vmul(splat(KP382683432), Td));
         T17 = vadd(TO, TP);
-        Ty = vfnms::<F>(splat(KP382683432), Ta, vmul(splat(KP923879532), Td));
+        Ty = vfnms::<F, V>(splat(KP382683432), Ta, vmul(splat(KP923879532), Td));
         TQ = vsub(TO, TP);
     }
     {
-        let T15: Complex; let T18: Complex; let T19: Complex; let T1a: Complex;
+        let T15: Complex<V>; let T18: Complex<V>; let T19: Complex<V>; let T1a: Complex<V>;
         T15 = vsub(T13, T14);
         T18 = vbyi(vsub(T16, T17));
         y[12] = vsub(T15, T18);
@@ -2270,29 +2275,29 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         y[0] = vadd(T19, T1a);
     }
     {
-        let TV: Complex; let T11: Complex; let T10: Complex; let T12: Complex; let TR_a: Complex; let TR_b: Complex; let TZ_a: Complex; let TZ_b: Complex;
+        let TV: Complex<V>; let T11: Complex<V>; let T10: Complex<V>; let T12: Complex<V>; let TR_a: Complex<V>; let TR_b: Complex<V>; let TZ_a: Complex<V>; let TZ_b: Complex<V>;
         TR_a = splat(KP707106781);
         TR_b = vsub(TN, TQ);
-        TV = vbyi(vfms::<F>(TR_a, TR_b, TU));
-        T11 = vbyi(vfma::<F>(TR_a, TR_b, TU));
+        TV = vbyi(vfms::<F, V>(TR_a, TR_b, TU));
+        T11 = vbyi(vfma::<F, V>(TR_a, TR_b, TU));
         TZ_a = splat(KP707106781);
         TZ_b = vadd(TN, TQ);
-        T10 = vfnms::<F>(TZ_a, TZ_b, TY);
-        T12 = vfma::<F>(TZ_a, TZ_b, TY);
+        T10 = vfnms::<F, V>(TZ_a, TZ_b, TY);
+        T12 = vfma::<F, V>(TZ_a, TZ_b, TY);
         y[6] = vadd(TV, T10);
         y[14] = vsub(T12, T11);
         y[10] = vsub(T10, TV);
         y[2] = vadd(T11, T12);
     }
     {
-        let Tr: Complex; let TB: Complex; let TA: Complex; let TC: Complex;
+        let Tr: Complex<V>; let TB: Complex<V>; let TA: Complex<V>; let TC: Complex<V>;
         {
-            let Tf: Complex; let Tq: Complex; let Tw: Complex; let Tz: Complex;
+            let Tf: Complex<V>; let Tq: Complex<V>; let Tw: Complex<V>; let Tz: Complex<V>;
             Tf = vsub(T7, Te);
-            Tq = vfms::<F>(Tm_a, Tm_b, Tp);
+            Tq = vfms::<F, V>(Tm_a, Tm_b, Tp);
             Tr = vbyi(vsub(Tf, Tq));
             TB = vbyi(vadd(Tq, Tf));
-            Tw = vfnms::<F>(Tv_a, Tv_b, Tu);
+            Tw = vfnms::<F, V>(Tv_a, Tv_b, Tu);
             Tz = vsub(Tx, Ty);
             TA = vsub(Tw, Tz);
             TC = vadd(Tw, Tz);
@@ -2303,14 +2308,14 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
         y[3] = vadd(TB, TC);
     }
     {
-        let TF: Complex; let TJ: Complex; let TI: Complex; let TK: Complex;
+        let TF: Complex<V>; let TJ: Complex<V>; let TI: Complex<V>; let TK: Complex<V>;
         {
-            let TD: Complex; let TE: Complex; let TG: Complex; let TH: Complex;
-            TD = vfma::<F>(Tv_a, Tv_b, Tu);
+            let TD: Complex<V>; let TE: Complex<V>; let TG: Complex<V>; let TH: Complex<V>;
+            TD = vfma::<F, V>(Tv_a, Tv_b, Tu);
             TE = vadd(T7, Te);
             TF = vadd(TD, TE);
             TJ = vsub(TD, TE);
-            TG = vfma::<F>(Tm_a, Tm_b, Tp);
+            TG = vfma::<F, V>(Tm_a, Tm_b, Tp);
             TH = vadd(Tx, Ty);
             TI = vbyi(vadd(TG, TH));
             TK = vbyi(vsub(TH, TG));
@@ -2324,21 +2329,21 @@ pub(super) fn n1bv_16_avx2<F: Fma>(x: &[Complex; 16], y: &mut [Complex; 16]) {
 
 /// dft/simd/common/n1bv_32.c, en AVX2 : les produits fusionnés aux sommes.
 #[inline(always)]
-pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
-    const KP555570233: f32 = 0.555570233019602224742830813948532874374937191_f64 as f32;
-    const KP831469612: f32 = 0.831469612302545237078788377617905756738560812_f64 as f32;
-    const KP195090322: f32 = 0.195090322016128267848284868477022240927691618_f64 as f32;
-    const KP980785280: f32 = 0.980785280403230449126182236134239036973933731_f64 as f32;
-    const KP382683432: f32 = 0.382683432365089771728459984030398866761344562_f64 as f32;
-    const KP923879532: f32 = 0.923879532511286756128183189396788286822416626_f64 as f32;
-    const KP707106781: f32 = 0.707106781186547524400844362104849039284835938_f64 as f32;
-    let T2f: Complex; let T2k: Complex; let T2N: Complex; let T2M: Complex; let T19: Complex; let T1B: Complex; let Tb: Complex; let T1p: Complex; let TT: Complex; let T1v: Complex; let TY: Complex; let T1w: Complex; let T2E: Complex; let T2F: Complex; let T2G: Complex;
-    let T24: Complex; let T2o: Complex; let TC: Complex; let T1s: Complex; let TH: Complex; let T1t: Complex; let T2B: Complex; let T2C: Complex; let T2D: Complex; let T1X: Complex; let T2n: Complex; let T2I: Complex; let T2J: Complex; let Tq: Complex; let T1A: Complex;
-    let T14: Complex; let T1q: Complex; let T2c_a: Complex; let T2c_b: Complex; let T2l_a: Complex; let T2l_b: Complex;
+pub(super) fn n1bv_32_avx2<F: Fma, V: Lanes>(x: &[Complex<V>; 32], y: &mut [Complex<V>; 32]) {
+    let KP555570233 = V::all(0.555570233019602224742830813948532874374937191_f64 as f32);
+    let KP831469612 = V::all(0.831469612302545237078788377617905756738560812_f64 as f32);
+    let KP195090322 = V::all(0.195090322016128267848284868477022240927691618_f64 as f32);
+    let KP980785280 = V::all(0.980785280403230449126182236134239036973933731_f64 as f32);
+    let KP382683432 = V::all(0.382683432365089771728459984030398866761344562_f64 as f32);
+    let KP923879532 = V::all(0.923879532511286756128183189396788286822416626_f64 as f32);
+    let KP707106781 = V::all(0.707106781186547524400844362104849039284835938_f64 as f32);
+    let T2f: Complex<V>; let T2k: Complex<V>; let T2N: Complex<V>; let T2M: Complex<V>; let T19: Complex<V>; let T1B: Complex<V>; let Tb: Complex<V>; let T1p: Complex<V>; let TT: Complex<V>; let T1v: Complex<V>; let TY: Complex<V>; let T1w: Complex<V>; let T2E: Complex<V>; let T2F: Complex<V>; let T2G: Complex<V>;
+    let T24: Complex<V>; let T2o: Complex<V>; let TC: Complex<V>; let T1s: Complex<V>; let TH: Complex<V>; let T1t: Complex<V>; let T2B: Complex<V>; let T2C: Complex<V>; let T2D: Complex<V>; let T1X: Complex<V>; let T2n: Complex<V>; let T2I: Complex<V>; let T2J: Complex<V>; let Tq: Complex<V>; let T1A: Complex<V>;
+    let T14: Complex<V>; let T1q: Complex<V>; let T2c_a: Complex<V>; let T2c_b: Complex<V>; let T2l_a: Complex<V>; let T2l_b: Complex<V>;
     {
-        let T3: Complex; let T2i: Complex; let T18: Complex; let T2j: Complex; let T6: Complex; let T2d: Complex; let T9: Complex; let T2e: Complex; let T15_a: Complex; let T15_b: Complex; let Ta_a: Complex; let Ta_b: Complex;
+        let T3: Complex<V>; let T2i: Complex<V>; let T18: Complex<V>; let T2j: Complex<V>; let T6: Complex<V>; let T2d: Complex<V>; let T9: Complex<V>; let T2e: Complex<V>; let T15_a: Complex<V>; let T15_b: Complex<V>; let Ta_a: Complex<V>; let Ta_b: Complex<V>;
         {
-            let T1: Complex; let T2: Complex; let T16: Complex; let T17: Complex;
+            let T1: Complex<V>; let T2: Complex<V>; let T16: Complex<V>; let T17: Complex<V>;
             T1 = x[0];
             T2 = x[16];
             T3 = vsub(T1, T2);
@@ -2349,7 +2354,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T2j = vadd(T16, T17);
         }
         {
-            let T4: Complex; let T5: Complex; let T7: Complex; let T8: Complex;
+            let T4: Complex<V>; let T5: Complex<V>; let T7: Complex<V>; let T8: Complex<V>;
             T4 = x[4];
             T5 = x[20];
             T6 = vsub(T4, T5);
@@ -2365,17 +2370,17 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         T2M = vadd(T2i, T2j);
         T15_a = splat(KP707106781);
         T15_b = vsub(T6, T9);
-        T19 = vfms::<F>(T15_a, T15_b, T18);
-        T1B = vfma::<F>(T15_a, T15_b, T18);
+        T19 = vfms::<F, V>(T15_a, T15_b, T18);
+        T1B = vfma::<F, V>(T15_a, T15_b, T18);
         Ta_a = splat(KP707106781);
         Ta_b = vadd(T6, T9);
-        Tb = vfnms::<F>(Ta_a, Ta_b, T3);
-        T1p = vfma::<F>(Ta_a, Ta_b, T3);
+        Tb = vfnms::<F, V>(Ta_a, Ta_b, T3);
+        T1p = vfma::<F, V>(Ta_a, Ta_b, T3);
     }
     {
-        let TL: Complex; let T21: Complex; let TW: Complex; let T1Y: Complex; let TO: Complex; let T22: Complex; let TS: Complex; let T1Z: Complex;
+        let TL: Complex<V>; let T21: Complex<V>; let TW: Complex<V>; let T1Y: Complex<V>; let TO: Complex<V>; let T22: Complex<V>; let TS: Complex<V>; let T1Z: Complex<V>;
         {
-            let TJ: Complex; let TK: Complex; let TU: Complex; let TV: Complex;
+            let TJ: Complex<V>; let TK: Complex<V>; let TU: Complex<V>; let TV: Complex<V>;
             TJ = x[3];
             TK = x[19];
             TL = vsub(TJ, TK);
@@ -2386,7 +2391,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1Y = vadd(TU, TV);
         }
         {
-            let TM: Complex; let TN: Complex; let TQ: Complex; let TR: Complex;
+            let TM: Complex<V>; let TN: Complex<V>; let TQ: Complex<V>; let TR: Complex<V>;
             TM = x[27];
             TN = x[11];
             TO = vsub(TM, TN);
@@ -2397,28 +2402,28 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1Z = vadd(TQ, TR);
         }
         {
-            let TP_a: Complex; let TP_b: Complex; let TX_a: Complex; let TX_b: Complex; let T20: Complex; let T23: Complex;
+            let TP_a: Complex<V>; let TP_b: Complex<V>; let TX_a: Complex<V>; let TX_b: Complex<V>; let T20: Complex<V>; let T23: Complex<V>;
             TP_a = splat(KP707106781);
             TP_b = vsub(TL, TO);
-            TT = vfms::<F>(TP_a, TP_b, TS);
-            T1v = vfma::<F>(TP_a, TP_b, TS);
+            TT = vfms::<F, V>(TP_a, TP_b, TS);
+            T1v = vfma::<F, V>(TP_a, TP_b, TS);
             TX_a = splat(KP707106781);
             TX_b = vadd(TL, TO);
-            TY = vfnms::<F>(TX_a, TX_b, TW);
-            T1w = vfma::<F>(TX_a, TX_b, TW);
+            TY = vfnms::<F, V>(TX_a, TX_b, TW);
+            T1w = vfma::<F, V>(TX_a, TX_b, TW);
             T2E = vadd(T1Y, T1Z);
             T2F = vadd(T21, T22);
             T2G = vsub(T2E, T2F);
             T20 = vsub(T1Y, T1Z);
             T23 = vsub(T21, T22);
-            T24 = vfma::<F>(splat(KP923879532), T20, vmul(splat(KP382683432), T23));
-            T2o = vfnms::<F>(splat(KP382683432), T20, vmul(splat(KP923879532), T23));
+            T24 = vfma::<F, V>(splat(KP923879532), T20, vmul(splat(KP382683432), T23));
+            T2o = vfnms::<F, V>(splat(KP382683432), T20, vmul(splat(KP923879532), T23));
         }
     }
     {
-        let Tu: Complex; let T1U: Complex; let TF: Complex; let T1R: Complex; let Tx: Complex; let T1V: Complex; let TB: Complex; let T1S: Complex;
+        let Tu: Complex<V>; let T1U: Complex<V>; let TF: Complex<V>; let T1R: Complex<V>; let Tx: Complex<V>; let T1V: Complex<V>; let TB: Complex<V>; let T1S: Complex<V>;
         {
-            let Ts: Complex; let Tt: Complex; let TD: Complex; let TE: Complex;
+            let Ts: Complex<V>; let Tt: Complex<V>; let TD: Complex<V>; let TE: Complex<V>;
             Ts = x[5];
             Tt = x[21];
             Tu = vsub(Ts, Tt);
@@ -2429,7 +2434,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1R = vadd(TD, TE);
         }
         {
-            let Tv: Complex; let Tw: Complex; let Tz: Complex; let TA: Complex;
+            let Tv: Complex<V>; let Tw: Complex<V>; let Tz: Complex<V>; let TA: Complex<V>;
             Tv = x[29];
             Tw = x[13];
             Tx = vsub(Tv, Tw);
@@ -2440,28 +2445,28 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T1S = vadd(Tz, TA);
         }
         {
-            let Ty_a: Complex; let Ty_b: Complex; let TG_a: Complex; let TG_b: Complex; let T1T: Complex; let T1W: Complex;
+            let Ty_a: Complex<V>; let Ty_b: Complex<V>; let TG_a: Complex<V>; let TG_b: Complex<V>; let T1T: Complex<V>; let T1W: Complex<V>;
             Ty_a = splat(KP707106781);
             Ty_b = vsub(Tu, Tx);
-            TC = vfms::<F>(Ty_a, Ty_b, TB);
-            T1s = vfma::<F>(Ty_a, Ty_b, TB);
+            TC = vfms::<F, V>(Ty_a, Ty_b, TB);
+            T1s = vfma::<F, V>(Ty_a, Ty_b, TB);
             TG_a = splat(KP707106781);
             TG_b = vadd(Tu, Tx);
-            TH = vfnms::<F>(TG_a, TG_b, TF);
-            T1t = vfma::<F>(TG_a, TG_b, TF);
+            TH = vfnms::<F, V>(TG_a, TG_b, TF);
+            T1t = vfma::<F, V>(TG_a, TG_b, TF);
             T2B = vadd(T1R, T1S);
             T2C = vadd(T1U, T1V);
             T2D = vsub(T2B, T2C);
             T1T = vsub(T1R, T1S);
             T1W = vsub(T1U, T1V);
-            T1X = vfnms::<F>(splat(KP382683432), T1W, vmul(splat(KP923879532), T1T));
-            T2n = vfma::<F>(splat(KP382683432), T1T, vmul(splat(KP923879532), T1W));
+            T1X = vfnms::<F, V>(splat(KP382683432), T1W, vmul(splat(KP923879532), T1T));
+            T2n = vfma::<F, V>(splat(KP382683432), T1T, vmul(splat(KP923879532), T1W));
         }
     }
     {
-        let Te: Complex; let T26: Complex; let To: Complex; let T29: Complex; let Th: Complex; let T27: Complex; let Tl: Complex; let T2a: Complex; let Ti: Complex; let Tp: Complex;
+        let Te: Complex<V>; let T26: Complex<V>; let To: Complex<V>; let T29: Complex<V>; let Th: Complex<V>; let T27: Complex<V>; let Tl: Complex<V>; let T2a: Complex<V>; let Ti: Complex<V>; let Tp: Complex<V>;
         {
-            let Tc: Complex; let Td: Complex; let Tm: Complex; let Tn: Complex;
+            let Tc: Complex<V>; let Td: Complex<V>; let Tm: Complex<V>; let Tn: Complex<V>;
             Tc = x[2];
             Td = x[18];
             Te = vsub(Tc, Td);
@@ -2472,7 +2477,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             T29 = vadd(Tm, Tn);
         }
         {
-            let Tf: Complex; let Tg: Complex; let Tj: Complex; let Tk: Complex;
+            let Tf: Complex<V>; let Tg: Complex<V>; let Tj: Complex<V>; let Tk: Complex<V>;
             Tf = x[10];
             Tg = x[26];
             Th = vsub(Tf, Tg);
@@ -2484,14 +2489,14 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
         T2I = vadd(T26, T27);
         T2J = vadd(T29, T2a);
-        Ti = vfma::<F>(splat(KP382683432), Te, vmul(splat(KP923879532), Th));
-        Tp = vfnms::<F>(splat(KP382683432), To, vmul(splat(KP923879532), Tl));
+        Ti = vfma::<F, V>(splat(KP382683432), Te, vmul(splat(KP923879532), Th));
+        Tp = vfnms::<F, V>(splat(KP382683432), To, vmul(splat(KP923879532), Tl));
         Tq = vsub(Ti, Tp);
         T1A = vadd(Ti, Tp);
         {
-            let T12: Complex; let T13: Complex; let T28: Complex; let T2b: Complex;
-            T12 = vfnms::<F>(splat(KP382683432), Th, vmul(splat(KP923879532), Te));
-            T13 = vfma::<F>(splat(KP923879532), To, vmul(splat(KP382683432), Tl));
+            let T12: Complex<V>; let T13: Complex<V>; let T28: Complex<V>; let T2b: Complex<V>;
+            T12 = vfnms::<F, V>(splat(KP382683432), Th, vmul(splat(KP923879532), Te));
+            T13 = vfma::<F, V>(splat(KP923879532), To, vmul(splat(KP382683432), Tl));
             T14 = vsub(T12, T13);
             T1q = vadd(T12, T13);
             T28 = vsub(T26, T27);
@@ -2503,19 +2508,19 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
     }
     {
-        let T2L: Complex; let T2R: Complex; let T2Q: Complex; let T2S: Complex;
+        let T2L: Complex<V>; let T2R: Complex<V>; let T2Q: Complex<V>; let T2S: Complex<V>;
         {
-            let T2H_a: Complex; let T2H_b: Complex; let T2K: Complex; let T2O: Complex; let T2P_a: Complex; let T2P_b: Complex;
+            let T2H_a: Complex<V>; let T2H_b: Complex<V>; let T2K: Complex<V>; let T2O: Complex<V>; let T2P_a: Complex<V>; let T2P_b: Complex<V>;
             T2H_a = splat(KP707106781);
             T2H_b = vsub(T2D, T2G);
             T2K = vsub(T2I, T2J);
-            T2L = vbyi(vfms::<F>(T2H_a, T2H_b, T2K));
-            T2R = vbyi(vfma::<F>(T2H_a, T2H_b, T2K));
+            T2L = vbyi(vfms::<F, V>(T2H_a, T2H_b, T2K));
+            T2R = vbyi(vfma::<F, V>(T2H_a, T2H_b, T2K));
             T2O = vsub(T2M, T2N);
             T2P_a = splat(KP707106781);
             T2P_b = vadd(T2D, T2G);
-            T2Q = vfnms::<F>(T2P_a, T2P_b, T2O);
-            T2S = vfma::<F>(T2P_a, T2P_b, T2O);
+            T2Q = vfnms::<F, V>(T2P_a, T2P_b, T2O);
+            T2S = vfma::<F, V>(T2P_a, T2P_b, T2O);
         }
         y[12] = vadd(T2L, T2Q);
         y[28] = vsub(T2S, T2R);
@@ -2523,14 +2528,14 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[4] = vadd(T2R, T2S);
     }
     {
-        let T2h: Complex; let T2r: Complex; let T2q: Complex; let T2s: Complex;
+        let T2h: Complex<V>; let T2r: Complex<V>; let T2q: Complex<V>; let T2s: Complex<V>;
         {
-            let T25: Complex; let T2g: Complex; let T2m: Complex; let T2p: Complex;
+            let T25: Complex<V>; let T2g: Complex<V>; let T2m: Complex<V>; let T2p: Complex<V>;
             T25 = vsub(T1X, T24);
-            T2g = vfms::<F>(T2c_a, T2c_b, T2f);
+            T2g = vfms::<F, V>(T2c_a, T2c_b, T2f);
             T2h = vbyi(vsub(T25, T2g));
             T2r = vbyi(vadd(T2g, T25));
-            T2m = vfnms::<F>(T2l_a, T2l_b, T2k);
+            T2m = vfnms::<F, V>(T2l_a, T2l_b, T2k);
             T2p = vsub(T2n, T2o);
             T2q = vsub(T2m, T2p);
             T2s = vadd(T2m, T2p);
@@ -2541,9 +2546,9 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[6] = vadd(T2r, T2s);
     }
     {
-        let T2V: Complex; let T2Z: Complex; let T2Y: Complex; let T30: Complex;
+        let T2V: Complex<V>; let T2Z: Complex<V>; let T2Y: Complex<V>; let T30: Complex<V>;
         {
-            let T2T: Complex; let T2U: Complex; let T2W: Complex; let T2X: Complex;
+            let T2T: Complex<V>; let T2U: Complex<V>; let T2W: Complex<V>; let T2X: Complex<V>;
             T2T = vadd(T2M, T2N);
             T2U = vadd(T2I, T2J);
             T2V = vsub(T2T, T2U);
@@ -2559,14 +2564,14 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[16] = vsub(T2Z, T30);
     }
     {
-        let T2v: Complex; let T2z: Complex; let T2y: Complex; let T2A: Complex;
+        let T2v: Complex<V>; let T2z: Complex<V>; let T2y: Complex<V>; let T2A: Complex<V>;
         {
-            let T2t: Complex; let T2u: Complex; let T2w: Complex; let T2x: Complex;
-            T2t = vfma::<F>(T2l_a, T2l_b, T2k);
+            let T2t: Complex<V>; let T2u: Complex<V>; let T2w: Complex<V>; let T2x: Complex<V>;
+            T2t = vfma::<F, V>(T2l_a, T2l_b, T2k);
             T2u = vadd(T1X, T24);
             T2v = vadd(T2t, T2u);
             T2z = vsub(T2t, T2u);
-            T2w = vfma::<F>(T2c_a, T2c_b, T2f);
+            T2w = vfma::<F, V>(T2c_a, T2c_b, T2f);
             T2x = vadd(T2n, T2o);
             T2y = vbyi(vadd(T2w, T2x));
             T2A = vbyi(vsub(T2x, T2w));
@@ -2577,24 +2582,24 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         y[18] = vsub(T2z, T2A);
     }
     {
-        let T1r: Complex; let T1C: Complex; let T1M: Complex; let T1K: Complex; let T1F: Complex; let T1N: Complex; let T1y: Complex; let T1J: Complex;
+        let T1r: Complex<V>; let T1C: Complex<V>; let T1M: Complex<V>; let T1K: Complex<V>; let T1F: Complex<V>; let T1N: Complex<V>; let T1y: Complex<V>; let T1J: Complex<V>;
         T1r = vsub(T1p, T1q);
         T1C = vsub(T1A, T1B);
         T1M = vadd(T1p, T1q);
         T1K = vadd(T1B, T1A);
         {
-            let T1D: Complex; let T1E: Complex; let T1u: Complex; let T1x: Complex;
-            T1D = vfnms::<F>(splat(KP195090322), T1s, vmul(splat(KP980785280), T1t));
-            T1E = vfma::<F>(splat(KP195090322), T1v, vmul(splat(KP980785280), T1w));
+            let T1D: Complex<V>; let T1E: Complex<V>; let T1u: Complex<V>; let T1x: Complex<V>;
+            T1D = vfnms::<F, V>(splat(KP195090322), T1s, vmul(splat(KP980785280), T1t));
+            T1E = vfma::<F, V>(splat(KP195090322), T1v, vmul(splat(KP980785280), T1w));
             T1F = vsub(T1D, T1E);
             T1N = vadd(T1D, T1E);
-            T1u = vfma::<F>(splat(KP980785280), T1s, vmul(splat(KP195090322), T1t));
-            T1x = vfnms::<F>(splat(KP195090322), T1w, vmul(splat(KP980785280), T1v));
+            T1u = vfma::<F, V>(splat(KP980785280), T1s, vmul(splat(KP195090322), T1t));
+            T1x = vfnms::<F, V>(splat(KP195090322), T1w, vmul(splat(KP980785280), T1v));
             T1y = vsub(T1u, T1x);
             T1J = vadd(T1u, T1x);
         }
         {
-            let T1z: Complex; let T1G: Complex; let T1P: Complex; let T1Q: Complex;
+            let T1z: Complex<V>; let T1G: Complex<V>; let T1P: Complex<V>; let T1Q: Complex<V>;
             T1z = vadd(T1r, T1y);
             T1G = vbyi(vadd(T1C, T1F));
             y[25] = vsub(T1z, T1G);
@@ -2605,7 +2610,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             y[31] = vsub(T1Q, T1P);
         }
         {
-            let T1H: Complex; let T1I: Complex; let T1L: Complex; let T1O: Complex;
+            let T1H: Complex<V>; let T1I: Complex<V>; let T1L: Complex<V>; let T1O: Complex<V>;
             T1H = vsub(T1r, T1y);
             T1I = vbyi(vsub(T1F, T1C));
             y[23] = vsub(T1H, T1I);
@@ -2617,24 +2622,24 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
         }
     }
     {
-        let Tr: Complex; let T1a: Complex; let T1k: Complex; let T1i: Complex; let T1d: Complex; let T1l: Complex; let T10: Complex; let T1h: Complex;
+        let Tr: Complex<V>; let T1a: Complex<V>; let T1k: Complex<V>; let T1i: Complex<V>; let T1d: Complex<V>; let T1l: Complex<V>; let T10: Complex<V>; let T1h: Complex<V>;
         Tr = vsub(Tb, Tq);
         T1a = vsub(T14, T19);
         T1k = vadd(Tb, Tq);
         T1i = vadd(T19, T14);
         {
-            let T1b: Complex; let T1c: Complex; let TI: Complex; let TZ: Complex;
-            T1b = vfnms::<F>(splat(KP555570233), TC, vmul(splat(KP831469612), TH));
-            T1c = vfma::<F>(splat(KP555570233), TT, vmul(splat(KP831469612), TY));
+            let T1b: Complex<V>; let T1c: Complex<V>; let TI: Complex<V>; let TZ: Complex<V>;
+            T1b = vfnms::<F, V>(splat(KP555570233), TC, vmul(splat(KP831469612), TH));
+            T1c = vfma::<F, V>(splat(KP555570233), TT, vmul(splat(KP831469612), TY));
             T1d = vsub(T1b, T1c);
             T1l = vadd(T1b, T1c);
-            TI = vfma::<F>(splat(KP831469612), TC, vmul(splat(KP555570233), TH));
-            TZ = vfnms::<F>(splat(KP555570233), TY, vmul(splat(KP831469612), TT));
+            TI = vfma::<F, V>(splat(KP831469612), TC, vmul(splat(KP555570233), TH));
+            TZ = vfnms::<F, V>(splat(KP555570233), TY, vmul(splat(KP831469612), TT));
             T10 = vsub(TI, TZ);
             T1h = vadd(TI, TZ);
         }
         {
-            let T11: Complex; let T1e: Complex; let T1n: Complex; let T1o: Complex;
+            let T11: Complex<V>; let T1e: Complex<V>; let T1n: Complex<V>; let T1o: Complex<V>;
             T11 = vadd(Tr, T10);
             T1e = vbyi(vadd(T1a, T1d));
             y[27] = vsub(T11, T1e);
@@ -2645,7 +2650,7 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
             y[29] = vsub(T1o, T1n);
         }
         {
-            let T1f: Complex; let T1g: Complex; let T1j: Complex; let T1m: Complex;
+            let T1f: Complex<V>; let T1g: Complex<V>; let T1j: Complex<V>; let T1m: Complex<V>;
             T1f = vsub(Tr, T10);
             T1g = vbyi(vsub(T1d, T1a));
             y[21] = vsub(T1f, T1g);
@@ -2660,15 +2665,15 @@ pub(super) fn n1bv_32_avx2<F: Fma>(x: &[Complex; 32], y: &mut [Complex; 32]) {
 
 /// dft/simd/common/n1fv_5.c, en AVX : sans fusion.
 #[inline(always)]
-pub(super) fn n1fv_5_avx(x: &[Complex; 5], y: &mut [Complex; 5]) {
-    const KP250000000: f32 = 0.250000000000000000000000000000000000000000000_f64 as f32;
-    const KP587785252: f32 = 0.587785252292473129168705954639072768597652438_f64 as f32;
-    const KP951056516: f32 = 0.951056516295153572116439333379382143405698634_f64 as f32;
-    const KP559016994: f32 = 0.559016994374947424102293417182819058860154590_f64 as f32;
-    let T8: Complex; let T7: Complex; let Td: Complex; let T9: Complex; let Tc: Complex;
+pub(super) fn n1fv_5_avx<V: Lanes>(x: &[Complex<V>; 5], y: &mut [Complex<V>; 5]) {
+    let KP250000000 = V::all(0.250000000000000000000000000000000000000000000_f64 as f32);
+    let KP587785252 = V::all(0.587785252292473129168705954639072768597652438_f64 as f32);
+    let KP951056516 = V::all(0.951056516295153572116439333379382143405698634_f64 as f32);
+    let KP559016994 = V::all(0.559016994374947424102293417182819058860154590_f64 as f32);
+    let T8: Complex<V>; let T7: Complex<V>; let Td: Complex<V>; let T9: Complex<V>; let Tc: Complex<V>;
     T8 = x[0];
     {
-        let T1: Complex; let T2: Complex; let T3: Complex; let T4: Complex; let T5: Complex; let T6: Complex;
+        let T1: Complex<V>; let T2: Complex<V>; let T3: Complex<V>; let T4: Complex<V>; let T5: Complex<V>; let T6: Complex<V>;
         T1 = x[1];
         T2 = x[4];
         T3 = vadd(T1, T2);
@@ -2682,7 +2687,7 @@ pub(super) fn n1fv_5_avx(x: &[Complex; 5], y: &mut [Complex; 5]) {
     }
     y[0] = vadd(T8, T9);
     {
-        let Te: Complex; let Tf: Complex; let Tb: Complex; let Tg: Complex; let Ta: Complex;
+        let Te: Complex<V>; let Tf: Complex<V>; let Tb: Complex<V>; let Tg: Complex<V>; let Ta: Complex<V>;
         Te = vbyi(vfma_unfused(splat(KP951056516), Tc, vmul(splat(KP587785252), Td)));
         Tf = vbyi(vfnms_unfused(splat(KP587785252), Tc, vmul(splat(KP951056516), Td)));
         Ta = vfnms_unfused(splat(KP250000000), T9, T8);

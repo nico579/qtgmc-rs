@@ -77,9 +77,16 @@ impl<T: Pooled> Plane<T> {
     pub(crate) fn framed(&self, (left, top): (usize, usize), (w, h): (usize, usize)) -> Self {
         let from = |i: usize, first: usize, n: usize| folded(i as isize - first as isize, n);
         let columns: Vec<usize> = (0..w).map(|x| from(x, left, self.w)).collect();
-        Self::from_rows(w, h, |y, out| {
-            let row = self.row(from(y, top, self.h));
-            for (o, &x) in out.iter_mut().zip(&columns) {
+        let rows: Vec<usize> = (0..h).map(|y| from(y, top, self.h)).collect();
+        self.rearranged(&columns, &rows)
+    }
+
+    /// Un plan fait des colonnes et des lignes de celui-ci dont on donne les rangs, dans l'ordre où on les
+    /// donne.
+    pub(crate) fn rearranged(&self, columns: &[usize], rows: &[usize]) -> Self {
+        Self::from_rows(columns.len(), rows.len(), |y, out| {
+            let row = self.row(rows[y]);
+            for (o, &x) in out.iter_mut().zip(columns) {
                 *o = row[x];
             }
         })

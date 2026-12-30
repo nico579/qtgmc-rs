@@ -27,9 +27,73 @@ use super::complex::Complex;
 #[cfg(target_feature = "sse2")]
 use crate::fma::HwFma;
 use crate::fma::{BaseFma, Fma};
+use crate::simd::Lanes;
+
+// Ces trois boucles sont des macros, et non des fonctions à qui l'on passerait le codelet. D'un codelet reçu en
+// paramètre, le compilateur fait parfois une fonction à part, où il n'a plus les instructions de l'appelant :
+// chaque opération sur un registre y devient un appel, et dfttest allait alors quatorze fois moins vite.
+
+/// La transformée de chaque ligne : N pixels de `$input` deviennent N/2 + 1 nombres complexes, au
+/// début d'une ligne de `$out` qui en compte `$pitch`.
+///
+/// Le codelet rend N nombres réels, les parties réelles d'abord, puis les parties imaginaires à
+/// rebours. Il en manque deux, celles du premier terme et du dernier, qui sont nulles.
+macro_rules! rows_forward {
+    ($n:literal, $codelet:expr, $input:expr, $out:expr, $pitch:expr) => {{
+        let zero = Lanes::all(0.0);
+        let mut y = [zero; $n];
+        for (row, o) in $input.chunks_exact($n).zip($out.chunks_exact_mut($pitch)) {
+            $codelet(row, &mut y);
+            o[0] = Complex { re: y[0], im: zero };
+            for k in 1..$n / 2 {
+                o[k] = Complex { re: y[k], im: y[$n - k] };
+            }
+            o[$n / 2] = Complex { re: y[$n / 2], im: zero };
+        }
+    }};
+}
+
+/// L'inverse de `rows_forward`.
+macro_rules! rows_backward {
+    ($n:literal, $codelet:expr, $input:expr, $out:expr, $pitch:expr) => {{
+        let mut y = [Lanes::all(0.0); $n];
+        for (row, o) in $input.chunks_exact($pitch).zip($out.chunks_exact_mut($n)) {
+            for k in 0..$n / 2 + 1 {
+                y[k] = row[k].re;
+            }
+            for k in 1..$n / 2 {
+                y[$n - k] = row[k].im;
+            }
+            $codelet(&y, o);
+        }
+    }};
+}
+
+/// La transformée, sur place, de chacune des `$count` premières colonnes d'un tableau de N lignes
+/// de `$pitch` nombres complexes.
+macro_rules! columns {
+    ($n:literal, $codelet:expr, $block:expr, $pitch:expr, $count:expr) => {{
+        let (mut a, mut b) = ([Complex::default(); $n], [Complex::default(); $n]);
+        for x in 0..$count {
+            for y in 0..$n {
+                a[y] = $block[y * $pitch + x];
+            }
+            $codelet(&a, &mut b);
+            for y in 0..$n {
+                $block[y * $pitch + x] = b[y];
+            }
+        }
+    }};
+}
 
 /// Les transformées de dfttest : des blocs de 16 × 16 pixels, sur 1, 3 ou 5 images
 /// (fftwf_plan_dft_r2c_2d et _3d, fftwf_plan_dft_c2r_2d et _3d).
+///
+/// L'espace et le temps s'y font à part. Dans les plans de FFTW aussi l'un suit l'autre, et ce que devient une
+/// image ne dépend du reste du bloc que par le temps : qui n'en veut qu'une au retour ne refait qu'elle.
+///
+/// `V` mène plusieurs blocs de front ; F est la façon de n'arrondir qu'une fois. `HwFma` veut un appelant
+/// compilé avec FMA.
 pub struct Dft16 {
     images: usize,
 }
@@ -38,7 +102,7 @@ impl Dft16 {
     /// Les nombres complexes d'une ligne.
     const PITCH: usize = 9;
     /// Ceux d'une image.
-    const IMAGE: usize = 16 * Self::PITCH;
+    pub const IMAGE: usize = 16 * Self::PITCH;
 
     /// Rien si `images` n'est pas 1, 3 ou 5.
     pub fn new(images: usize) -> Option<Dft16> {
@@ -50,38 +114,45 @@ impl Dft16 {
         self.images * Self::IMAGE
     }
 
-    /// Des pixels aux fréquences. `input` et `out` sont rangés image après image, ligne après
-    /// ligne. F est la façon de n'arrondir qu'une fois ; `HwFma` veut un appelant compilé avec FMA.
+    /// Des pixels d'une image du bloc, rangés ligne après ligne, aux fréquences.
     #[inline(always)]
-    pub(crate) fn r2c<F: Fma>(&self, input: &[f32], out: &mut [Complex]) {
-        let (input, out) = (&input[..self.images * 256], &mut out[..self.complex_len()]);
-        rows_forward::<16>(input, out, Self::PITCH, r2cf_16);
-        for image in out.chunks_exact_mut(Self::IMAGE) {
-            columns(image, Self::PITCH, Self::PITCH, n1fv_16_avx2::<F>);
-        }
+    pub(crate) fn r2c<F: Fma, V: Lanes>(input: &[V], out: &mut [Complex<V>]) {
+        let (input, out) = (&input[..256], &mut out[..Self::IMAGE]);
+        rows_forward!(16, r2cf_16::<V>, input, out, Self::PITCH);
+        columns!(16, n1fv_16_avx2::<F, V>, out, Self::PITCH, Self::PITCH);
+    }
+
+    /// Puis, sur place, de ces images à leurs fréquences dans le temps.
+    #[inline(always)]
+    pub(crate) fn forward_in_time<F: Fma, V: Lanes>(&self, block: &mut [Complex<V>]) {
         // Un bloc de plusieurs images est un tableau dont chaque ligne serait une image : le temps
         // en est la colonne.
+        let block = &mut block[..self.complex_len()];
         match self.images {
-            3 => columns(out, Self::IMAGE, Self::IMAGE, n1fv_3_avx2::<F>),
-            5 => columns(out, Self::IMAGE, Self::IMAGE, n1fv_5_avx),
+            3 => columns!(3, n1fv_3_avx2::<F, V>, block, Self::IMAGE, Self::IMAGE),
+            5 => columns!(5, n1fv_5_avx::<V>, block, Self::IMAGE, Self::IMAGE),
             _ => {}
         }
     }
 
-    /// Des fréquences aux pixels, de même. `input` sert de brouillon, et n'est plus bon à rien
-    /// ensuite.
+    /// L'inverse de `forward_in_time`.
     #[inline(always)]
-    pub(crate) fn c2r<F: Fma>(&self, input: &mut [Complex], out: &mut [f32]) {
-        let (input, out) = (&mut input[..self.complex_len()], &mut out[..self.images * 256]);
+    pub(crate) fn backward_in_time<F: Fma, V: Lanes>(&self, block: &mut [Complex<V>]) {
+        let block = &mut block[..self.complex_len()];
         match self.images {
-            3 => columns(input, Self::IMAGE, Self::IMAGE, n1bv_3_avx2::<F>),
-            5 => columns(input, Self::IMAGE, Self::IMAGE, n1bv_5_avx2::<F>),
+            3 => columns!(3, n1bv_3_avx2::<F, V>, block, Self::IMAGE, Self::IMAGE),
+            5 => columns!(5, n1bv_5_avx2::<F, V>, block, Self::IMAGE, Self::IMAGE),
             _ => {}
         }
-        for image in input.chunks_exact_mut(Self::IMAGE) {
-            columns(image, Self::PITCH, Self::PITCH, n1bv_16_avx2::<F>);
-        }
-        rows_backward::<16>(input, out, Self::PITCH, r2cb_16);
+    }
+
+    /// Des fréquences d'une image à ses pixels. `input` sert de brouillon, et n'est plus bon à rien
+    /// ensuite.
+    #[inline(always)]
+    pub(crate) fn c2r<F: Fma, V: Lanes>(input: &mut [Complex<V>], out: &mut [V]) {
+        let (input, out) = (&mut input[..Self::IMAGE], &mut out[..256]);
+        columns!(16, n1bv_16_avx2::<F, V>, input, Self::PITCH, Self::PITCH);
+        rows_backward!(16, r2cb_16::<V>, input, out, Self::PITCH);
     }
 }
 
@@ -130,79 +201,15 @@ impl Dft32 {
     #[inline(always)]
     fn r2c_with<F: Fma>(input: &[f32], out: &mut [Complex]) {
         let (input, out) = (&input[..1024], &mut out[..Self::COMPLEX_LEN]);
-        rows_forward::<32>(input, out, Self::PITCH, r2cf_32);
-        columns(out, Self::PITCH, Self::PITCH, n1fv_32_avx2::<F>);
+        rows_forward!(32, r2cf_32::<f32>, input, out, Self::PITCH);
+        columns!(32, n1fv_32_avx2::<F, f32>, out, Self::PITCH, Self::PITCH);
     }
 
     #[inline(always)]
     fn c2r_with<F: Fma>(input: &mut [Complex], out: &mut [f32]) {
         let (input, out) = (&mut input[..Self::COMPLEX_LEN], &mut out[..1024]);
-        columns(input, Self::PITCH, Self::PITCH, n1bv_32_avx2::<F>);
-        rows_backward::<32>(input, out, Self::PITCH, r2cb_32);
-    }
-}
-
-/// La transformée de chaque ligne : N pixels de `input` deviennent N/2 + 1 nombres complexes, au
-/// début d'une ligne de `out` qui en compte `pitch`.
-///
-/// Le codelet rend N nombres réels, les parties réelles d'abord, puis les parties imaginaires à
-/// rebours. Il en manque deux, celles du premier terme et du dernier, qui sont nulles.
-#[inline(always)]
-fn rows_forward<const N: usize>(
-    input: &[f32],
-    out: &mut [Complex],
-    pitch: usize,
-    codelet: impl Fn(&[f32], &mut [f32]),
-) {
-    let mut y = [0f32; N];
-    for (row, o) in input.chunks_exact(N).zip(out.chunks_exact_mut(pitch)) {
-        codelet(row, &mut y);
-        o[0] = Complex { re: y[0], im: 0.0 };
-        for k in 1..N / 2 {
-            o[k] = Complex { re: y[k], im: y[N - k] };
-        }
-        o[N / 2] = Complex { re: y[N / 2], im: 0.0 };
-    }
-}
-
-/// L'inverse de `rows_forward`.
-#[inline(always)]
-fn rows_backward<const N: usize>(
-    input: &[Complex],
-    out: &mut [f32],
-    pitch: usize,
-    codelet: impl Fn(&[f32], &mut [f32]),
-) {
-    let mut y = [0f32; N];
-    for (row, o) in input.chunks_exact(pitch).zip(out.chunks_exact_mut(N)) {
-        for k in 0..N / 2 + 1 {
-            y[k] = row[k].re;
-        }
-        for k in 1..N / 2 {
-            y[N - k] = row[k].im;
-        }
-        codelet(&y, o);
-    }
-}
-
-/// La transformée, sur place, de chacune des `count` premières colonnes d'un tableau de N lignes
-/// de `pitch` nombres complexes.
-#[inline(always)]
-fn columns<const N: usize>(
-    block: &mut [Complex],
-    pitch: usize,
-    count: usize,
-    codelet: impl Fn(&[Complex; N], &mut [Complex; N]),
-) {
-    let (mut a, mut b) = ([Complex::default(); N], [Complex::default(); N]);
-    for x in 0..count {
-        for (y, v) in a.iter_mut().enumerate() {
-            *v = block[y * pitch + x];
-        }
-        codelet(&a, &mut b);
-        for (y, v) in b.iter().enumerate() {
-            block[y * pitch + x] = *v;
-        }
+        columns!(32, n1bv_32_avx2::<F, f32>, input, Self::PITCH, Self::PITCH);
+        rows_backward!(32, r2cb_32::<f32>, input, out, Self::PITCH);
     }
 }
 
@@ -239,13 +246,19 @@ mod tests {
         let (mut draws, mut there) = (Lcg(1000 * images as u64), Fnv::new());
         for _ in 0..64 {
             real.iter_mut().for_each(|v| *v = draw(&mut draws));
-            dft.r2c::<F>(&real, &mut complex);
+            for (image, out) in real.chunks_exact(256).zip(complex.chunks_exact_mut(Dft16::IMAGE)) {
+                Dft16::r2c::<F, f32>(image, out);
+            }
+            dft.forward_in_time::<F, f32>(&mut complex);
             add(&mut there, &complex);
         }
         let (mut draws, mut back) = (Lcg(1000 * images as u64 + 1), Fnv::new());
         for _ in 0..64 {
             complex.iter_mut().for_each(|c| *c = draw_complex(&mut draws));
-            dft.c2r::<F>(&mut complex, &mut real);
+            dft.backward_in_time::<F, f32>(&mut complex);
+            for (image, out) in complex.chunks_exact_mut(Dft16::IMAGE).zip(real.chunks_exact_mut(256)) {
+                Dft16::c2r::<F, f32>(image, out);
+            }
             real.iter().for_each(|v| back.add(&v.to_le_bytes()));
         }
         (there.get(), back.get())
