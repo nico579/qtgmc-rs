@@ -1,41 +1,42 @@
 //! Le nombre complexe, et les opérations des codelets vectoriels de FFTW.
 
 use crate::fma::Fma;
+use crate::simd::Lanes;
 use std::ops::{Add, Mul, Sub};
 
 /// Un nombre complexe : ce que contient d'une fréquence un bloc de pixels. Sa grandeur dit
-/// combien, son angle dit où l'onde commence.
+/// combien, son angle dit où l'onde commence. `V` peut en contenir plusieurs de front, un par bloc.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Complex {
-    pub re: f32,
-    pub im: f32,
+pub struct Complex<V = f32> {
+    pub re: V,
+    pub im: V,
 }
 
 // Pour les débruiteurs, qui additionnent des ondes, les retranchent et les atténuent.
 
-impl Add for Complex {
-    type Output = Complex;
+impl<V: Lanes> Add for Complex<V> {
+    type Output = Complex<V>;
 
     #[inline(always)]
-    fn add(self, other: Complex) -> Complex {
+    fn add(self, other: Complex<V>) -> Complex<V> {
         vadd(self, other)
     }
 }
 
-impl Sub for Complex {
-    type Output = Complex;
+impl<V: Lanes> Sub for Complex<V> {
+    type Output = Complex<V>;
 
     #[inline(always)]
-    fn sub(self, other: Complex) -> Complex {
+    fn sub(self, other: Complex<V>) -> Complex<V> {
         vsub(self, other)
     }
 }
 
-impl Mul<f32> for Complex {
-    type Output = Complex;
+impl<V: Lanes> Mul<V> for Complex<V> {
+    type Output = Complex<V>;
 
     #[inline(always)]
-    fn mul(self, factor: f32) -> Complex {
+    fn mul(self, factor: V) -> Complex<V> {
         vmul(self, splat(factor))
     }
 }
@@ -45,28 +46,28 @@ impl Mul<f32> for Complex {
 // sert qu'avec une constante, la même des deux côtés (`splat`).
 
 #[inline(always)]
-pub(super) fn splat(v: f32) -> Complex {
+pub(super) fn splat<V: Lanes>(v: V) -> Complex<V> {
     Complex { re: v, im: v }
 }
 
 #[inline(always)]
-pub(super) fn vadd(a: Complex, b: Complex) -> Complex {
+pub(super) fn vadd<V: Lanes>(a: Complex<V>, b: Complex<V>) -> Complex<V> {
     Complex { re: a.re + b.re, im: a.im + b.im }
 }
 
 #[inline(always)]
-pub(super) fn vsub(a: Complex, b: Complex) -> Complex {
+pub(super) fn vsub<V: Lanes>(a: Complex<V>, b: Complex<V>) -> Complex<V> {
     Complex { re: a.re - b.re, im: a.im - b.im }
 }
 
 #[inline(always)]
-pub(super) fn vmul(a: Complex, b: Complex) -> Complex {
+pub(super) fn vmul<V: Lanes>(a: Complex<V>, b: Complex<V>) -> Complex<V> {
     Complex { re: a.re * b.re, im: a.im * b.im }
 }
 
 /// i·a, un quart de tour.
 #[inline(always)]
-pub(super) fn vbyi(a: Complex) -> Complex {
+pub(super) fn vbyi<V: Lanes>(a: Complex<V>) -> Complex<V> {
     Complex { re: -a.im, im: a.re }
 }
 
@@ -74,32 +75,32 @@ pub(super) fn vbyi(a: Complex) -> Complex {
 
 /// a·b + c
 #[inline(always)]
-pub(super) fn vfma<F: Fma>(a: Complex, b: Complex, c: Complex) -> Complex {
-    Complex { re: F::fma(a.re, b.re, c.re), im: F::fma(a.im, b.im, c.im) }
+pub(super) fn vfma<F: Fma, V: Lanes>(a: Complex<V>, b: Complex<V>, c: Complex<V>) -> Complex<V> {
+    Complex { re: V::fma::<F>(a.re, b.re, c.re), im: V::fma::<F>(a.im, b.im, c.im) }
 }
 
 /// c - a·b
 #[inline(always)]
-pub(super) fn vfnms<F: Fma>(a: Complex, b: Complex, c: Complex) -> Complex {
-    Complex { re: F::fma(-a.re, b.re, c.re), im: F::fma(-a.im, b.im, c.im) }
+pub(super) fn vfnms<F: Fma, V: Lanes>(a: Complex<V>, b: Complex<V>, c: Complex<V>) -> Complex<V> {
+    Complex { re: V::fma::<F>(-a.re, b.re, c.re), im: V::fma::<F>(-a.im, b.im, c.im) }
 }
 
 /// a·b - c
 #[inline(always)]
-pub(super) fn vfms<F: Fma>(a: Complex, b: Complex, c: Complex) -> Complex {
-    Complex { re: F::fma(a.re, b.re, -c.re), im: F::fma(a.im, b.im, -c.im) }
+pub(super) fn vfms<F: Fma, V: Lanes>(a: Complex<V>, b: Complex<V>, c: Complex<V>) -> Complex<V> {
+    Complex { re: V::fma::<F>(a.re, b.re, -c.re), im: V::fma::<F>(a.im, b.im, -c.im) }
 }
 
 // En AVX, qui n'a pas ces instructions, un produit arrondi, puis une somme arrondie.
 
 /// a·b + c
 #[inline(always)]
-pub(super) fn vfma_unfused(a: Complex, b: Complex, c: Complex) -> Complex {
+pub(super) fn vfma_unfused<V: Lanes>(a: Complex<V>, b: Complex<V>, c: Complex<V>) -> Complex<V> {
     vadd(c, vmul(a, b))
 }
 
 /// c - a·b
 #[inline(always)]
-pub(super) fn vfnms_unfused(a: Complex, b: Complex, c: Complex) -> Complex {
+pub(super) fn vfnms_unfused<V: Lanes>(a: Complex<V>, b: Complex<V>, c: Complex<V>) -> Complex<V> {
     vsub(c, vmul(a, b))
 }

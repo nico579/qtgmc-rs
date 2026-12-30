@@ -11,17 +11,22 @@
 //! touche pas à l'ordre des additions.
 //!
 //! Quelques boucles vont plus loin, et s'écrivent à la main pour chaque famille de processeurs : `avx2`
-//! et `neon` sont leurs outils. `inverses` refait les divisions approchées de la référence.
+//! et `neon` sont leurs outils. `lanes` mène plusieurs calculs de front quand le compilateur n'y parvient pas,
+//! et `inverses` refait les divisions approchées de la référence.
 
 #[cfg(target_feature = "sse2")]
 pub(crate) mod avx2;
 mod inverses;
+mod lanes;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
 #[cfg(target_feature = "sse2")]
 pub(crate) mod x86;
 
 pub(crate) use inverses::{estimate_tables, rcp_estimate, rcp_newton, rsqrt_estimate};
+#[cfg(target_feature = "sse2")]
+pub(crate) use lanes::Eight;
+pub(crate) use lanes::{BaseLanes, Lanes};
 
 /// Déclare une fonction qui se compile deux fois, derrière un aiguillage :
 ///

@@ -73,6 +73,21 @@ port est donc écrit d'après la révision 6, sous GPL 2 ou ultérieure. Une seu
 le calcul : l'inverse approché, que la 6 prend tel quel, et que la 7 affine d'un pas de Newton. Les
 empreintes de la référence le montrent.
 
+**Huit blocs de front.** Un pixel passe dans seize blocs, et chaque bloc dans deux longues
+transformées. Le port les menait d'abord un par un, si bien qu'avec cinq images par bloc, dfttest
+prenait à lui seul 85 % du temps. Or tous les blocs passent par les mêmes opérations, dans le même
+ordre. On peut donc en loger huit dans un registre, un par voie, et faire d'un geste huit additions
+(`src/simd/lanes.rs`). Nulle opération ne mêle deux voies : chaque bloc garde les arrondis qu'il
+aurait eus seul, et l'image ne change pas d'un octet.
+
+Encore fallait-il remplir les registres sans y perdre ce qu'on gagne. Un bloc commence quatre pixels
+après le précédent ; le premier pixel de huit blocs voisins est donc en 0, 4, 8… 28, et il faudrait
+aller les chercher un par un. On range alors chaque ligne en quatre files : les pixels 0, 4, 8…,
+puis 1, 5, 9…, et ainsi de suite. Dans une file, ces huit-là se touchent, et se lisent d'un coup.
+
+Enfin, on ne garde d'un bloc que l'image du milieu. Le port ne refait donc que ses pixels, et laisse
+les autres à l'état d'ondes.
+
 **Un reflet sur du vide.** dfttest entoure chaque plan de son reflet. Quand le plan, de 13 pixels ou
 moins, est plus étroit que la marge à remplir, le reflet va chercher des pixels que personne n'a
 encore écrits, et y trouve ce qui traînait en mémoire. Le port replie l'image une fois de plus.
@@ -148,11 +163,12 @@ i3-8130U, AVX2, un fil) :
 
 | Images qui jugent ensemble | FFT3DFilter | dfttest |
 |---|---|---|
-| 1 | 207 | 934 |
-| 3 | 221 | 2 789 |
-| 5 | 232 | 5 041 |
+| 1 | 207 | 150 |
+| 3 | 221 | 370 |
+| 5 | 232 | 560 |
 
 FFT3DFilter garde les ondes de chaque image, qui servent aussi à juger ses voisines : cinq images ne
 lui coûtent guère plus qu'une. dfttest décompose le temps avec l'espace, et doit tout refaire pour
-chaque image. Il se passe surtout en transformées ; les mener par quatre colonnes à la fois reste à
-faire (`docs/arm.md`).
+chaque image. Il coûtait de cinq à sept fois plus tant que ses blocs passaient un par un. Ceux de
+FFT3DFilter y passent encore ; le même remède leur irait, mais les siens ne se suivent pas d'assez
+près pour se ranger en files.

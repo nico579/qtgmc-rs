@@ -22,6 +22,8 @@ arrondissent chaque produit et chaque somme. Leur nom dit ce qu'ils font :
   imaginaires descendent d'une case : celle du terme k est en y[n - 1 - k] ;
 - r2cb_n est l'inverse de r2cf_n : `fn nom(y: &[f32], x: &mut [f32])`. Il ne lit pas y[n], la
   partie imaginaire du dernier terme, qui est nulle ;
+- r2cf_16, r2cf_32 et leurs inverses servent aussi aux débruiteurs, qui mènent plusieurs blocs de front :
+  ils calculent sur un type `V: Lanes`, un nombre ou plusieurs, au lieu de f32 (src/simd/lanes.rs) ;
 - hf2_n, une passe de Cooley-Tukey, devient `fn nom(cr: &mut [f32], ci: &mut [f32], w: &[f32])` :
   un seul tour de sa boucle, sur les r valeurs cr[k] et ci[k], récrites sur place, avec les
   facteurs w de ce tour.
@@ -30,7 +32,7 @@ Les codelets vectoriels (`AVX2` et `AVX`) sont des transformées de nombres comp
 sur des registres, où FFTW range côte à côte les nombres de plusieurs transformées. Mais aucune de
 leurs opérations ne mêle deux voisins : chaque transformée se calcule comme si elle était seule.
 Un registre devient donc un nombre complexe, et le codelet
-`fn nom(x: &[Complex; n], y: &mut [Complex; n])`. Même après `#else`, ils demandent quelques
+`fn nom(x: &[Complex<V>; n], y: &mut [Complex<V>; n])`. Même après `#else`, ils demandent quelques
 multiplications-additions, VFMA, VFNMS et VFMS : en AVX2, ce sont des instructions, qui
 n'arrondissent qu'une fois ; en AVX, un produit puis une somme (simd-avx2-128.h, simd-avx.h).
 
@@ -56,6 +58,8 @@ SCALAR = [
     "rdft/scalar/r2cb/r2cb_16.c",
     "rdft/scalar/r2cb/r2cb_32.c",
 ]
+# Ceux qui se calculent sur plusieurs blocs de front.
+LANES = ("r2cf_16", "r2cf_32", "r2cb_16", "r2cb_32")
 AVX2 = [
     "dft/simd/common/n1fv_3.c",
     "dft/simd/common/n1fv_16.c",
@@ -99,6 +103,7 @@ HEADER = """\
 
 use super::complex::*;
 use crate::fma::Fma;
+use crate::simd::Lanes;
 """
 
 
@@ -222,6 +227,10 @@ def convert(folder, path):
             slices = f"let (x, y) = (&x[..{n}], &mut y[..{n}]);"
     for a, b in subs:
         inner = re.sub(a, b, inner)
+    lanes = name in LANES
+    real = "V" if lanes else "f32"
+    if lanes:
+        signature = "#[inline(always)]\n" + signature.replace(name, name + "<V: Lanes>").replace("[f32]", "[V]")
     out = []
     for stmt in re.split(r"(?<=[;{}])", inner):
         stmt = stmt.strip()
@@ -229,7 +238,7 @@ def convert(folder, path):
             continue
         if stmt.startswith("E "):
             names = [v.strip() for v in stmt[2:-1].split(",")]
-            out.append(" ".join(f"let {v}: f32;" for v in names))
+            out.append(" ".join(f"let {v}: {real};" for v in names))
         elif stmt in ("{", "}"):
             out.append(stmt)
         else:
@@ -244,7 +253,8 @@ def convert(folder, path):
         f"    {slices}",
     ]
     for c, v in consts:
-        lines.append(f"    const {c}: f32 = {v}_f64 as f32;")
+        constant = f"let {c} = V::all({v}_f64 as f32);" if lanes else f"const {c}: f32 = {v}_f64 as f32;"
+        lines.append(f"    {constant}")
     ind = 1
     for s in out:
         if s == "}":
@@ -405,7 +415,7 @@ def convert_simd(folder, path, isa):
             continue
         if stmt.startswith("V "):
             names = [v.strip() for v in stmt[2:-1].split(",")]
-            out.append(" ".join(f"let {v}: Complex;" for v in names))
+            out.append(" ".join(f"let {v}: Complex<V>;" for v in names))
             continue
         if stmt in ("{", "}"):
             out.append(stmt)
@@ -422,28 +432,28 @@ def convert_simd(folder, path, isa):
         out.append(stmt)
     if isa == "avx2":
         out, dead = contract(out)
-        out = [re.sub(r"\b(vfma|vfnms|vfms)\(", r"\1::<F>(", st) for st in out]
+        out = [re.sub(r"\b(vfma|vfnms|vfms)\(", r"\1::<F, V>(", st) for st in out]
         kept = []
         for st in out:
             if st.startswith("let "):
                 names = []
-                for v in re.findall(r"let (\w+): Complex;", st):
+                for v in re.findall(r"let (\w+): Complex<V>;", st):
                     names += [f"{v}_a", f"{v}_b"] if v in dead else [v]
-                st = " ".join(f"let {v}: Complex;" for v in names)
+                st = " ".join(f"let {v}: Complex<V>;" for v in names)
             kept.append(st)
         out = kept
     left = [s for s in out if re.search(r"\b(LD|ST|xi|xo|WS|V[A-Z]+)\b", s)]
     if left:
         raise ValueError(f"{name} : accès ou opérations non traduits : {left[:3]}")
-    generic = "<F: Fma>" if isa == "avx2" else ""
+    generic = "<F: Fma, V: Lanes>" if isa == "avx2" else "<V: Lanes>"
     how = "les produits fusionnés aux sommes" if isa == "avx2" else "sans fusion"
     lines = [
         f"/// {path}, en {isa.upper()} : {how}.",
         "#[inline(always)]",
-        f"pub(super) fn {name}_{isa}{generic}(x: &[Complex; {n}], y: &mut [Complex; {n}]) {{",
+        f"pub(super) fn {name}_{isa}{generic}(x: &[Complex<V>; {n}], y: &mut [Complex<V>; {n}]) {{",
     ]
     for c, v in consts:
-        lines.append(f"    const {c}: f32 = {v}_f64 as f32;")
+        lines.append(f"    let {c} = V::all({v}_f64 as f32);")
     ind = 1
     for s in out:
         if s == "}":

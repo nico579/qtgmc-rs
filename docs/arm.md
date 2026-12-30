@@ -247,10 +247,9 @@ Sur une image de synthèse de même taille, en microsecondes :
 
 ## Ce qui reste
 
-- **dfttest** : 47 des 61 ms par image de `EZDenoise=2.0 Denoiser=dfttest`. Le temps est
-  dans les transformées par colonnes de `fftw/dft.rs`, faites une colonne à la fois. En
-  mener quatre de front demande de réécrire ce fichier commun ; ce n'est pas fait, et le PC y
-  gagnerait peut-être aussi.
+- **dfttest** prenait 47 des 61 ms par image de `EZDenoise=2.0 Denoiser=dfttest`, une colonne
+  à la fois. Ses blocs passent désormais quatre de front (`src/simd/lanes.rs`). Sur le PC, où
+  ils vont par huit, l'étape dure cinq à sept fois moins ; aucun Mac ne l'a encore mesurée.
 - **NNEDI3** : 43 % du calcul aux réglages conseillés. Seule l'unité matricielle de la
   puce (SME) pourrait changer l'ordre de grandeur. Non essayé : les cœurs se la
   partagent, il faudrait de l'assembleur et une version NEON de repli.
