@@ -18,6 +18,7 @@ use clap::Parser;
 use cli::{Cli, is_std};
 use ffmpeg::Ffmpeg;
 use qtgmc::clip::{Clip, profile};
+use qtgmc::hosted::reason;
 use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
 use qtgmc::qtgmc::{Graph, Inject, Params, chain, resolve};
@@ -28,6 +29,7 @@ use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -35,7 +37,10 @@ use std::time::Instant;
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
+    let cli = Cli::parse();
+    // Une panique s'est déjà annoncée, sauf celle de la mémoire qui manque.
+    let done = catch_unwind(AssertUnwindSafe(|| run(&cli)));
+    match done.unwrap_or_else(|panic| Err(reason(&*panic).into())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("qtgmc: {e}");

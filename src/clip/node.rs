@@ -7,6 +7,7 @@
 //! Quand deux fils demandent ensemble le même résultat, un seul le calcule, et l'autre attend.
 
 use super::{profile, usual_requests};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::Location;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,6 +24,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// (`docs/arm.md`).
 const LEAST: usize = 8;
 const MOST: usize = 24;
+
+/// Et quand la mémoire a manqué (`sparing`). Une étape qui en voudrait davantage l'apprendra : l'ensemble en garde
+/// alors moitié moins, au prix de quelques résultats refaits.
+const FEWEST: usize = 4;
 
 /// Une suite de résultats qu'on demande par leur rang : des images, des vecteurs, des pyramides.
 pub trait Source<T>: Send + Sync {
@@ -46,8 +51,20 @@ pub fn node<T: Send + Sync + 'static>(
     len: usize,
     compute: impl Fn(usize) -> T + Send + Sync + 'static,
 ) -> Node<T> {
-    let room = usual_requests().clamp(LEAST, MOST);
+    let room = if SPARING.get() { FEWEST } else { usual_requests().clamp(LEAST, MOST) };
     Arc::new(Computed { len, compute, kept: Mutex::new(Kept::new(room)), site: Location::caller() })
+}
+
+thread_local! {
+    static SPARING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Ce que rend `build`, dont les étapes, créées dans ce fil, garderont peu de résultats.
+pub fn sparing<T>(build: impl FnOnce() -> T) -> T {
+    SPARING.set(true);
+    let built = build();
+    SPARING.set(false);
+    built
 }
 
 struct Computed<T, F> {

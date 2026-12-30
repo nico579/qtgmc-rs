@@ -10,6 +10,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// La réserve garde moins d'un quart de ce qui sert. Elle se vide ainsi avec le dernier film : un
@@ -101,11 +102,13 @@ pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
 /// Un bloc neuf.
 ///
 /// `Vec::with_capacity` arrêterait net le programme quand la mémoire manque, et avec lui le logiciel de montage où l'on
-/// travaille depuis une heure. Une panique se rattrape : l'hôte dit ce qui ne va pas, et garde la main.
+/// travaille depuis une heure. Une panique se rattrape : le greffon recommence avec moins d'images de front (`hosted`)
+/// ou, s'il n'y peut rien, dit ce qui manque à son hôte, qui garde la main. Celle-ci ne s'annonce donc pas d'elle-même,
+/// comme le font les autres.
 fn new_block<T>(n: usize) -> Vec<T> {
     let mut block = Vec::new();
     if !fits(n.saturating_mul(size_of::<T>())) || block.try_reserve_exact(n).is_err() {
-        panic!("{NO_ROOM}");
+        resume_unwind(Box::new(NO_ROOM));
     }
     block
 }

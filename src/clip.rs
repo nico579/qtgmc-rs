@@ -14,7 +14,7 @@ mod node;
 pub mod profile;
 mod render;
 
-pub use node::{Node, Source, Stored, node};
+pub use node::{Node, Source, Stored, node, sparing};
 pub use render::{render_jobs, usual_requests};
 
 use crate::pixel::{Depth, Pixel};

@@ -8,11 +8,12 @@
 //! - il dit d'avance quelles images de la source il lui faudra ([`Hosted::plan`]), car VapourSynth et les
 //!   logiciels de montage ne les donnent qu'à cette condition ;
 //! - quand les demandes se suivent, il prend de l'avance ([`Hosted::render`]) : une image se calcule tout
-//!   entière sur un seul cœur, et un hôte qui les demande une par une laisserait dormir les autres.
+//!   entière sur un seul cœur, et un hôte qui les demande une par une laisserait dormir les autres ;
+//! - quand la mémoire manque, il en prend moins, et recommence ([`Hosted::compute`]).
 //!
 //! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
 
-use crate::clip::{Clip, Format, Source, scale_fps, usual_requests};
+use crate::clip::{Clip, Format, Source, scale_fps, sparing, usual_requests};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Frame;
 use crate::pool::NO_ROOM;
@@ -22,21 +23,34 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 /// La chaîne de QTGMC, posée sur les images d'un hôte.
 pub struct Hosted<P: Pixel = u8> {
-    out: Clip<P>,
+    chain: Mutex<Arc<Chain<P>>>,
+    /// De quoi en monter une autre, si la mémoire manque à celle-là.
+    build: Box<Builder<P>>,
     shelf: Arc<Shelf<P>>,
     reach: Reach,
     /// Combien d'images de sortie calculer d'avance.
-    ahead: usize,
+    ahead: AtomicUsize,
     /// La première image de sortie que personne n'a encore lancée, tant que les demandes se suivent. Au début, aucune
     /// ne suit rien.
     next: Mutex<usize>,
     /// Combien de fois l'hôte a sauté ailleurs. Ce qu'on avait lancé avant un saut ne servira plus.
     jumps: Arc<AtomicUsize>,
+}
+
+type Builder<P> = dyn Fn() -> Result<Clip<P>, String> + Send + Sync;
+
+/// La chaîne montée.
+struct Chain<P> {
+    out: Clip<P>,
+    /// La mémoire a-t-elle manqué à une image lancée d'avance ?
+    short: AtomicBool,
 }
 
 /// Ce qu'il faut pour rendre une image : les images de la source à réunir, et ce qu'on lancera d'avance.
@@ -54,14 +68,28 @@ impl<P: Pixel> Hosted<P> {
             return Err("the clip has no frames".into());
         }
         let shelf = Arc::new(Shelf { format, len, frames: Mutex::default() });
-        let out = build(&Clip { fmt: format, fps, node: shelf.clone() }, p)?;
-        let reach = Reach::measure(format, len, p)?;
-        Ok(Hosted { out, shelf, reach, ahead: usual_requests(), next: Mutex::new(usize::MAX), jumps: Arc::default() })
+        let (source, params) = (Clip { fmt: format, fps, node: shelf.clone() }, p.clone());
+        Self::built_by(Box::new(move || build(&source, &params)), shelf, Reach::measure(format, len, p)?)
     }
 
-    /// La forme, la cadence et la longueur de ce que rend la chaîne.
-    pub fn clip(&self) -> &Clip<P> {
-        &self.out
+    fn built_by(build: Box<Builder<P>>, shelf: Arc<Shelf<P>>, reach: Reach) -> Result<Self, String> {
+        let chain = Mutex::new(Arc::new(Chain { out: build()?, short: AtomicBool::new(false) }));
+        let (ahead, next) = (AtomicUsize::new(usual_requests()), Mutex::new(usize::MAX));
+        Ok(Hosted { chain, build, shelf, reach, ahead, next, jumps: Arc::default() })
+    }
+
+    /// La forme, la cadence et la longueur de ce que rend la chaîne. À ne pas garder : tant que ce clip vit, la
+    /// chaîne vit aussi, et sa mémoire avec elle.
+    pub fn clip(&self) -> Clip<P> {
+        self.chain().out.clone()
+    }
+
+    fn chain(&self) -> Arc<Chain<P>> {
+        lock(&self.chain).clone()
+    }
+
+    fn ahead(&self) -> usize {
+        self.ahead.load(Ordering::Relaxed)
     }
 
     /// La même chaîne, chez un hôte qui ne donne pas plus de `most` images à la fois : elle prend moins d'avance, s'il
@@ -71,15 +99,16 @@ impl<P: Pixel> Hosted<P> {
         let least = before + 1 + after;
         let spare = most.checked_sub(least);
         let spare = spare.ok_or_else(|| format!("these settings need {least} source frames at a time, not {most}"))?;
-        self.ahead = self.ahead.min(spare * div / mul);
+        *self.ahead.get_mut() = self.ahead().min(spare * div / mul);
         Ok(self)
     }
 
     /// Les images de la source que peut réclamer l'image `n`, avance comprise. C'est ce que demande un hôte qui veut
     /// tout savoir avant qu'on commence.
     pub fn window(&self, n: usize) -> Range<usize> {
-        let n = n.min(self.out.len() - 1);
-        self.reach.sources(n..(n + 1 + self.ahead).min(self.out.len()))
+        let len = self.chain().out.len();
+        let n = n.min(len - 1);
+        self.reach.sources(n..(n + 1 + self.ahead()).min(len))
     }
 
     /// L'image de la source dont vient l'image `n`, celle dont elle hérite les propriétés.
@@ -109,13 +138,13 @@ impl<P: Pixel> Hosted<P> {
     /// est un saut, comme en font les curseurs des logiciels de montage : on ne calcule qu'elle, jusqu'à ce que la
     /// demande suivante dise si le film reprend.
     pub fn plan(&self, n: usize) -> Plan {
-        let len = self.out.len();
+        let (len, ahead) = (self.chain().out.len(), self.ahead());
         let n = n.min(len - 1);
         let mut next = lock(&self.next);
         let mut launch = n + 1..n + 1;
-        if (n..=n + 1 + 2 * self.ahead).contains(&*next) {
+        if (n..=n + 1 + 2 * ahead).contains(&*next) {
             // Par petits lots : un fil réemploie ce qu'il vient de calculer pour l'image d'avant.
-            let (from, to) = ((*next).max(n + 1), (n + 1 + self.ahead).min(len));
+            let (from, to) = ((*next).max(n + 1), (n + 1 + ahead).min(len));
             if to >= from + self.batch() || to == len {
                 launch = from.min(to)..to;
             }
@@ -150,30 +179,76 @@ impl<P: Pixel> Hosted<P> {
     }
 
     /// L'image promise par `plan`, une fois réunies toutes celles dont elle a besoin.
+    ///
+    /// Si la mémoire manque, à elle ou à une image lancée d'avance, on recommence avec une chaîne plus légère. Une
+    /// image refaite est la même, à l'octet près : l'hôte ne s'en aperçoit qu'au temps qu'elle prend.
     pub fn compute(&self, plan: &Plan, loan: Loan<P>) -> Result<Arc<Frame<P>>, String> {
-        let loan = Arc::new(loan);
+        let (mut chain, loan) = (self.chain(), Arc::new(loan));
+        self.launch(&chain, plan, &loan);
+        loop {
+            // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
+            let done = catch_unwind(AssertUnwindSafe(|| chain.out.get(plan.n)));
+            let short = done.as_ref().map_or_else(|panic| ran_short(&**panic), |_| chain.short.load(Ordering::Relaxed));
+            let lighter = if short { self.lighten(chain, plan.n) } else { None };
+            match (done, lighter) {
+                (Ok(frame), _) => return Ok(frame),
+                (Err(_), Some(lighter)) => chain = lighter,
+                (Err(panic), None) => return Err(format!("frame {}: {}", plan.n, reason(&*panic))),
+            }
+        }
+    }
+
+    /// Lance les images d'avance qu'annonce `plan`.
+    fn launch(&self, chain: &Arc<Chain<P>>, plan: &Plan, loan: &Arc<Loan<P>>) {
         for from in plan.launch.clone().step_by(self.batch()) {
             let batch = from..(from + self.batch()).min(plan.launch.end);
-            let (out, loan) = (self.out.clone(), loan.clone());
+            let (chain, loan) = (chain.clone(), loan.clone());
             let (jumps, before) = (self.jumps.clone(), plan.jumps);
             rayon::spawn(move || {
                 for n in batch {
+                    if jumps.load(Ordering::Relaxed) != before {
+                        break;
+                    }
                     // Une panique attendra : si l'hôte demande cette image, elle se reproduira dans son fil.
-                    let there = jumps.load(Ordering::Relaxed) == before;
-                    if !there || catch_unwind(AssertUnwindSafe(|| out.get(n))).is_err() {
+                    if let Err(panic) = catch_unwind(AssertUnwindSafe(|| chain.out.get(n))) {
+                        chain.short.fetch_or(ran_short(&*panic), Ordering::Relaxed);
                         break;
                     }
                 }
                 drop(loan);
             });
         }
-        // Si l'avance l'a déjà calculée, elle est là ; si elle s'en occupe, on l'attend ; sinon, c'est à nous.
-        let done = catch_unwind(AssertUnwindSafe(|| self.out.get(plan.n)));
-        done.map_err(|panic| format!("frame {}: {}", plan.n, reason(&*panic)))
+    }
+
+    /// La mémoire a manqué à la chaîne `short` pendant qu'on attendait l'image `n`. En voici une plus légère : elle
+    /// prend moitié moins d'avance, et ses étapes gardent moins de résultats. Aucune, s'il n'y a plus d'avance à ôter.
+    fn lighten(&self, short: Arc<Chain<P>>, n: usize) -> Option<Arc<Chain<P>>> {
+        let mut chain = lock(&self.chain);
+        // Un autre fil de l'hôte a pu s'en charger.
+        if Arc::ptr_eq(&chain, &short) {
+            let ahead = self.ahead();
+            if ahead == 0 {
+                return None;
+            }
+            *chain = Arc::new(Chain { out: sparing(&self.build).ok()?, short: AtomicBool::new(false) });
+            self.ahead.store(ahead / 2, Ordering::Relaxed);
+            // Les images lancées avec l'ancienne ne serviront plus.
+            *lock(&self.next) = n + 1;
+            self.jumps.fetch_add(1, Ordering::Relaxed);
+        }
+        drop(chain);
+        // L'ancienne ne rend sa mémoire que lorsque tous ceux qui s'en servent ont fini. Il faut les attendre, sinon
+        // elle manquerait encore.
+        let old = Arc::downgrade(&short);
+        drop(short);
+        while old.strong_count() > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Some(self.chain())
     }
 
     fn batch(&self) -> usize {
-        (self.ahead / rayon::current_num_threads()).max(1)
+        (self.ahead() / rayon::current_num_threads()).max(1)
     }
 }
 
@@ -197,6 +272,11 @@ pub fn reason(panic: &(dyn Any + Send)) -> String {
     let text = panic.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("unknown");
     if text == NO_ROOM { text.into() } else { format!("internal error: {text}") }
+}
+
+/// Un calcul s'est-il arrêté parce que la mémoire manquait ?
+fn ran_short(panic: &(dyn Any + Send)) -> bool {
+    panic.downcast_ref::<&str>() == Some(&NO_ROOM)
 }
 
 fn build<P: Pixel>(input: &Clip<P>, p: &Params) -> Result<Clip<P>, String> {
@@ -348,7 +428,7 @@ mod tests {
     use super::*;
     use crate::test_film::{FILM, film, settings, whole};
     use crate::test_util::Lcg;
-    use std::thread;
+    use std::panic::resume_unwind;
 
     /// Un hôte, qui ne donne que les images promises.
     fn ask(hosted: &Hosted, film: &[Frame], n: usize) -> Arc<Frame> {
@@ -420,8 +500,8 @@ mod tests {
         let hosted = hosted(&film, &[("Preset", "Draft")]);
         assert_eq!(hosted.plan(0).launch.len(), 0);
         let plan = hosted.plan(1);
-        assert_eq!((plan.launch.start, plan.launch.len()), (2, hosted.ahead));
-        assert!(plan.sources.end > (2 + hosted.ahead) / 2);
+        assert_eq!((plan.launch.start, plan.launch.len()), (2, hosted.ahead()));
+        assert!(plan.sources.end > (2 + hosted.ahead()) / 2);
         assert_eq!(hosted.plan(80).launch.len(), 0);
         assert_eq!(hosted.plan(81).launch.start, 82);
         // Au bout du film, l'avance s'arrête avec lui.
@@ -446,6 +526,62 @@ mod tests {
         }
         let refused = hosted(&film, &[]).fed_by(6).err().unwrap();
         assert!(refused.contains("7 source frames"), "{refused}");
+    }
+
+    /// Un hôte où la mémoire manque pour l'image `n` de la chaîne montée la `k`-ième, à partir de zéro, quand
+    /// `scarce(n, k)`.
+    fn short_of_memory(film: &[Frame], scarce: impl Fn(usize, usize) -> bool + Send + Sync + 'static) -> Hosted {
+        let p = settings(&[("Preset", "Draft")]);
+        let reach = Reach::measure(FILM, film.len(), &p).unwrap();
+        let shelf = Arc::new(Shelf { format: FILM, len: film.len(), frames: Mutex::default() });
+        let source = Clip { fmt: FILM, fps: (25, 1), node: shelf.clone() };
+        let (scarce, built) = (Arc::new(scarce), AtomicUsize::new(0));
+        let build = move || {
+            let (out, scarce, k) = (build(&source, &p)?, scarce.clone(), built.fetch_add(1, Ordering::Relaxed));
+            Ok(Clip::new(out.fmt, out.fps, out.len(), move |n| {
+                if scarce(n, k) {
+                    resume_unwind(Box::new(NO_ROOM));
+                }
+                Frame::clone(&out.get(n))
+            }))
+        };
+        Hosted::built_by(Box::new(build), shelf, reach).unwrap()
+    }
+
+    /// Quand la mémoire manque, la chaîne s'allège jusqu'à ce qu'elle tienne, et les images sont les mêmes.
+    #[test]
+    fn a_chain_short_of_memory_takes_a_smaller_lead() {
+        let film = film(28);
+        let expected = whole(&film, &settings(&[("Preset", "Draft")]));
+        let play = |hosted: &Hosted| {
+            (0..expected.len()).for_each(|n| assert!(*ask(hosted, &film, n) == expected[n], "image {n}"));
+        };
+        // Deux chaînes échouent à l'image 10, la troisième passe.
+        let hosted = short_of_memory(&film, |n, k| k < 2 && n >= 10);
+        play(&hosted);
+        assert_eq!(hosted.ahead(), usual_requests() / 4);
+        // Elle ne manque qu'aux images d'avance : on finit par n'en plus prendre.
+        let hosted = short_of_memory(&film, |_, _| rayon::current_thread_index().is_some());
+        for _ in 0..100 {
+            play(&hosted);
+            if hosted.ahead() == 0 {
+                break;
+            }
+        }
+        assert_eq!(hosted.ahead(), 0);
+    }
+
+    /// Si elle manque même à l'image qu'on attend, l'hôte l'apprend. Et quand elle revient, le film reprend.
+    #[test]
+    fn a_host_is_told_when_memory_runs_out() {
+        let film = film(12);
+        let gone = Arc::new(AtomicBool::new(true));
+        let scarce = gone.clone();
+        let hosted = short_of_memory(&film, move |_, _| scarce.load(Ordering::Relaxed));
+        let refused = hosted.render(&hosted.plan(6), |i| Ok(film[i].clone())).unwrap_err();
+        assert_eq!((refused, hosted.ahead()), (format!("frame 6: {NO_ROOM}"), 0));
+        gone.store(false, Ordering::Relaxed);
+        assert!(*ask(&hosted, &film, 6) == whole(&film, &settings(&[("Preset", "Draft")]))[6]);
     }
 
     /// L'hôte n'a pas pu donner une image : il le sait, et la redonne quand on la lui redemande.
