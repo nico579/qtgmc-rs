@@ -373,10 +373,10 @@ d'images en vol, par défaut deux par fil d'exécution (24 au plus), et chaque f
 tranches d'images consécutives. Un fil qui a besoin d'une image intermédiaire qu'un autre est
 en train de calculer l'attend, sans rien faire d'autre. Plus le graphe est profond, plus deux
 tranches voisines partagent d'images intermédiaires, et plus ces attentes coûtent.
-`SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils,
-`--requests 16` fait passer SourceMatch=3 de 6,7 s à 5,3 s sur 100 images du match de football,
-mais demande deux fois plus de mémoire, 640 Mo au lieu de 300. Les autres réglages n'y gagnent
-rien : la valeur par défaut reste donc deux par fil.
+`SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils, `--requests 16`
+fait passer `SourceMatch=3` de 9,9 s à 7,4 s sur 100 images du match de football, pour 160 Mo de
+mémoire au lieu de 124. Les autres réglages n'y gagnent rien : la valeur par défaut reste donc deux
+par fil.
 
 ## Selon le processeur
 

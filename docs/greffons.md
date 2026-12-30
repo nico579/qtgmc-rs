@@ -33,6 +33,71 @@ ailleurs, le pari est perdu : ce qui était lancé s'arrête, et l'avance ne rep
 film se remet à défiler. Quel que soit l'ordre des demandes, les images sont les mêmes ; seul le
 temps change.
 
+## La mémoire, et le 4K
+
+Un greffon vit dans la mémoire d'un autre. S'il en prend trop, ce n'est pas lui qui tombe, c'est son
+hôte, avec le travail en cours. C'est arrivé : un lecteur de doom9 posa la 0.5.0 sur un film 4K,
+dans DaVinci Resolve, et Resolve se ferma. Une image y pèse vingt fois celle d'une cassette, et Rust
+arrête net un programme à qui la mémoire manque.
+
+Le greffon s'en garde maintenant de trois façons. D'abord, il ne garde que ce qui servira encore.
+Chaque étape du calcul rend un résultat [à son dernier
+usage](pipeline-qtgmc.md#ce-que-garde-chaque-étape), au lieu d'en tenir toujours le même nombre.
+
+Ensuite, il règle son avance sur la machine. Toutes ses chaînes ensemble visent le quart de la
+mémoire, la part que s'accorde aussi AviSynth+. Une cassette n'y perd rien ; en 4K, sur une machine
+de 16 Go, il ne mène plus que quelques images de front.
+
+Enfin, sous Windows, il regarde avant de prendre un bloc ce qui resterait ensuite, et laisse
+toujours 256 Mo à son hôte. S'il n'y a pas assez, il oublie tout, mène moitié moins d'images de
+front, et recommence celle qu'on attend ; puis moitié moins encore, jusqu'à n'en plus mener qu'une.
+Il y perd du temps, mais pas un octet ne change. Au-delà, il renonce à l'image, dit pourquoi, et
+l'hôte garde la main. Linux et macOS, eux, accordent volontiers une mémoire qu'ils n'ont pas : c'est
+en écrivant dans un bloc qu'on découvre qu'il manquait. On s'y tient aux deux premières précautions.
+
+Pour en juger, nous avons écrit un petit hôte, qui demande comme Resolve des images en nombres à
+virgule, à la cadence de la source, une à la fois ou dix. Le voici sur une machine de GitHub, avec
+quatre fils et 16 Go, le greffon calculant en 16 bits. La mémoire est celle de l'hôte et du greffon
+ensemble :
+
+| Le film | Demandes à la fois | la 0.5.0 | maintenant |
+|---|---|---|---|
+| 60 images de 1080i | 1 | 8,1 s et 2,6 Go | 7,2 s et 1,1 Go |
+| | 10 | 9,4 s et 4,2 Go | 6,8 s et 1,7 Go |
+| 30 images de 4K | 1 | 18,1 s et 9,7 Go | 13,5 s et 3,3 Go |
+| | 10 | l'hôte tombe | 13,5 s et 5,6 Go |
+
+Puis nous avons pris la mémoire de cette machine, jusqu'à n'en laisser que 700 Mo, et remis le
+greffon au travail sur les mêmes films, en relevant à chaque milliseconde ce qui restait : 254 Mo au
+plus bas, car les autres programmes bougent un peu, et toutes les images étaient justes.
+
+### Plusieurs images à la fois
+
+VapourSynth demande autant d'images que la machine a de fils, et elles arrivent dans le désordre.
+Celle du fond attend encore sa source que d'autres, dix rangs plus loin, sont déjà finies. Si les
+étapes ne regardaient que ces dernières, elles oublieraient ce qu'il faut à la première. Il faudrait
+le refaire, donc refaire d'abord ce dont il vient, et de proche en proche tout ce qui précède. Le
+greffon note donc chaque image, depuis sa demande jusqu'à sa fin, et les étapes gardent ce qui sert
+de la première à la dernière.
+
+Deux autres habitudes d'un hôte coûtaient cher. Un filtre placé après nous ne garde parfois qu'une
+image sur deux, comme `SelectEven()` ; l'avance calculait aussi les autres, que personne ne voulait.
+Elle suit maintenant son pas. Et un script peut montrer ensemble deux endroits du même clip : à
+chaque demande, l'un faisait oublier l'autre. Ils ont maintenant chacun leur chaîne.
+
+Voici ce qu'il en coûtait, et ce qu'il en coûte, pour 120 images du match de football de
+[`verification.md`](verification.md) dans VapourSynth, avec `Slower` : d'abord sur les quatre fils
+de notre portable, puis quand on lui en fait mener douze. Les images sont toujours les mêmes.
+
+| | 4 fils, 0.5.0 | maintenant | 12 fils, 0.5.0 | maintenant |
+|---|---|---|---|---|
+| le film d'un bout à l'autre | 4,4 s | 4,4 s | 5,4 s | 4,8 s |
+| une image rendue sur deux | 4,8 s | 4,8 s | 7,1 s | 4,7 s |
+| à la cadence de la source (`FPSDivisor=2`) | 5,4 s | 4,6 s | 28,5 s | 4,7 s |
+| deux endroits ensemble | 41,7 s | 6,5 s | 77,0 s | 5,7 s |
+
+La mémoire, elle, est partout divisée par deux ou par trois.
+
 ## AviSynth+ et VapourSynth
 
 QTGMC est né chez le premier, et le second l'a adopté. La traduction y est presque mot à mot.
@@ -140,31 +205,20 @@ rapports.
 
 La mémoire, ensuite. Des adresses de 32 bits ne désignent que 4 Go, et Windows en garde d'ordinaire
 la moitié. VirtualDub, son codec, ses autres filtres et le nôtre se partagent les 2 Go qui restent.
-Une cassette n'en demande que le dixième avec `Slower`, le cinquième avec `Placebo`. Mais une image
-de 1080i pèse cinq fois plus, et la place peut manquer.
+Une cassette n'en demande que le vingtième avec `Slower`, et moins du dixième avec `Placebo`. Mais
+une image de 1080i pèse cinq fois plus, et la place peut manquer.
 
-Rust arrête net un programme à qui la mémoire manque. VirtualDub serait parti avec nous, en
-emportant le travail en cours. Le greffon regarde donc, avant de prendre un bloc, combien d'adresses
-resteraient libres, et en laisse toujours 256 Mo à son hôte, qui ne saurait peut-être pas s'en
-passer. S'il n'y en a pas assez, il se fait plus petit. D'ordinaire il mène plusieurs images de
-front, et chaque étape garde ses derniers résultats pour ne pas les refaire. Il en mène alors moitié
-moins, garde moins de résultats, et recommence l'image ; puis moitié moins encore s'il le faut,
-jusqu'à n'en plus mener qu'une. Ce qu'il n'a pas gardé, il le recalcule : il y perd du temps, mais
-pas un octet ne change.
+C'est donc ici que les précautions de [plus haut](#la-mémoire-et-le-4k) servent le plus, celle des
+256 Mo surtout ; ce sont alors des adresses qu'on laisse à l'hôte. Dans un AviSynth+ tenu dans 2 Go,
+le 1080i passe ainsi avec tous les préréglages, `Placebo` compris, sur 8 bits et sur 10 bits en
+4:2:0. En 4:2:2 au-delà de 8 bits, il passe jusqu'à `Very Slow` ; `Placebo` y demande trop, de même
+que `SourceMatch=3` avec `Lossless=2`. Près de la limite, le temps s'en ressent : ce `Very Slow`
+prend de 20 à 60 % de temps en plus qu'en 64 bits, selon le nombre de fils.
 
-Voici jusqu'où l'on va ainsi en 1080i, dans un AviSynth+ tenu dans 2 Go :
-
-| la vidéo | le préréglage le plus lent qui passe |
-|---|---|
-| 8 bits, en 4:2:0 ou en 4:2:2 | `Very Slow` |
-| 10 bits, en 4:2:0 | `Slower` |
-| 10 ou 16 bits, en 4:2:2 | `Slow` |
-
-`Placebo` et `SourceMatch=3` en demandent davantage. Près de la limite, le temps s'en ressent : sur
-10 bits, `Slower` prend moitié plus de temps qu'en 64 bits. Au-delà, le greffon renonce à l'image et
-dit pourquoi, et l'hôte garde la main. Qu'on lui rende de la place, et il reprend où il en était,
-avec les bonnes images. Pour l'éprouver, nous avons réservé dans VirtualDub2 des adresses sans rien
-y mettre, de plus en plus : sur une cassette, il a fallu en prendre 1,5 Go pour qu'il refuse.
+Au-delà, le greffon renonce à l'image et dit pourquoi, et l'hôte garde la main. Qu'on lui rende de
+la place, et il reprend où il en était, avec les bonnes images. Pour l'éprouver, nous avons réservé
+dans VirtualDub2 des adresses sans rien y mettre, de plus en plus : sur une cassette, il a fallu en
+prendre 1,5 Go pour qu'il refuse.
 
 ## Les logiciels de montage
 

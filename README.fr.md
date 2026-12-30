@@ -358,9 +358,9 @@ ligne où écrire les autres.
 11, comme au programme. Les images sont les mêmes, à l'octet près. Mais si vous avez le choix,
 préférez les 64 bits. En 32, le processeur ne prête à un programme que la moitié de ses registres,
 et QTGMC va aux quatre cinquièmes de sa vitesse. Et tout doit tenir dans 2 Go : c'est bien assez
-pour une cassette, assez pour du 1080i sur 8 bits avec tous les préréglages sauf `Placebo`, parfois
-trop peu pour du 1080i sur 10 bits. Quand la place manque, le greffon prend plus de temps ; s'il n'y
-arrive toujours pas, il le dit, et votre programme garde la main.
+pour une cassette, et assez pour du 1080i avec tous les préréglages sauf un, `Placebo` en 4:2:2
+au-delà de 8 bits. Quand la place manque, le greffon prend plus de temps ; s'il n'y arrive toujours
+pas, il le dit, et votre programme garde la main.
 
 **Dans un logiciel de montage** qui accepte les effets OpenFX, rangez le dossier `QTGMC.ofx.bundle`
 là où il les cherche :

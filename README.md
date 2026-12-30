@@ -344,11 +344,11 @@ the frame rate by itself; its dialog has the usual settings, and a line for the 
 
 **If your VirtualDub2 or your AviSynth+ is a 32-bit one**, take the archive `windows-x86` instead:
 `qtgmc.vdf` then goes in `plugins32`, and `qtgmc_rs.dll` in `plugins+`. It needs Windows 10 or 11,
-as the program does. The frames are the same, byte for byte. But if you have the choice, prefer 64
-bits. In 32, the processor lends a program only half of its registers, and QTGMC runs at four fifths
-of its speed. And everything has to fit in 2 GB: plenty for a tape, enough for 1080i in 8 bits with
-every preset but `Placebo`, sometimes too little for 1080i in 10 bits. When room runs short, the
-plugin takes more time; if it still cannot manage, it says so, and your program carries on.
+as the program does. The frames are the same, byte for byte. But if you have the choice, prefer
+64 bits. In 32, the processor lends a program only half of its registers, and QTGMC runs at four
+fifths of its speed. And everything has to fit in 2 GB: plenty for a tape, and enough for 1080i with
+every preset but one, `Placebo` in 4:2:2 beyond 8 bits. When room runs short, the plugin takes more
+time; if it still cannot manage, it says so, and your program carries on.
 
 **In a video editor** that takes OpenFX effects, put the folder `QTGMC.ofx.bundle` where the editor
 looks for them:
