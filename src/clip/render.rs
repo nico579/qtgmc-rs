@@ -52,8 +52,8 @@ pub fn affordable_requests(format: &Format, divisor: usize, share: u64) -> usize
 /// deux fois plus si l'on n'en rend qu'une sur deux, car elles s'étalent sur deux fois plus de film. C'est selon le
 /// préréglage : la moitié pour Faster, une fois et demie autant pour Placebo (`docs/pipeline-qtgmc.md`). La part qu'on
 /// s'accorde laisse de quoi se tromper d'autant.
-fn within(budget: u64, frame: usize, divisor: usize) -> usize {
-    let frames = budget / frame.max(1) as u64;
+fn within(budget: u64, frame: u64, divisor: usize) -> usize {
+    let frames = budget / frame.max(1);
     usize::try_from(frames.saturating_sub(130) / (15 * divisor.max(1) as u64)).unwrap_or(usize::MAX)
 }
 

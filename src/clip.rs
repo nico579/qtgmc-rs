@@ -44,8 +44,9 @@ impl Format {
     }
 
     /// Combien d'octets pèse une image.
-    pub fn bytes(&self) -> usize {
-        (0..self.planes).map(|i| self.plane_dims(i)).map(|(w, h)| w * h).sum::<usize>() * self.depth.bytes()
+    pub fn bytes(&self) -> u64 {
+        let pixels = |(w, h)| w as u64 * h as u64;
+        (0..self.planes).map(|i| pixels(self.plane_dims(i))).sum::<u64>() * self.depth.bytes() as u64
     }
 
     pub fn is_gray(&self) -> bool {
