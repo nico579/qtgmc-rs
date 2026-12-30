@@ -767,7 +767,8 @@ mod tests {
             if n == 20 {
                 assert_eq!((asked[0], asked[1..].to_vec()), (own.start, own.collect()));
             } else {
-                assert_eq!((asked, plan.sources.end > own.end + 1), (vec![own.end], lead > 1));
+                // Trois images d'avance ou plus en auraient réclamé une deuxième.
+                assert_eq!((asked, plan.sources.end > own.end + 1), (vec![own.end], usual_requests() / 2 > 2));
             }
         }
     }
