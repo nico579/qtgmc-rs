@@ -50,11 +50,11 @@ class Film:
     """A y4m film, in memory."""
 
     def __init__(self, path):
-        self.path = path
+        self.name = Path(path).name
         header, _, self.body = Path(path).read_bytes().partition(b"\n")
-        tags = {tag[:1]: tag[1:] for tag in header.decode().split()[1:]}
+        self.tags = tags = {tag[:1]: tag[1:] for tag in header.decode().split()[1:]}
         self.width, self.height = int(tags["W"]), int(tags["H"])
-        self.rate, self.fields = tuple(map(int, tags["F"].split(":"))), tags.get("I")
+        self.rate = tuple(map(int, tags["F"].split(":")))
         self.chroma, depth = tags["C"][:3], tags["C"][4:] if tags["C"][3:4] == "p" else ""
         self.bits = int(depth) if depth.isdigit() else 8  # 422p10, but also 420paldv
         # In bytes, and in lines.
@@ -65,6 +65,10 @@ class Film:
 
     def __len__(self):
         return len(self.body) // self.step
+
+    def y4m(self):
+        """The film as it was read, but for the tags that changed since."""
+        return " ".join(["YUV4MPEG2", *map("".join, self.tags.items())]).encode() + b"\n" + self.body
 
     def draw(self, n, planes):
         """Copies frame n to a host, which gives of each plane the address, and the way from a line to the next."""
@@ -96,7 +100,7 @@ class InVapourSynth:
             return frame
 
         clip = blank.std.ModifyFrame(blank, paint)
-        self.clip = clip.std.SetFieldBased(FIELDS.index(film.fields)) if film.fields else clip
+        self.clip = clip.std.SetFieldBased(FIELDS.index(film.tags["I"])) if "I" in film.tags else clip
 
     def frames(self, settings):
         for frame in self.core.qtgmc.QTGMC(self.clip, **settings).frames(close=True):
@@ -116,6 +120,9 @@ class InAviSynth:
         self.ends = itertools.cycle(["", ".Prefetch(4)"])
 
     def open(self, film):
+        # AviSynth knows which field of a clip comes first, but not whether there are fields at all. The plugin takes
+        # them for granted; let the film say the same to the program.
+        film.tags.setdefault("I", "t")
         self.host.show("film", film)
 
     def frames(self, settings):
@@ -145,8 +152,7 @@ def from_plugin(host, words):
 
 
 def from_program(program, film, words):
-    with open(film.path, "rb") as source:
-        run = subprocess.run([program, "-", "-", "TFF=True", *words], stdin=source, capture_output=True)
+    run = subprocess.run([program, "-", "-", "TFF=True", *words], input=film.y4m(), capture_output=True)
     if run.returncode:
         sys.exit(f"{' '.join(words)}: {run.stderr.decode()}")
     return run.stdout.partition(b"\n")[2]
@@ -173,7 +179,7 @@ def main():
             tried += 1
             if from_plugin(host, words) != from_program(program, film, words):
                 wrong += 1
-                print("DIFFERENT", Path(film.path).name, *words)
+                print("DIFFERENT", film.name, *words)
     host.close()
     print(f"{tried} outputs, {wrong} different from the program's")
     sys.exit(wrong > 0 or not tried)
