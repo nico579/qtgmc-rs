@@ -1,6 +1,6 @@
 [package]
 name = "qtgmc"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 license = "GPL-2.0-only"
 description = "The QTGMC deinterlacer (havsfunc r33), ported to Rust"
