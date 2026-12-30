@@ -163,9 +163,17 @@ toujours le cas. Le greffon n'y reconnut rien, crut avoir affaire à 16 bits, et
 10 bits qu'on lui donna, pas une image n'était juste. Le VirtualDub que jouent nos essais se
 trompait comme nous ; il dit maintenant ce que dit le vrai.
 
-Le VirtualDub d'origine entre par une porte plus ancienne, que connaît sa version 1.10. Il ne donne
-à ses filtres que des images de 8 bits : une capture de 10 bits y est réduite avant de nous arriver.
-Pour elle, mieux vaut VirtualDub2.
+Le VirtualDub d'origine entre par une porte plus ancienne. Il ne donne à ses filtres que des images
+de 8 bits : une capture de 10 bits y est réduite avant de nous arriver. Pour elle, mieux vaut
+VirtualDub2.
+
+Nous n'avions d'abord ouvert cette porte qu'à sa dernière version, la 1.10. Or un lecteur de
+VideoHelp [travaille avec la 1.9.11][videohelp], et il ne s'en fallait que d'un zéro. Pour laisser
+VirtualDub ranger à sa guise l'image que nous rendrons, on lui tend une distance nulle entre deux
+lignes. La 1.10 la met à zéro d'elle-même avant de nous appeler. La 1.9.11 nous donne celle de la
+source, mais elle comprend le zéro aussi bien : il suffisait de l'écrire.
+
+[videohelp]: https://forum.videohelp.com/threads/421641-New-tool-qtgmc-QTGMC-as-a-single-program
 
 Les deux portes n'existent que sous Windows.
 
@@ -443,8 +451,12 @@ plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. On a rogn
 morceau du film, mis deux QTGMC à la file, et fait passer les filtres sur plusieurs fils, ce que les
 préférences de VirtualDub permettent. Pas un pixel ne diffère. Le VirtualDub d'origine, dans sa
 version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat. VirtualDub2 les a
-repassés en 32 bits, sur 8 et 10 bits, en RGB, sur l'image rognée et avec deux QTGMC à la file ;
-l'original n'y a pas encore été essayé.
+repassés en 32 bits, sur 8 et 10 bits, en RGB, sur l'image rognée et avec deux QTGMC à la file.
+
+La 1.9.11 ne sait ranger ses réglages que dans le registre de Windows. Pour ne pas toucher à ceux
+de quelqu'un, on l'a essayée sur une machine de GitHub, que l'on jette ensuite, en 32 et en 64 bits,
+sur des films en 4:2:2 et en 4:2:0, débruités, rognés, ou d'une taille qui ne tombe pas rond. Là non
+plus, pas un pixel ne diffère. De l'original, il ne reste à essayer que la 1.10.4 de 32 bits.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le

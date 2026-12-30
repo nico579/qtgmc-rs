@@ -37,6 +37,7 @@ fn definition() -> &'static Definition {
         let module = (&raw mut found).cast();
         assert_eq!(FilterModModuleInit(module, &functions, version, oldest, modern, modern_oldest), 0);
         assert_eq!(versions, [VERSION, OLDEST, MODERN_VERSION, MODERN_OLDEST]);
+        assert!(versions[1] <= 15, "VirtualDub 1.9.11 s'arrête à la version 15 de l'interface");
         found.as_ref().expect("le greffon n'a pas donné de filtre")
     }
 }
@@ -208,10 +209,10 @@ impl Dub {
     fn offer(&self, format: i32, count: i64) -> (c_long, i32, [u32; 2], i64) {
         // SAFETY : des nombres et des adresses.
         let mut layouts: [Layout; 2] = unsafe { zeroed() };
+        // Comme le fait la 1.9.11 : l'image à rendre est d'abord rangée comme la source. Les suivantes mettent 0.
         for layout in &mut layouts {
-            (layout.w, layout.h, layout.format) = (W as i32, H as i32, format);
+            (layout.w, layout.h, layout.format, layout.pitch) = (W as i32, H as i32, format, 128);
         }
-        layouts[0].pitch = 128;
         let mut bitmaps = layouts.each_mut().map(|layout| {
             let mut bitmap: Bitmap = unsafe { zeroed() };
             (bitmap.rate, bitmap.count, bitmap.layout) = ([25, 1], count, layout);
@@ -222,7 +223,8 @@ impl Dub {
             ((*fa).src, (*fa).dst) = (src, dst);
             self.definition.param.unwrap()(fa, ff)
         });
-        assert_eq!((layouts[1].w, layouts[1].h, layouts[1].pitch), (W as i32, H as i32, 0));
+        let pitch = if answer < 0 { 128 } else { 0 };
+        assert_eq!((layouts[1].w, layouts[1].h, layouts[1].pitch), (W as i32, H as i32, pitch));
         (answer, layouts[1].format, bitmaps[1].rate, bitmaps[1].count)
     }
 

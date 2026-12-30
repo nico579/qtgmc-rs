@@ -348,12 +348,12 @@ La fonction s'appelle `QTGMC_rs` pour pouvoir voisiner avec le script d'origine.
 qu'on y touche, et `Prefetch` est inutile : le travail est déjà réparti entre les cœurs.
 
 **Dans VirtualDub**, sous Windows, rangez `qtgmc.vdf` dans le dossier `plugins64`, à côté du
-programme. Cela vaut pour VirtualDub2 et pour l'original, VirtualDub 1.10.4. QTGMC est alors dans la
-liste des filtres (*Video > Filters > Add*). Mettez-le en premier, avant tout ce qui recadre ou
-agrandit l'image. Il double de lui-même la cadence ; son dialogue a les réglages courants, et une
-ligne où écrire les autres.
+programme ; créez-le s'il n'y est pas. Cela vaut pour VirtualDub2 et pour l'original, VirtualDub
+1.9.11 ou 1.10.4. QTGMC est alors dans la liste des filtres (*Video > Filters > Add*). Mettez-le en
+premier, avant tout ce qui recadre ou agrandit l'image. Il double de lui-même la cadence ; son
+dialogue a les réglages courants, et une ligne où écrire les autres.
 
-**Si votre VirtualDub2 ou votre AviSynth+ est de 32 bits**, prenez plutôt l'archive `windows-x86` :
+**Si votre VirtualDub ou votre AviSynth+ est de 32 bits**, prenez plutôt l'archive `windows-x86` :
 `qtgmc.vdf` va alors dans `plugins32`, et `qtgmc_rs.dll` dans `plugins+`. Il lui faut Windows 10 ou
 11, comme au programme. Les images sont les mêmes, à l'octet près. Mais si vous avez le choix,
 préférez les 64 bits. En 32, le processeur ne prête à un programme que la moitié de ses registres,

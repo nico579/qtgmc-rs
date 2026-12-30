@@ -530,13 +530,16 @@ unsafe extern "C" fn param(fa: *mut Activation, _: *const Functions) -> c_long {
     let done = guarded(|| unsafe {
         let (src, dst) = (&*(*fa).src, &mut *(*fa).dst);
         let Some(film) = Film::of(src, &*src.layout) else { return Ok(NOT_SUPPORTED) };
+        // Que l'hôte range à sa guise l'image que nous rendrons. Depuis la 1.10, il nous tend déjà ce zéro ; avant, il
+        // nous tendait les distances de la source.
+        let layout = &mut *dst.layout;
+        layout.pitch = 0;
         // Un réglage impossible n'est pas la faute du format. On laisse passer la vidéo telle quelle, et `start` dira
         // ce qui ne va pas.
         if let Ok((_, chain)) = &instance(fa).decide(film).chain {
             let (format, fps, len) = chain.film();
             let rate = [fps.0, fps.1].map(u32::try_from);
             let [Ok(num), Ok(den)] = rate else { return Err("the frame rate is out of range".into()) };
-            let layout = &mut *dst.layout;
             (layout.w, layout.h) = (format.w as i32, format.h as i32);
             layout.format = progressive(layout.format);
             (dst.rate, dst.count) = ([num, den], if film.len < 0 { film.len } else { len as i64 });
