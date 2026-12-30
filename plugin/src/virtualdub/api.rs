@@ -34,10 +34,10 @@ pub(super) use method;
 /// Une fenêtre de Windows.
 pub type Window = *mut c_void;
 
-/// La version de l'interface qu'on suit, celle de VirtualDub2, et la plus ancienne dont on se contente : depuis la 16
-/// (VirtualDub 1.10), un filtre peut demander plusieurs images à la fois, et laisser l'hôte ranger les siennes.
+/// La version de l'interface qu'on suit, celle de VirtualDub2, et la plus ancienne dont on se contente, celle de
+/// VirtualDub 1.9.11 : un filtre y demande déjà plusieurs images à la fois, et peut laisser l'hôte ranger les siennes.
 pub const VERSION: c_int = 20;
-pub const OLDEST: c_int = 16;
+pub const OLDEST: c_int = 15;
 /// De même pour ce que VirtualDub2 y ajoute. Depuis la 2, il dit combien de bits comptent dans un pixel.
 pub const MODERN_VERSION: c_int = 6;
 pub const MODERN_OLDEST: c_int = 2;
