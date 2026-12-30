@@ -30,6 +30,7 @@ pub mod font;
 pub mod fused;
 pub mod havs;
 pub mod hosted;
+mod memory;
 pub mod mvtools;
 pub mod nnedi3;
 mod opencl;

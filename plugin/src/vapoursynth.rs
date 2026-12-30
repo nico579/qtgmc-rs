@@ -29,7 +29,7 @@ const fn version(major: c_int, minor: c_int) -> c_int {
 /// # Safety
 /// VapourSynth donne son propre greffon, et les fonctions pour l'inscrire.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn VapourSynthPluginInit2(plugin: *mut Plugin, api: *const PluginApi) {
+pub unsafe extern "system" fn VapourSynthPluginInit2(plugin: *mut Plugin, api: *const PluginApi) {
     crate::stay_loaded();
     let mut numbers = qtgmc::VERSION.split('.').map(|number| number.parse().unwrap_or(0));
     let ours = version(numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
@@ -65,7 +65,13 @@ fn arguments() -> String {
 }
 
 /// Un script appelle notre fonction.
-unsafe extern "C" fn create(arguments: *const Map, out: *mut Map, _: *mut c_void, core: *mut Core, api: *const Api) {
+unsafe extern "system" fn create(
+    arguments: *const Map,
+    out: *mut Map,
+    _: *mut c_void,
+    core: *mut Core,
+    api: *const Api,
+) {
     // SAFETY : VapourSynth garde sa table de fonctions tant qu'il vit, et nous n'y survivons pas.
     let api = unsafe { &*api };
     if let Err(text) = guarded(|| make(api, arguments, out, core)) {
@@ -269,7 +275,13 @@ impl<P: Pixel> Filter<P> {
     }
 
     /// L'image que promet `plan`, dans la mémoire de VapourSynth.
-    fn render(&self, n: usize, plan: &Plan, context: *mut Context, core: *mut Core) -> Result<*const Picture, String> {
+    fn render(
+        &self,
+        n: usize,
+        plan: &Plan<P>,
+        context: *mut Context,
+        core: *mut Core,
+    ) -> Result<*const Picture, String> {
         let api = self.source.api;
         let frame = self.hosted.render(plan, |n| self.copy(n, context))?;
         let origin = self.ask(self.hosted.origin(n), context)?;
@@ -297,7 +309,7 @@ impl<P: Pixel> Filter<P> {
     }
 }
 
-unsafe extern "C" fn get_frame<P: Pixel>(
+unsafe extern "system" fn get_frame<P: Pixel>(
     n: c_int,
     reason: c_int,
     instance: *mut c_void,
@@ -321,7 +333,7 @@ unsafe extern "C" fn get_frame<P: Pixel>(
             return null_mut();
         }
         // Tout est là, ou bien la source a échoué : le plan a servi dans les deux cas.
-        let plan = (!(*frame_data).is_null()).then(|| Box::<Plan>::from_raw((*frame_data).cast()));
+        let plan = (!(*frame_data).is_null()).then(|| Box::<Plan<P>>::from_raw((*frame_data).cast()));
         *frame_data = null_mut();
         let Some(plan) = plan.filter(|_| reason == ALL_FRAMES_READY) else { return null_mut() };
         guarded(|| filter.render(n, &plan, context, core)).unwrap_or_else(|text| {
@@ -331,6 +343,6 @@ unsafe extern "C" fn get_frame<P: Pixel>(
     }
 }
 
-unsafe extern "C" fn free<P: Pixel>(instance: *mut c_void, _: *mut Core, _: *const Api) {
+unsafe extern "system" fn free<P: Pixel>(instance: *mut c_void, _: *mut Core, _: *const Api) {
     unsafe { drop(Box::<Filter<P>>::from_raw(instance.cast())) }
 }

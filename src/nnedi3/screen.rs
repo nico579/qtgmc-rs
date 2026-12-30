@@ -7,7 +7,7 @@
 //!
 //! L'ancien trieur (pscrn=1) donne à chaque pixel sa propre fenêtre, avec une couche de plus.
 
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use super::kernels;
 use super::arith::{elliott, sum8};
 use super::rows::MARGIN;
@@ -43,7 +43,7 @@ impl Screener {
         match self {
             Screener::None => easy.fill(0),
             Screener::Old(p) => p.row::<F>(rows, easy),
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
             // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
             Screener::New(p) if F::HARDWARE => unsafe { kernels::screen_row(p, rows, easy) },
             Screener::New(p) => p.row::<F>(rows, easy),
@@ -193,12 +193,12 @@ impl Old {
 /// L'ancien trieur, avec l'instruction du processeur et sans elle : les mêmes nombres, au dernier bit près. On
 /// compare ce que rend la dernière couche, et non les verdicts : une erreur d'arrondi n'en renverse qu'un
 /// sur quelques centaines de milliers.
-#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(test, any(target_feature = "sse2", target_arch = "aarch64")))]
 #[test]
 fn old_screener_matches_base() {
     use crate::fma::{HwFma, SoftFma};
 
-    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,fma"))]
+    #[cfg_attr(target_feature = "sse2", target_feature(enable = "avx2,fma"))]
     fn fast(p: &Old, rows: &[&[f32]; 4], x: usize) -> [[f32; 8]; 4] {
         p.outputs::<HwFma>(rows, x)
     }
@@ -224,7 +224,7 @@ fn old_screener_matches_base() {
 
 /// Le noyau du processeur contre le code de base, à toutes les largeurs, dont celles qui finissent
 /// au milieu d'un registre.
-#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(all(test, any(target_feature = "sse2", target_arch = "aarch64")))]
 #[test]
 fn kernel_matches_base() {
     use crate::fma::SoftFma;

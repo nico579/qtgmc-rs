@@ -13,11 +13,11 @@
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod x86;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use x86 as kernels;
 
 #[cfg(target_arch = "aarch64")]
@@ -264,9 +264,9 @@ pub(super) struct Adder<P: Pixel> {
 
 impl<P: Pixel> Adder<P> {
     pub(super) fn new(g: &Grid) -> Self {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         let kernel: Option<AddBlock> = if kernels::handles(g.bsx) { Some(kernels::add_block) } else { None };
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
         let kernel: Option<AddBlock> = None;
         let area = g.bsx * g.bsy;
         Adder {
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn blocks_match_mvtools() {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         matches_mvtools::<u8>(8, kernels::handles, kernels::add_block);
         matches_mvtools::<u8>(8, |_| true, by_base);
         matches_mvtools::<u16>(10, |_| true, by_base);

@@ -236,9 +236,10 @@ NNEDI3 ou par un débruiteur, qui demandent au processeur des inverses approché
 chiffres de ces inverses changent d'un fabricant à l'autre (voir
 [plus bas](#selon-le-processeur)).
 
-GitHub refait ces essais à chaque changement du code, sur cinq sortes de machines : Windows, Linux et
-macOS, à processeur Intel ou AMD comme à processeur ARM. Le programme de chaque archive y passe à son
-tour avant d'être publié. Les deux recettes sont dans `.github/workflows/`.
+GitHub refait ces essais à chaque changement du code, sur cinq sortes de machines : Windows, Linux
+et macOS, à processeur Intel ou AMD comme à processeur ARM. Il les refait une sixième fois en 32
+bits, sous Windows. Le programme de chaque archive y passe à son tour avant d'être publié. Les deux
+recettes sont dans `.github/workflows/`.
 
     cargo clippy --release --all-targets
 
@@ -372,10 +373,10 @@ d'images en vol, par défaut deux par fil d'exécution (24 au plus), et chaque f
 tranches d'images consécutives. Un fil qui a besoin d'une image intermédiaire qu'un autre est
 en train de calculer l'attend, sans rien faire d'autre. Plus le graphe est profond, plus deux
 tranches voisines partagent d'images intermédiaires, et plus ces attentes coûtent.
-`SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils,
-`--requests 16` fait passer SourceMatch=3 de 6,7 s à 5,3 s sur 100 images du match de football,
-mais demande deux fois plus de mémoire, 640 Mo au lieu de 300. Les autres réglages n'y gagnent
-rien : la valeur par défaut reste donc deux par fil.
+`SourceMatch` 2 et 3 gagnent donc à des tranches plus longues : sur quatre fils, `--requests 16`
+fait passer `SourceMatch=3` de 9,9 s à 7,4 s sur 100 images du match de football, pour 160 Mo de
+mémoire au lieu de 124. Les autres réglages n'y gagnent rien : la valeur par défaut reste donc deux
+par fil.
 
 ## Selon le processeur
 
@@ -407,6 +408,11 @@ sur le modèle de l'attribut `target_clones` de GCC). Rust ne contracte jamais a
 ne réassocie pas les sommes flottantes : les deux exemplaires rendent les mêmes octets, ce que
 confirme une vidéo traitée par les chemins de base, et un processeur sans AVX2 n'y perd que de
 la vitesse.
+
+En 32 bits, sous Windows, ce sont les mêmes noyaux et les mêmes octets : on l'a vérifié contre la
+version de 64 bits avec tous les réglages de `tools/cases`, 456 en tout, sur 8, 10 et 16 bits. Un
+seul noyau s'écrit autrement, la somme des produits de NNEDI3, faute de registres :
+[`greffons.md`](greffons.md#en-32-bits) dit pourquoi, et ce qu'il en coûte.
 
 Au-delà de 8 bits, un pixel occupe deux octets, et ce sont d'autres instructions qui en font la
 somme ou la différence. Les étapes les plus lourdes ont donc leurs noyaux pour lui aussi, en AVX2

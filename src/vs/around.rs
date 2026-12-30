@@ -8,11 +8,11 @@ use crate::pixel::{Pixel, Wide};
 use crate::plane::{Plane, nearest};
 use crate::simd::multiversion;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 pub(crate) mod avx2;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -80,7 +80,7 @@ fn mean16<P: Pixel>(sum: P::Wide) -> P {
 
 /// Une ligne de `conv121`, sans ses deux pixels de bord.
 fn conv121_inner<P: Pixel>(rows: [&[P]; 3], sums: &mut [P::Wide], out: &mut [P]) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(rows), Some(sums), Some(out)) = (P::bytes(rows), P::Wide::shorts_mut(sums), P::bytes_mut(out))
         && out.len() > 2
         && kernels::handles(out.len() - 2)

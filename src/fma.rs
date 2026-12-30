@@ -125,7 +125,7 @@ mod tests {
     /// au hasard, et sur des cas où le produit et la somme se compensent presque.
     #[test]
     fn fma_soft_rounds_once() {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("fma") {
             #[target_feature(enable = "fma")]
             fn hw(a: f32, b: f32, c: f32) -> f32 {

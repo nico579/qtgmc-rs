@@ -1,28 +1,19 @@
-//! Une étape du calcul : elle produit ses résultats à la demande, et garde les derniers.
+//! Une étape du calcul : elle produit ses résultats à la demande, et garde ceux qu'on lui redemandera.
 //!
-//! C'est qu'on les lui redemandera. Une moyenne de cinq images relit chacune d'elles cinq fois, et
-//! plusieurs étapes partent souvent de la même. Sans mémoire, tout se referait à chaque demande, et le
-//! travail des étapes d'avant avec lui.
+//! Une moyenne de cinq images relit chacune d'elles cinq fois, et plusieurs étapes partent souvent de la
+//! même. Sans mémoire, tout se referait à chaque demande, et le travail des étapes d'avant avec lui.
+//!
+//! Avec trop de mémoire, c'est elle qui manque. Une étape rend donc un résultat à son dernier usage : une
+//! répétition lui a dit combien de fois on le demanderait (`uses`).
 //!
 //! Quand deux fils demandent ensemble le même résultat, un seul le calcule, et l'autre attend.
 
-use super::{profile, usual_requests};
-use std::collections::{BTreeMap, BTreeSet};
+use super::profile;
+use super::uses::{Known, known};
+use std::collections::BTreeMap;
 use std::panic::Location;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, OnceLock};
-
-/// Combien de résultats garde une étape, au moins et au plus.
-///
-/// Elle en garde d'abord autant qu'on mène d'images de front, car chacune en est à un autre point du calcul,
-/// mais huit au moins, car toutes regardent leurs voisines. S'il en faut davantage, elle l'apprend : quand on
-/// lui redemande un résultat qu'elle vient d'oublier, elle en garde désormais assez pour que cela n'arrive
-/// plus. Les caches de VapourSynth grandissent de même.
-///
-/// Vingt-quatre suffisent aux fenêtres de QTGMC, quatre images au plus de part et d'autre, même quand 24
-/// images se calculent à la fois : en garder 36 n'accélère rien, et prend moitié plus de mémoire
-/// (`docs/arm.md`).
-const LEAST: usize = 8;
-const MOST: usize = 24;
 
 /// Une suite de résultats qu'on demande par leur rang : des images, des vecteurs, des pyramides.
 pub trait Source<T>: Send + Sync {
@@ -46,56 +37,57 @@ pub fn node<T: Send + Sync + 'static>(
     len: usize,
     compute: impl Fn(usize) -> T + Send + Sync + 'static,
 ) -> Node<T> {
-    let room = usual_requests().clamp(LEAST, MOST);
-    Arc::new(Computed { len, compute, kept: Mutex::new(Kept::new(room)), site: Location::caller() })
+    let site = Location::caller();
+    Arc::new(Computed::new(known(site, len), len, compute, site))
+}
+
+/// Une étape qui garde les images en cours et `more` autres, si souvent qu'on les ait demandées.
+#[track_caller]
+pub fn keeping<T: Send + Sync + 'static>(
+    more: usize,
+    span: &Arc<AtomicUsize>,
+    len: usize,
+    compute: impl Fn(usize) -> T + Send + Sync + 'static,
+) -> Node<T> {
+    Arc::new(Computed::new(Known::last(more, span.clone()), len, compute, Location::caller()))
 }
 
 struct Computed<T, F> {
     len: usize,
     compute: F,
+    known: Known,
     kept: Mutex<Kept<T>>,
     /// La ligne qui a créé l'étape, pour le relevé des temps.
     site: &'static Location<'static>,
 }
 
+impl<T, F> Computed<T, F> {
+    fn new(known: Known, len: usize, compute: F, site: &'static Location<'static>) -> Self {
+        Computed { len, compute, known, kept: Mutex::new(Kept(BTreeMap::new())), site }
+    }
+}
+
 /// La place d'un résultat, vide tant qu'un fil le calcule.
 type Place<T> = Arc<OnceLock<Arc<T>>>;
 
-/// Ce qu'une étape garde de ses derniers résultats.
-struct Kept<T> {
-    places: BTreeMap<usize, Place<T>>,
-    /// Les rangs de ceux qu'elle vient d'oublier.
-    forgotten: BTreeSet<usize>,
-    /// Combien elle en garde.
-    room: usize,
-}
+/// Les résultats que garde une étape : leurs places, et combien de fois on les a déjà demandées.
+struct Kept<T>(BTreeMap<usize, (Place<T>, usize)>);
 
 impl<T> Kept<T> {
-    fn new(room: usize) -> Self {
-        Kept { places: BTreeMap::new(), forgotten: BTreeSet::new(), room }
-    }
-
-    /// La place du résultat `n`, prise au besoin sur les plus anciens : le rendu avance dans le temps,
-    /// et ne revient guère en arrière. Sauf chez un hôte qui joue le film à l'envers : `n` est alors le
-    /// plus ancien, et c'est par l'autre bout qu'on oublie, avec un peu de retard.
-    fn place(&mut self, n: usize) -> Place<T> {
-        if let Some(place) = self.places.get(&n) {
-            return place.clone();
+    /// La place du résultat `n`, qu'on demande d'ordinaire `usual` fois. À son dernier usage, on ne la garde pas : ceux
+    /// qui l'ont demandée la tiennent, et le résultat s'en va avec eux.
+    ///
+    /// Ceux qui servent encore sont à `room` rangs de lui, au plus. Les autres, on ne les a pas demandés autant que
+    /// d'habitude : à un changement de plan, on regarde moins loin. Le film est passé, ils ne serviront plus.
+    fn place(&mut self, n: usize, usual: usize, room: usize) -> Place<T> {
+        let places = &mut self.0;
+        let (place, asked) = places.entry(n).or_default();
+        *asked += 1;
+        let (place, last) = (place.clone(), *asked >= usual);
+        if last {
+            places.remove(&n);
         }
-        if self.forgotten.contains(&n) {
-            // Il serait encore là, si l'on avait gardé tous ceux qui l'ont suivi.
-            let needed = self.places.range(n..).count() + self.forgotten.range(n..).count();
-            self.room = needed.clamp(self.room, MOST);
-        }
-        let place = Place::default();
-        self.places.insert(n, place.clone());
-        while self.places.len() > self.room && self.places.first_key_value().is_some_and(|(&first, _)| first != n) {
-            self.forgotten.extend(self.places.pop_first().map(|(k, _)| k));
-        }
-        while self.places.len() > 2 * self.room {
-            self.forgotten.extend(self.places.pop_last().map(|(k, _)| k));
-        }
-        self.forgotten.retain(|&k| k != n && k.abs_diff(n) <= MOST);
+        places.retain(|&kept, _| kept.abs_diff(n) <= room);
         place
     }
 }
@@ -108,9 +100,17 @@ impl<T: Send + Sync, F: Fn(usize) -> T + Send + Sync> Source<T> for Computed<T, 
     fn get(&self, n: usize) -> Arc<T> {
         assert!(self.len > 0, "clip vide");
         let n = n.min(self.len - 1);
-        let place = self.kept.lock().unwrap().place(n);
+        if let Some(tally) = &self.known.tally {
+            tally.lock().unwrap().note(n);
+        }
+        // Les étapes qui regardent au-delà du film retombent sur l'un de ses deux bouts, et le demandent une fois de
+        // plus qu'un autre.
+        let at_an_end = n == 0 || n == self.len - 1;
+        let usual = if at_an_end { usize::MAX } else { self.known.usual(n) };
+        let place = self.kept.lock().unwrap().place(n, usual, self.known.room());
         let compute = || Arc::new((self.compute)(n));
-        if profile::enabled() {
+        // Le temps d'une répétition n'est pas celui du film.
+        if self.known.tally.is_none() && profile::enabled() {
             profile::timed(self.site, &place, compute).clone()
         } else {
             place.get_or_init(compute).clone()
@@ -134,60 +134,53 @@ impl<T: Send + Sync> Source<T> for Stored<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
-    /// Une étape de `len` résultats, chacun le double de son rang, et combien elle en a calculé. Elle commence par
-    /// en garder huit, sur toutes les machines.
-    fn doubles(len: usize) -> (Computed<usize, impl Fn(usize) -> usize>, Arc<AtomicUsize>) {
+    /// Une étape dont chaque résultat est le double de son rang, et combien elle en a calculé.
+    fn doubles(asked: &[usize], room: usize) -> (Computed<usize, impl Fn(usize) -> usize>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let compute = move |n: usize| (counter.fetch_add(1, Ordering::SeqCst), 2 * n).1;
-        (Computed { len, compute, kept: Mutex::new(Kept::new(LEAST)), site: Location::caller() }, calls)
+        (Computed::new(Known::with(asked.into(), room, 0, Arc::default()), 100, compute, Location::caller()), calls)
     }
 
-    #[test]
-    fn results_are_computed_once_and_the_oldest_forgotten() {
-        let (step, calls) = doubles(100);
-        for n in 0..LEAST + 2 {
-            assert_eq!([*step.get(n), *step.get(n)], [2 * n; 2]);
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 2);
-        step.get(2);
-        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 2, "le troisième résultat est encore là");
-        step.get(0);
-        assert_eq!(calls.load(Ordering::SeqCst), LEAST + 3, "le premier a été oublié");
+    fn held<T, F>(step: &Computed<T, F>) -> Vec<usize> {
+        step.kept.lock().unwrap().0.keys().copied().collect()
     }
 
-    /// On relit chaque résultat quand les `window` suivants sont faits.
+    /// Une fenêtre de cinq : chaque résultat est demandé cinq fois, calculé une seule, et rendu à la cinquième.
     #[test]
-    fn a_step_learns_how_many_results_to_keep() {
-        for window in [LEAST - 1, LEAST, 13, MOST - 1, MOST + 6] {
-            let (step, calls) = doubles(500);
-            for n in 0..500 {
-                step.get(n);
-                if n >= window {
-                    assert_eq!(*step.get(n - window), 2 * (n - window));
-                }
+    fn a_result_goes_at_its_last_use() {
+        let (step, calls) = doubles(&[5], 5);
+        for n in 0..100_usize {
+            for near in n.saturating_sub(2)..n + 3 {
+                assert_eq!(*step.get(near), 2 * near.min(99));
             }
-            let (again, kept) = (calls.load(Ordering::SeqCst) - 500, step.kept.lock().unwrap());
-            if window < MOST {
-                // Une seule leçon suffit. Restent à refaire ceux qu'on avait oubliés avant elle.
-                assert_eq!((kept.room, again), (window + 1, (window + 1).saturating_sub(LEAST)));
-            } else {
-                // Une fenêtre trop large pour elle lui fait tout refaire, sans emplir la mémoire.
-                assert!(kept.places.len() <= MOST + 1 && kept.forgotten.len() <= 2 * MOST + 1);
-            }
+            let still: Vec<_> = held(&step).into_iter().filter(|&k| k > 1 && k < 98).collect();
+            assert_eq!(still, (n.saturating_sub(1).max(2)..(n + 3).min(98)).collect::<Vec<_>>(), "après l'image {n}");
         }
+        assert_eq!(calls.load(Ordering::SeqCst), 100);
     }
 
-    /// Joué à l'envers, un film n'emplit pas la mémoire, et l'étape n'en calcule pas davantage.
+    /// Quand on ne sait pas combien de fois on les demandera, on garde les plus proches.
     #[test]
-    fn a_step_also_forgets_when_the_film_runs_backwards() {
-        let (step, calls) = doubles(500);
-        for n in (0..500).rev() {
-            assert_eq!([*step.get(n), *step.get(n + 1)], [n, (n + 1).min(499)].map(|n| 2 * n));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 500);
-        assert!(step.kept.lock().unwrap().places.len() <= 2 * LEAST);
+    fn without_a_count_the_nearest_results_stay() {
+        let (step, calls) = doubles(&[usize::MAX], 24);
+        (0..100).for_each(|n| assert_eq!([*step.get(n), *step.get(n)], [2 * n; 2]));
+        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100, (75..100).collect()));
+        // Joué à l'envers, le film n'emplit pas la mémoire, et l'étape n'en calcule pas davantage.
+        (0..99).rev().for_each(|n| assert_eq!([*step.get(n), *step.get(n + 1)], [2 * n, 2 * n + 2]));
+        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100 + 75, (0..25).collect()));
+        // Et quand on saute ailleurs, ceux d'avant s'en vont.
+        step.get(60);
+        assert_eq!(held(&step), [60]);
+    }
+
+    /// Un résultat demandé une fois de trop se refait, et c'est toujours le même.
+    #[test]
+    fn a_result_asked_once_more_is_computed_again() {
+        let (step, calls) = doubles(&[1, 2], 24);
+        assert_eq!([8, 8, 9, 9, 9].map(|n| *step.get(n)), [16, 16, 18, 18, 18]);
+        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (4, vec![9]));
     }
 }

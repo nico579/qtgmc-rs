@@ -11,7 +11,7 @@
 
 use super::Strip;
 use crate::pixel::Pixel;
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Vrai si ce processeur a AVX2, pour des blocs de `bsy` lignes.
 pub(super) fn handles(bsy: usize) -> bool {

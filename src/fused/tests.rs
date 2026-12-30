@@ -315,7 +315,7 @@ fn temporal_clamp_matches_the_script_on<P: Pixel>(bits: u32) {
 
 /// Les lignes écrites à la main contre celles de base : toutes les largeurs de 16 à 70 pixels que le
 /// processeur prend, et des valeurs prises au hasard ou extrêmes.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 #[test]
 fn rows_match_the_base() {
     let (mut draws, eight) = (Lcg(5), Depth::EIGHT);
@@ -395,7 +395,7 @@ fn rows_match_the_base() {
 
 /// Les mêmes, sur tout leur domaine : chaque somme de trois et de cinq pixels, chaque paire de
 /// pixels.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 #[test]
 fn rows_match_the_base_everywhere() {
     if !kernels::handles_sharpen(256) {

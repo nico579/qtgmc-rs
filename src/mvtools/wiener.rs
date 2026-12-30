@@ -5,11 +5,11 @@
 //! presque tout, et ce qu'on retranche des suivants rend leur netteté aux contours. La norme de
 //! compression H.264 emploie le même ; MVTools l'appelle le filtre de Wiener.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -20,7 +20,7 @@ use crate::pixel::{Depth, Pixel};
 /// ligne, un pixel plus loin à chaque fois, ou six lignes qui se suivent.
 #[inline(always)]
 pub(super) fn wiener<P: Pixel>(out: &mut [P], rows: [&[P]; 6], depth: Depth) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(rows), Some(out)) = (P::bytes(rows), P::bytes_mut(out))
         && kernels::handles(out.len())
     {

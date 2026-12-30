@@ -15,6 +15,7 @@ name: Release
 #   qtgmc-macos-x86_64.zip
 # et, pour les logiciels de montage, AviSynth+, VapourSynth et VirtualDub :
 #   qtgmc-plugins-windows-x86_64.zip
+#   qtgmc-plugins-windows-x86.zip         (32 bits)
 #   qtgmc-plugins-linux-x86_64.tar.gz
 #   qtgmc-plugins-linux-arm64.tar.gz
 #   qtgmc-plugins-macos.zip
@@ -208,6 +209,62 @@ jobs:
           path: greffon
           if-no-files-found: error
 
+  # Le greffon de 32 bits, pour les VirtualDub et les AviSynth+ qui le sont restés.
+  greffon-32-bits:
+    name: qtgmc-plugins-windows-x86
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      ASSET: qtgmc-plugins-windows-x86
+      CARGO_BUILD_TARGET: i686-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Installer Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$CARGO_BUILD_TARGET"
+
+      - name: Compiler et empaqueter
+        run: |
+          cargo build --release --locked -p qtgmc-plugin
+          mkdir "$ASSET"
+          for name in qtgmc_rs.dll qtgmc.vdf; do
+            cp "target/$CARGO_BUILD_TARGET/release/qtgmc_plugin.dll" "$ASSET/$name"
+          done
+          cp README.md README.fr.md LICENSE CREDITS.md THIRD-PARTY-LICENSES.txt "$ASSET"
+          7z a -tzip "$ASSET.zip" "$ASSET"
+
+      # Il n'y a plus de VapourSynth de 32 bits où le charger. Les essais jouent VirtualDub et AviSynth+ à sa place,
+      # et retrouvent les images de havsfunc.
+      - name: Éprouver
+        run: cargo test --release --locked --workspace
+
+      # Un Python de 32 bits le charge comme le ferait un hôte, et vérifie que ses portes y sont sous leur vrai nom :
+      # en 32 bits, Windows aime à les décorer.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: x86
+
+      - name: Frapper à ses portes
+        shell: python
+        run: |
+          import ctypes, os
+          plugin = ctypes.CDLL(os.path.abspath(os.environ["ASSET"] + "/qtgmc.vdf"))
+          for door in ("FilterModModuleInit", "VirtualdubFilterModuleInit2", "avisynth_c_plugin_init2"):
+              print(door, getattr(plugin, door))
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}.zip
+          if-no-files-found: error
+
   # Le greffon du Mac, en un seul fichier : lipo, l'outil d'Apple, réunit les deux moitiés, que leurs machines
   # viennent d'éprouver.
   greffon-mac:
@@ -257,7 +314,7 @@ jobs:
 
   publish:
     name: publier la release
-    needs: [build, greffon-mac]
+    needs: [build, greffon-32-bits, greffon-mac]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

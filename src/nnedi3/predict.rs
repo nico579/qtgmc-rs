@@ -12,7 +12,7 @@
 use super::Params;
 use super::aligned::Aligned;
 use super::arith::{elliott, exponential, inverse_root, sum8};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use super::kernels;
 use super::rows::MARGIN;
 use super::screen;
@@ -21,9 +21,9 @@ use crate::fma::{Fma, fma_soft_lanes};
 use crate::pixel::Depth;
 
 /// Combien de pixels se devinent de front, pour que chaque poids lu serve autant de fois.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 const GROUP: usize = kernels::GROUP;
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
 const GROUP: usize = 4;
 
 /// Les colonnes et les lignes de la fenêtre, selon `nsize`.
@@ -147,7 +147,7 @@ impl Network {
     /// pesés, comptée en contrastes, plus son biais. Les pixels s'ajoutent ligne par ligne.
     #[inline(always)]
     fn answer<F: Fma>(&self, rows: &[&[f32]], w: usize, windows: &[Window; GROUP], out: &mut [f32]) {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         if F::HARDWARE {
             // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
             return unsafe { kernels::answer(self, rows, w, windows, out) };
@@ -210,7 +210,7 @@ impl Window {
 /// exactes. `deep` est vrai si les pixels ont plus de 8 bits.
 #[inline(always)]
 fn sums<F: Fma>(rows: &[&[f32]], left: usize, w: usize, deep: bool) -> (f64, f64) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if F::HARDWARE {
         // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
         return unsafe {
@@ -229,7 +229,7 @@ fn sums<F: Fma>(rows: &[&[f32]], left: usize, w: usize, deep: bool) -> (f64, f64
 /// La réponse d'un réseau : la moyenne des propositions, pesées par leur crédit.
 #[inline(always)]
 fn conclude<F: Fma>(answers: &[f32], window: &Window) -> f32 {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if F::HARDWARE {
         // SAFETY : HwFma ne sert que sous `bob_plane_fast`, qui a ces instructions.
         return unsafe { kernels::conclude(answers, window) };
@@ -268,7 +268,7 @@ mod tests {
     }
 
     /// Chaque noyau du processeur contre le code de base, bit pour bit.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     #[test]
     fn kernels_match_base() {
         use crate::fma::SoftFma;

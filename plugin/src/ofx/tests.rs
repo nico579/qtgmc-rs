@@ -5,7 +5,7 @@
 //! que si le greffon l'avait demandée d'avance, et compte celles qu'on ne lui rend pas.
 
 use super::api::*;
-use super::chains::{count, forget};
+use super::chains::{count, forget, tidy};
 use super::colour::{Matrix, Sample, halve, widen};
 use super::{Level, OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
 use crate::sample;
@@ -183,6 +183,8 @@ struct Editor {
     linear: bool,
     /// Le film a seize bits.
     deep: bool,
+    /// Ses rendus durent si longtemps que la chaîne dont ils se servent semble oubliée.
+    slow: bool,
     /// Il croise ses rendus : pendant que le greffon attend de lui une image, il lui en fait rendre une autre, par
     /// un autre fil. Voici ce qu'il en a reçu.
     crossed: Option<Mutex<Vec<(usize, Frame)>>>,
@@ -404,6 +406,7 @@ impl Editor {
             rough: false,
             linear: false,
             deep: false,
+            slow: false,
             crossed: None,
             rank: None,
             stock: None,
@@ -470,6 +473,9 @@ impl Editor {
     fn show(&self, time: f64) -> Option<Box<Shown>> {
         let film = self.film.lock().unwrap();
         let now = JOB.with(|job| job.now.get());
+        if self.slow && time != now {
+            forget(film.len());
+        }
         let image = match self.rank {
             Some(_) => (self.image_at(now) as f64 + time - now) as usize,
             None => self.image_at(time),
@@ -664,6 +670,20 @@ fn a_forgotten_chain_is_given_back() {
             forget(17);
             assert_eq!(count::<u8>(17), 0);
         }
+    }
+}
+
+/// En 4K, un rendu peut durer plus longtemps qu'on ne garde une chaîne oisive. Celle qui vient de servir ne l'est pas.
+#[test]
+fn a_long_render_does_not_lose_the_chain() {
+    let film = film(25, 0);
+    let expected = whole(&film, &[]);
+    let mut editor = Editor::new(film, 2, 0, false);
+    editor.slow = true;
+    for time in [24, 25, 8] {
+        assert!(editor.render(time).unwrap() == *expected[time], "instant {time}");
+        tidy();
+        assert_eq!(count::<u8>(25), 1, "instant {time}");
     }
 }
 

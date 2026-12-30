@@ -119,8 +119,10 @@ struct Reader {
 }
 
 static READER: PixmapReaderTable = {
-    unsafe extern "C" fn info(reader: *mut PixmapReader, pixmap: *const Pixmap) -> *const PixmapInfo {
-        if pixmap.is_null() { null() } else { unsafe { &(*reader.cast::<Reader>()).info } }
+    method! {
+        fn info(reader: *mut PixmapReader, pixmap: *const Pixmap) -> *const PixmapInfo {
+            if pixmap.is_null() { null() } else { unsafe { &(*reader.cast::<Reader>()).info } }
+        }
     }
     PixmapReaderTable { info }
 };
@@ -152,8 +154,8 @@ impl Dub {
         unsafe extern "C" fn add(_: *mut c_void, _: *const Definition, _: c_int) -> *mut c_void {
             null_mut()
         }
-        // SAFETY : sous Windows, sur 64 bits, une fonction reçoit deux adresses de la même façon, que leur nombre soit
-        // fixé d'avance ou non.
+        // SAFETY : sous Windows, une fonction du C reçoit deux adresses de la même façon, que leur nombre soit fixé
+        // d'avance ou non.
         let except = unsafe {
             transmute::<unsafe extern "C-unwind" fn(*const c_char, *const c_char), unsafe extern "C-unwind" fn(_, ...)>(
                 complain,

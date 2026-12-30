@@ -142,12 +142,16 @@ fn fingerprint(film: &Path, settings: &[String]) -> String {
 /// de les arrondir : sur un AMD, havsfunc ne rend pas non plus tout à fait les images qu'il rend sur un
 /// Intel. ARM n'a pas ces instructions ; le programme y refait par le calcul la réponse d'un Intel.
 fn rounds_like_intel() -> bool {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     {
-        let id = std::arch::x86_64::__cpuid(0);
+        #[cfg(target_arch = "x86")]
+        use std::arch::x86::__cpuid;
+        #[cfg(target_arch = "x86_64")]
+        use std::arch::x86_64::__cpuid;
+        let id = __cpuid(0);
         [id.ebx, id.edx, id.ecx].map(u32::to_le_bytes).concat() == b"GenuineIntel"
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(not(target_feature = "sse2"))]
     true
 }
 

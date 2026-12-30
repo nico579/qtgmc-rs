@@ -914,29 +914,62 @@ soient toutes remises, et le premier rend sa mémoire avant que le second ne rem
 sienne. Le pic tombe à 685 Mo, 689 derrière ffmpeg, soit la fenêtre de lecture de plus
 que le fichier, et le temps ne bouge pas (32,34 s contre 32,35 par l'entrée standard).
 
+### Ce que garde chaque étape
+
+Une moyenne de cinq images relit chacune d'elles cinq fois. Si l'on n'en gardait rien, tout
+se referait cinq fois, et le travail des étapes d'avant avec. Il faut donc garder des
+résultats. Mais combien ?
+
+On a longtemps répondu par un nombre : les 24 derniers, sur toutes les machines ; puis, dans
+la 0.5.0, deux par fil, quitte à en garder davantage si l'on redemandait un résultat perdu.
+Une cassette s'en accommodait. Mais un lecteur de doom9 posa cette version sur un film 4K,
+dans DaVinci Resolve. Une image y pèse vingt fois celle d'une cassette, il y a des dizaines
+d'étapes, et chacune tenait ses huit à vingt-quatre résultats. La mémoire manqua, et Resolve
+se ferma.
+
+C'est que la question était mal posée. Il ne fallait pas demander combien de résultats
+garder, mais jusqu'à quand. Un flou posé sur un autre ne lit le sien qu'une fois, et
+personne n'en aura plus besoin ; la moyenne de cinq images attend de chacune cinq lectures.
+Le bon moment pour oublier un résultat, c'est son dernier usage.
+
+Reste à le connaître d'avance, et il dépend des réglages de bien des façons. Plutôt que de
+le calculer, on regarde faire. Avant le film, la chaîne est montée une première fois sur de
+minuscules images grises. On lui en fait rendre quelques-unes, en comptant ce qui est
+demandé à chaque étape, puis on la remonte pour de bon, avec ces notes. Cette répétition
+prend une cinquantaine de millisecondes avec `Slower`.
+
+Un changement de plan trompe ce compte. On y regarde moins loin que d'habitude, et un
+résultat attendrait toujours un lecteur qui ne viendra pas. L'étape a donc noté aussi,
+pendant la répétition, de combien de rangs on revient en arrière : au-delà, elle oublie.
+
+Ce second nombre nous a montré une faute que personne n'avait vue. Quand on rend la cadence
+de la source (`FPSDivisor=2`), chaque image rendue fait avancer le calcul de deux rangs.
+Vingt-quatre images menées de front en couvrent donc quarante-huit, et l'étape n'en gardait
+que vingt-quatre : presque tout se refaisait. Les images étaient justes, et ce portable n'en
+montrait rien, car ses quatre fils n'en mènent que huit. Il suffisait de lui faire mener le
+travail d'une plus grosse machine. Voici cent images du match de football de
+[`verification.md`](verification.md), rendues ainsi avec `Slower` :
+
+| Fils | la 0.5.0 | maintenant |
+|---|---|---|
+| 4 | 4,5 s et 372 Mo | 4,2 s et 135 Mo |
+| 8 | 12,8 s et 666 Mo | 4,4 s et 266 Mo |
+| 12 | 20,4 s et 847 Mo | 4,3 s et 405 Mo |
+
+Ce portable n'a que quatre fils à donner : lui en demander douze ne peut rien accélérer.
+Mais cela ne devait rien ralentir non plus.
+
+Chez un hôte, les images se demandent dans le désordre, et il faut encore d'autres
+précautions. [`greffons.md`](greffons.md#plusieurs-images-à-la-fois) les raconte.
+
 ### La réserve de mémoire
 
-Chaque étape gardait ses 24 derniers résultats, sur toutes les machines. C'est ce qu'il faut
-à celle qui mène 24 images de front. Un portable de quatre fils en mène huit, et deux
-résultats sur trois dormaient là pour rien. Tant que les pixels tenaient sur un octet, cela
-ne gênait guère : un demi-gigaoctet pour une cassette. Mais un pixel de 16 bits en pèse
-deux, une image de 1080i compte cinq fois plus de pixels, et les deux ensemble auraient pris
-plus de six gigaoctets.
+Garder moins a un revers. Un résultat qu'on oublie rend sa mémoire, et il faut en reprendre
+pour le suivant.
 
-Combien en garder ? Autant qu'on mène d'images de front, car chacune en est à un autre point
-du calcul : deux par fil, donc huit sur ce portable. À six, l'étape a déjà oublié ce qu'on
-lui redemande, il faut le refaire, et le film prend presque deux fois plus de temps. À huit,
-avec `Preset=Slower` ou `Preset=Faster`, plus rien ne se calcule deux fois. Il en va de même
-de seize résultats sur huit fils, et de vingt-quatre sur douze.
-
-Certains réglages regardent plus loin, et un logiciel de montage peut mener plus d'images de
-front que nous. L'étape ne le sait pas d'avance, mais elle l'apprend, comme les caches de
-VapourSynth. Elle retient le rang des résultats qu'elle oublie. Qu'on lui en redemande un, et
-elle voit combien il fallait en garder pour l'avoir encore : elle les garde désormais, jusqu'à
-24. La leçon ne coûte que quelques résultats refaits, au début du film.
-
-La mémoire était divisée par trois, mais le film prenait de 3 à 7 % de temps en plus, et ce
-n'était pas dans nos noyaux. C'était encore le système. Sur 400 images, les défauts de page
+Quand l'étape passa de 24 résultats à deux par fil, la mémoire fut divisée par trois, mais
+le film prit de 3 à 7 % de temps en plus, et ce n'était pas dans nos noyaux. C'était encore
+le système. Sur 400 images, les défauts de page
 passaient de 130 000 à 416 000. On a dit plus haut que le pipeline n'en payait presque pas,
 parce que le tas recycle la mémoire : ce n'était vrai que d'une petite image, et tant que
 beaucoup d'autres restaient en vie. Au-delà d'un mégaoctet, le tas de Windows ne recycle
@@ -948,13 +981,13 @@ Le remède est connu, et les logiciels de vidéo l'ont presque tous. ffmpeg a so
 [AVBufferPool][avbufferpool], dont la documentation donne justement les images pour exemple,
 et VapourSynth son MemoryUse. Le port a maintenant `src/pool.rs`. La mémoire d'un plan
 qu'on oublie ne retourne plus au système : elle attend, et le prochain plan de la même
-taille s'y écrit. La réserve garde moins d'un quart de ce qui sert. Quand un film finit,
+taille s'y écrit. La réserve garde au plus la moitié de ce qui sert. Quand un film finit,
 elle se vide donc avec lui, et le logiciel de montage qui tenait le greffon retrouve sa
 place.
 
-Voici le match de football de [`verification.md`](verification.md), sur le même portable.
-Les deux programmes sont passés à tour de rôle, et l'on garde le meilleur de six passages.
-Le premier nombre est celui d'avant, le second celui de maintenant :
+Voici ce qu'elle a changé dans la 0.5.0, sur le même match et le même portable. Les deux
+programmes sont passés à tour de rôle, et l'on garde le meilleur de six passages. Le premier
+nombre est celui d'avant, le second celui de la 0.5.0 :
 
 | Réglages | Bits | Images | Mémoire (Mo) | Défauts de page | Temps (s) |
 |---|---|---|---|---|---|
@@ -963,14 +996,17 @@ Le premier nombre est celui d'avant, le second celui de maintenant :
 | `Preset=Faster` | 8 | 800 | 228 et 77 | 60 000 et 21 000 | 4,04 et 3,98 |
 | | 16 | 100 | 453 et 151 | 119 000 et 41 000 | 1,61 et 1,49 |
 
-Avec huit fils au lieu de quatre, le premier de ces films prend 331 Mo, et 496 avec douze : la
-mémoire suit le nombre d'images menées de front.
+Depuis que chaque étape oublie à temps, il en faut encore moitié moins : 84, 174, 42 et
+75 Mo pour ces quatre lignes, dans le même temps.
 
-Elle suit aussi leur taille, et c'est en haute définition qu'on y gagne le plus. Un film 1080i
-de 8 bits prenait 2,5 Go avec les réglages ordinaires, il en prend 0,83 ; le même en 16 bits
-en prenait 5, il en prend 1,7. Ce portable n'aurait pas pu mener l'essai sans gêner tout le
-reste : on l'a confié aux machines de GitHub, sous Linux et sous Windows, avec quatre fils
-chacune. Le calcul y finit de 4 à 15 % plus tôt.
+Avec huit fils au lieu de quatre, le premier de ces films prend 145 Mo, et 209 avec douze :
+la mémoire suit le nombre d'images menées de front.
+
+Elle suit aussi leur taille, et c'est en haute définition qu'on y gagne le plus. Un film
+1080i de 8 bits prenait 2,5 Go avec les réglages ordinaires, puis 0,83 dans la 0.5.0 ; il en
+prend 0,43. Le même en 16 bits en prenait 5, puis 1,7 ; il en prend 0,87. Ce portable
+n'aurait pas pu mener le premier de ces essais sans gêner tout le reste : on les a confiés
+aux machines de GitHub, avec quatre fils chacune.
 
 Il ne reste que les pages qu'on touche pour la première fois. Les spectres de FFT3DFilter,
 dont se servent les deux préréglages les plus lents, ne passent pas par la réserve : ce ne
@@ -978,6 +1014,15 @@ sont pas des plans, et l'on n'y gagnerait qu'un ou deux centièmes. Quant à arr
 taille des blocs, ou à décaler leurs débuts pour que deux plans ne se disputent pas les
 mêmes places du cache, le calcul y perdait dans le premier cas, et n'y gagnait rien dans le
 second.
+
+En 32 bits, les adresses sont comptées, et le greffon en laisse 256 Mo à son hôte
+([`greffons.md`](greffons.md#en-32-bits)). Du moins il le croyait. Dans VirtualDub2, sur une
+cassette, on n'en a trouvé que 68, puis 2. C'était encore ce tas, avec le défaut inverse.
+Au-dessous de 508 Ko, il garde pour lui les blocs qu'on lui rend, et les plans d'une
+cassette sont tous plus petits : le greffon rendait sa mémoire, et l'hôte ne la retrouvait
+pas. `src/memory/heap.rs` demande maintenant les blocs de 64 Ko et plus droit à Windows, et
+les lui rend de même. Comme la réserve les fait resservir, il en demande peu, et le temps
+n'a pas bougé.
 
 [heapcreate]: https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapcreate
 [avbufferpool]: https://ffmpeg.org/doxygen/trunk/group__lavu__bufferpool.html

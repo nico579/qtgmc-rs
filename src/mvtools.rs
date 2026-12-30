@@ -30,7 +30,7 @@ mod planes;
 mod pyramid;
 mod sad;
 mod search;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 mod strips;
 mod subpel;
 mod vectors;

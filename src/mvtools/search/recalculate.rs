@@ -12,6 +12,7 @@ use crate::mvtools::analyse::check_dct;
 use crate::mvtools::planes::{SearchClip, Super};
 use crate::mvtools::vectors::{Blocks, Mv, VectorClip, VectorField, deepened, neighbour, scaled};
 use crate::pixel::Pixel;
+use crate::pool::new_block;
 
 /// Les réglages de MRecalculate, qui ont le sens de ceux de MAnalyse (`AnalyseParams`).
 #[derive(Clone, Debug)]
@@ -85,7 +86,7 @@ fn recalculate<P: Pixel>(
     // Faute de savoir combien la lumière a changé, une mesure qui en dépend pèse autant que la SAD.
     let waves = Waves::new(prm.dct, 8, prm.blk, depth);
     let mut block = BlockSearch::new(Measure::new(src, refp, prm.blk, chroma, waves), prm.pnew);
-    let mut mv = Vec::with_capacity(blocks.count());
+    let mut mv = new_block(blocks.count());
     for by in 0..blocks.nby {
         for bx in 0..blocks.nbx {
             let window = Window::new(luma, 0, blocks, bx, by);

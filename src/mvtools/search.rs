@@ -19,7 +19,7 @@ mod measure;
 mod patterns;
 mod predict;
 mod recalculate;
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 mod rows;
 
 pub(super) use predict::{from_coarser, global_motion};
@@ -29,6 +29,7 @@ use super::Search;
 use super::planes::{Level, Super};
 use super::vectors::{Blocks, Mv};
 use crate::pixel::{Depth, Pixel};
+use crate::pool::filled;
 use cost::{BlockSearch, Window};
 use measure::{Measure, Waves};
 
@@ -104,7 +105,7 @@ impl<'a, P: Pixel> LevelSearch<'a, P> {
             block: BlockSearch::new(measure, rules.pnew),
             rules,
             coarsest: predicted.is_none(),
-            vectors: predicted.unwrap_or_else(|| vec![Mv::default(); blocks.count()]),
+            vectors: predicted.unwrap_or_else(|| filled(blocks.count(), Mv::default())),
             global,
             bad_blocks: 0,
             light: 0,
@@ -130,9 +131,9 @@ impl<'a, P: Pixel> LevelSearch<'a, P> {
 
     /// La recherche par rangées, si elle sait mener ce niveau.
     fn row_search(&self) -> Option<RowFn<P>> {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         return rows::row_search(self);
-        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
         None
     }
 

@@ -22,6 +22,7 @@ use crate::clip::Clip;
 use crate::fma::{BaseFma, Fma};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::{Plane, folded, mirrored};
+use crate::pool::filled;
 use path::Scratch;
 
 /// Les réglages d'eedi3m.EEDI3 que QTGMC emploie, avec les valeurs par défaut du greffon.
@@ -115,7 +116,7 @@ impl Eedi3 {
     /// L'image d'une trame : les lignes de parité `parity`, telles qu'elle les a relevées (0 pour celle
     /// du haut), et les autres, devinées.
     pub fn bob_plane<P: Pixel>(&self, src: &Plane<P>, parity: usize, guide: Option<&Plane<P>>) -> Plane<P> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY : AVX2 et FMA sont présents, on vient de le vérifier.
             return unsafe { self.bob_plane_fast(src, parity, guide) };
@@ -124,7 +125,7 @@ impl Eedi3 {
     }
 
     /// Le même code, compilé pour les processeurs qui ont AVX2 et FMA : seule la vitesse change.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "avx2,fma")]
     fn bob_plane_fast<P: Pixel>(&self, src: &Plane<P>, parity: usize, guide: Option<&Plane<P>>) -> Plane<P> {
         self.bob_plane_with::<crate::fma::HwFma, _>(src, parity, guide)
@@ -139,7 +140,7 @@ impl Eedi3 {
     ) -> Plane<P> {
         let (w, h) = (src.w, src.h);
         let mut image = src.clone();
-        let mut directions = vec![0i8; h / 2 * w];
+        let mut directions = filled(h / 2 * w, 0i8);
         let mut scratch = Scratch::new(self, w);
         for (k, directions) in directions.chunks_exact_mut(w).enumerate() {
             // La ligne absente suit la ligne k - parity de la trame.

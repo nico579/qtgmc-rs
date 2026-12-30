@@ -177,9 +177,9 @@ résultats garde chaque étape :
 Vingt-quatre images au lieu de seize valent 9 à 14 % de vitesse, presque toujours sans mémoire de
 plus (SourceMatch=3 en prend un quart de plus), et garder plus de résultats n'y ajoute rien. Le
 programme calcule donc à présent deux images par fil, 24 au plus. Sur une machine de 8 fils ou
-moins, rien ne change. (Depuis la 0.5.0, 24 résultats sont un plafond, `MOST` dans `clip/node.rs` :
-une étape en garde d'abord deux par fil, et [apprend s'il lui en faut
-davantage](pipeline-qtgmc.md#la-réserve-de-mémoire).)
+moins, rien ne change. (Ces deux tableaux sont d'avant la 0.6.0. Une étape n'y compte plus ses
+résultats : elle garde chacun
+[jusqu'à son dernier usage](pipeline-qtgmc.md#ce-que-garde-chaque-étape).)
 
 La colonne « 40 et 60 » intrigue, car elle gagne encore. Le nombre d'images y dépasse deux fois
 celui des fils : chaque fil en prend alors deux de suite, et réemploie pour la seconde ce qu'il

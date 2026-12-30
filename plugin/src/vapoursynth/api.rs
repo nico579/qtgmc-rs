@@ -50,8 +50,8 @@ pub struct Dependency {
 }
 
 /// La fonction qu'un script appelle : elle reçoit ses arguments dans une table, et rend son clip dans une autre.
-pub type Create = unsafe extern "C" fn(*const Map, *mut Map, *mut c_void, *mut Core, *const Api);
-pub type GetFrame = unsafe extern "C" fn(
+pub type Create = unsafe extern "system" fn(*const Map, *mut Map, *mut c_void, *mut Core, *const Api);
+pub type GetFrame = unsafe extern "system" fn(
     n: c_int,
     reason: c_int,
     instance: *mut c_void,
@@ -60,13 +60,13 @@ pub type GetFrame = unsafe extern "C" fn(
     core: *mut Core,
     api: *const Api,
 ) -> *const Picture;
-pub type Free = unsafe extern "C" fn(*mut c_void, *mut Core, *const Api);
+pub type Free = unsafe extern "system" fn(*mut c_void, *mut Core, *const Api);
 
 /// De quoi se présenter, quand VapourSynth charge la bibliothèque.
 #[repr(C)]
 pub struct PluginApi {
     _get_api_version: Unused,
-    pub config_plugin: unsafe extern "C" fn(
+    pub config_plugin: unsafe extern "system" fn(
         identifier: *const c_char,
         namespace: *const c_char,
         name: *const c_char,
@@ -75,7 +75,7 @@ pub struct PluginApi {
         flags: c_int,
         plugin: *mut Plugin,
     ) -> c_int,
-    pub register_function: unsafe extern "C" fn(
+    pub register_function: unsafe extern "system" fn(
         name: *const c_char,
         arguments: *const c_char,
         returns: *const c_char,
@@ -86,12 +86,12 @@ pub struct PluginApi {
 }
 
 /// Une case dont on n'a pas l'usage.
-type Unused = Option<unsafe extern "C" fn()>;
+type Unused = Option<unsafe extern "system" fn()>;
 
 /// Les fonctions de VapourSynth, jusqu'à la dernière dont on se sert.
 #[repr(C)]
 pub struct Api {
-    pub create_video_filter: unsafe extern "C" fn(
+    pub create_video_filter: unsafe extern "system" fn(
         out: *mut Map,
         name: *const c_char,
         info: *const VideoInfo,
@@ -104,46 +104,51 @@ pub struct Api {
         core: *mut Core,
     ),
     _other_filters: [Unused; 6],
-    pub free_node: unsafe extern "C" fn(*mut Node),
+    pub free_node: unsafe extern "system" fn(*mut Node),
     _add_node_ref: Unused,
     _get_node_type: Unused,
-    pub get_video_info: unsafe extern "C" fn(*mut Node) -> *const VideoInfo,
+    pub get_video_info: unsafe extern "system" fn(*mut Node) -> *const VideoInfo,
     _get_audio_info: Unused,
-    pub new_video_frame:
-        unsafe extern "C" fn(*const VideoFormat, c_int, c_int, properties: *const Picture, *mut Core) -> *mut Picture,
+    pub new_video_frame: unsafe extern "system" fn(
+        format: *const VideoFormat,
+        width: c_int,
+        height: c_int,
+        properties: *const Picture,
+        core: *mut Core,
+    ) -> *mut Picture,
     _other_frames: [Unused; 3],
-    pub free_frame: unsafe extern "C" fn(*const Picture),
+    pub free_frame: unsafe extern "system" fn(*const Picture),
     _add_frame_ref: Unused,
     _copy_frame: Unused,
-    pub get_frame_properties_ro: unsafe extern "C" fn(*const Picture) -> *const Map,
-    pub get_frame_properties_rw: unsafe extern "C" fn(*mut Picture) -> *mut Map,
-    pub get_stride: unsafe extern "C" fn(*const Picture, c_int) -> isize,
-    pub get_read_ptr: unsafe extern "C" fn(*const Picture, c_int) -> *const u8,
-    pub get_write_ptr: unsafe extern "C" fn(*mut Picture, c_int) -> *mut u8,
+    pub get_frame_properties_ro: unsafe extern "system" fn(*const Picture) -> *const Map,
+    pub get_frame_properties_rw: unsafe extern "system" fn(*mut Picture) -> *mut Map,
+    pub get_stride: unsafe extern "system" fn(*const Picture, c_int) -> isize,
+    pub get_read_ptr: unsafe extern "system" fn(*const Picture, c_int) -> *const u8,
+    pub get_write_ptr: unsafe extern "system" fn(*mut Picture, c_int) -> *mut u8,
     _frame_formats: [Unused; 3],
-    pub get_frame_width: unsafe extern "C" fn(*const Picture, c_int) -> c_int,
-    pub get_frame_height: unsafe extern "C" fn(*const Picture, c_int) -> c_int,
+    pub get_frame_width: unsafe extern "system" fn(*const Picture, c_int) -> c_int,
+    pub get_frame_height: unsafe extern "system" fn(*const Picture, c_int) -> c_int,
     _formats: [Unused; 7],
-    pub get_frame: unsafe extern "C" fn(c_int, *mut Node, error: *mut c_char, c_int) -> *const Picture,
+    pub get_frame: unsafe extern "system" fn(c_int, *mut Node, error: *mut c_char, c_int) -> *const Picture,
     _get_frame_async: Unused,
-    pub get_frame_filter: unsafe extern "C" fn(c_int, *mut Node, *mut Context) -> *const Picture,
-    pub request_frame_filter: unsafe extern "C" fn(c_int, *mut Node, *mut Context),
+    pub get_frame_filter: unsafe extern "system" fn(c_int, *mut Node, *mut Context) -> *const Picture,
+    pub request_frame_filter: unsafe extern "system" fn(c_int, *mut Node, *mut Context),
     _release_frame_early: Unused,
     _cache_frame: Unused,
-    pub set_filter_error: unsafe extern "C" fn(*const c_char, *mut Context),
+    pub set_filter_error: unsafe extern "system" fn(*const c_char, *mut Context),
     _functions: [Unused; 4],
     _maps: [Unused; 4],
-    pub map_set_error: unsafe extern "C" fn(*mut Map, *const c_char),
+    pub map_set_error: unsafe extern "system" fn(*mut Map, *const c_char),
     _map_keys: [Unused; 7],
-    pub map_get_int: unsafe extern "C" fn(*const Map, *const c_char, c_int, *mut c_int) -> i64,
+    pub map_get_int: unsafe extern "system" fn(*const Map, *const c_char, c_int, *mut c_int) -> i64,
     _map_other_ints: [Unused; 2],
-    pub map_set_int: unsafe extern "C" fn(*mut Map, *const c_char, i64, c_int) -> c_int,
+    pub map_set_int: unsafe extern "system" fn(*mut Map, *const c_char, i64, c_int) -> c_int,
     _map_set_int_array: Unused,
-    pub map_get_float: unsafe extern "C" fn(*const Map, *const c_char, c_int, *mut c_int) -> f64,
+    pub map_get_float: unsafe extern "system" fn(*const Map, *const c_char, c_int, *mut c_int) -> f64,
     _map_other_floats: [Unused; 4],
-    pub map_get_data: unsafe extern "C" fn(*const Map, *const c_char, c_int, *mut c_int) -> *const c_char,
+    pub map_get_data: unsafe extern "system" fn(*const Map, *const c_char, c_int, *mut c_int) -> *const c_char,
     _map_other_data: [Unused; 3],
-    pub map_get_node: unsafe extern "C" fn(*const Map, *const c_char, c_int, *mut c_int) -> *mut Node,
+    pub map_get_node: unsafe extern "system" fn(*const Map, *const c_char, c_int, *mut c_int) -> *mut Node,
 }
 
 #[cfg(test)]

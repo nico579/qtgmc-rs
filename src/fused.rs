@@ -17,13 +17,13 @@
 //! `neon`, et simplement, dans une fonction `..._base`, pour les autres pixels, les autres processeurs,
 //! et pour vérifier.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(test)]
 mod tests;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -103,7 +103,7 @@ fn luma_difference<P: Pixel>(a: &Frame<P>, b: &Frame<P>, depth: Depth) -> f64 {
 
 /// La moyenne de trois lignes, puis un Merge de poids `w` vers celle du milieu.
 fn average3_row<P: Pixel>(r: [&[P]; 3], out: &mut [P], w: i16) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(r), Some(out)) = (P::bytes(r), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -129,7 +129,7 @@ multiversion! {
 /// La moyenne des trois lignes du milieu, un Merge de poids `w1` vers celle des cinq, un autre de
 /// poids `w2` vers la ligne du milieu.
 fn average5_row<P: Pixel>(r: [&[P]; 5], out: &mut [P], w1: i16, w2: i16) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some(r), Some(out)) = (P::bytes(r), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -208,7 +208,7 @@ pub fn search_clip<P: Pixel>(
 }
 
 fn search_row<P: Pixel>(blurred: &[P], sharp: &[P], bobbed: &[P], out: &mut [P], w: i32, depth: Depth) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([blurred, sharp, bobbed]), Some(out)) = (P::bytes([blurred, sharp, bobbed]), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -245,7 +245,7 @@ pub fn binomial1<P: Pixel>(degrain1: &Clip<P>, degrain2: &Clip<P>, edi: &Clip<P>
 }
 
 fn merge_twice_row<P: Pixel>(a: &[P], b: &[P], c: &[P], out: &mut [P], w1: i16, w2: i16) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([a, b, c]), Some(out)) = (P::bytes([a, b, c]), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -311,7 +311,7 @@ fn resharp_plane<P: Pixel>(
 /// Un niveau tout rond, même s'il en restait moins à faire : au-delà de 8 bits, elle peut donc la
 /// dépasser. C'est ce que dit le script.
 fn vresharp_row<P: Pixel>(rows: [&[P]; 3], out: &mut [P], precise: bool, depth: Depth) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([above, row, below]), Some(out)) = (P::bytes(rows), P::bytes_mut(out))
         && kernels::handles(out.len())
     {
@@ -360,7 +360,7 @@ fn sharpen_inner<P: Pixel>(
     sharp_adj: f32,
     depth: Depth,
 ) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([row]), Some(blur)) = (P::bytes([row]), P::bytes(blur))
         && let (Some(sums), Some(out)) = (P::Wide::shorts_mut(sums), P::bytes_mut(out))
         && kernels::handles_sharpen(out.len())
@@ -431,7 +431,7 @@ pub fn temporal_clamp<P: Pixel>(c: &Clip<P>, refs: &[Clip<P>], ovs: i32) -> Clip
 }
 
 fn temporal_clamp_row<P: Pixel, const N: usize>(c: &[P], refs: [&[P]; N], out: &mut [P], ovs: i32, depth: Depth) {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let (Some([c]), Some(refs), Some(out)) = (P::bytes([c]), P::bytes(refs), P::bytes_mut(out))
         && let Ok(ovs) = u8::try_from(ovs)
         && kernels::handles(out.len())

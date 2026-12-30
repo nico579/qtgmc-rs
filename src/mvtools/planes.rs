@@ -259,7 +259,7 @@ impl<'a, P: Pixel> Patch<'a, P> {
     }
 
     /// Le même, si ses pixels sont des octets (`Pixel::bytes`).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[inline(always)]
     pub(super) fn bytes(self) -> Option<Patch<'a>> {
         P::bytes([self.plane]).map(|[plane]| Patch { plane, start: self.start, pitch: self.pitch })

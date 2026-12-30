@@ -6,12 +6,13 @@
 
 use super::overlap::{Adder, Grid, Weighted, obmc_planes};
 use super::planes::{Patch, PelPlane, Super, SuperClip};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use super::strips;
 use super::{Mv, VectorClip, VectorField};
 use crate::clip::Clip;
 use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
+use crate::pool::filled;
 use std::sync::Arc;
 
 /// MDegrain1 mêle au plus deux images voisines, MDegrain2 quatre, MDegrain3 six.
@@ -66,7 +67,7 @@ pub fn degrain<P: Pixel>(
 /// total. Ils ne dépendent que des SAD, et servent aux trois plans.
 fn weights<P>(refs: &[(&Super<P>, &VectorField)], thsad: i64, thscd1: i64, thscd2: i64) -> Vec<u16> {
     let usable: Vec<bool> = refs.iter().map(|(_, field)| field.usable(thscd1, thscd2)).collect();
-    let mut weights = vec![0; refs[0].1.mv.len() * (refs.len() + 1)];
+    let mut weights = filled(refs[0].1.mv.len() * (refs.len() + 1), 0);
     let mut raw = vec![0; refs.len()];
     for (i, block) in weights.chunks_exact_mut(refs.len() + 1).enumerate() {
         for ((w, &(_, field)), &usable) in raw.iter_mut().zip(refs).zip(&usable) {
@@ -112,7 +113,7 @@ fn degrain_planes<P: Pixel, const C: usize>(
     weights: &[u16],
     g: &Grid,
 ) -> [Plane<P>; C] {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let Some(degrain) = strips::degrain(refs.len(), g) {
         return degrain(src, own, refs, weights, g);
     }
@@ -120,7 +121,7 @@ fn degrain_planes<P: Pixel, const C: usize>(
 }
 
 /// `degrain_planes`, vu comme une valeur.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 pub(super) type Degrain<P, const C: usize> =
     fn([&Plane<P>; C], &PelPlane<P, C>, &[(&PelPlane<P, C>, &[Mv])], &[u16], &Grid) -> [Plane<P>; C];
 

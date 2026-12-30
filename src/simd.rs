@@ -1,10 +1,10 @@
 //! Tirer parti du processeur, quel qu'il soit.
 //!
-//! Tout processeur x86-64 sait calculer sur seize octets d'un coup. La plupart, depuis 2013, en mènent
-//! trente-deux (AVX2), mais un programme compilé pour eux s'arrêterait net sur les autres. Les boucles
-//! qui comptent se compilent donc deux fois, et l'on choisit au moment de l'appel : c'est ce que fait
-//! `multiversion!`. Le compilateur C de GNU offre la même chose, sous le nom de `target_clones`, et le
-//! crate `multiversion` à Rust ; trente lignes évitent ici d'en dépendre.
+//! Tout processeur x86-64 sait calculer sur seize octets d'un coup (SSE2), et Rust l'exige aussi d'un x86 de 32 bits :
+//! c'est notre socle. La plupart, depuis 2013, en mènent trente-deux (AVX2), mais un programme compilé pour eux
+//! s'arrêterait net sur les autres. Les boucles qui comptent se compilent donc deux fois, et l'on choisit au moment de
+//! l'appel : c'est ce que fait `multiversion!`. Le compilateur C de GNU offre la même chose, sous le nom de
+//! `target_clones`, et le crate `multiversion` à Rust ; trente lignes évitent ici d'en dépendre.
 //!
 //! Le résultat est le même des deux côtés, car seule change la largeur des paquets : Rust ne réunit
 //! jamais de lui-même un produit et une somme en une seule opération, ce qui ôterait un arrondi, et ne
@@ -13,11 +13,13 @@
 //! Quelques boucles vont plus loin, et s'écrivent à la main pour chaque famille de processeurs : `avx2`
 //! et `neon` sont leurs outils. `inverses` refait les divisions approchées de la référence.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 pub(crate) mod avx2;
 mod inverses;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod neon;
+#[cfg(target_feature = "sse2")]
+pub(crate) mod x86;
 
 pub(crate) use inverses::{estimate_tables, rcp_estimate, rcp_newton, rsqrt_estimate};
 
@@ -70,7 +72,7 @@ macro_rules! multiversion {
         $($name)* $($generics)* ($($a: $t),*) $($returned)* {
             #[inline(always)]
             fn base $($generics)* ($($a: $t),*) $($returned)* $body
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(target_feature = "sse2")]
             {
                 #[target_feature(enable = "avx2")]
                 fn avx2 $($generics)* ($($a: $t),*) $($returned)* {
@@ -103,11 +105,11 @@ mod tests {
     #[test]
     fn truncate_is_the_instruction() {
         for x in [0.0, 0.99, -0.99, 254.6, -7.5, 2_147_483_520.0, -2_147_483_648.0, 1e12, -1e12, f32::NAN] {
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(target_feature = "sse2")]
             #[allow(unused_unsafe)]
-            // SAFETY : SSE fait partie du socle x86-64.
-            let want = unsafe { std::arch::x86_64::_mm_cvttss_si32(std::arch::x86_64::_mm_set_ss(x)) };
-            #[cfg(not(target_arch = "x86_64"))]
+            // SAFETY : SSE fait partie du socle.
+            let want = unsafe { crate::simd::x86::_mm_cvttss_si32(crate::simd::x86::_mm_set_ss(x)) };
+            #[cfg(not(target_feature = "sse2"))]
             let want = if x.abs() <= 2_147_483_648.0 { x as i32 } else { i32::MIN };
             assert_eq!(truncate(x), want, "{x}");
         }

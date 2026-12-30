@@ -7,14 +7,19 @@
 //! On garde donc les derniers blocs rendus, et ils resservent tels quels. Les logiciels de vidéo ont
 //! presque tous leur réserve : AVBufferPool dans ffmpeg, MemoryUse dans VapourSynth.
 
+use crate::memory::fit;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// La réserve garde moins d'un quart de ce qui sert. Elle se vide ainsi avec le dernier film : un
+/// La réserve garde moins de la moitié de ce qui sert. Elle se vide ainsi avec le dernier film : un
 /// logiciel de montage, qui ne quitte pas le greffon de la journée, retrouve toute sa mémoire.
-const SHARE: usize = 4;
+///
+/// Avec un quart, le système reprenait et redonnait deux à quatre fois plus de pages, pour la même mémoire au
+/// plus fort. Au-delà de la moitié, on n'y gagne presque plus.
+const SHARE: usize = 2;
 
 /// Un nombre dont les plans passent par une réserve, la même pour tous.
 pub trait Pooled: Copy + Default + 'static {
@@ -60,7 +65,16 @@ impl<T> Pool<T> {
         let found = last.and_then(|i| blocks.idle.remove(i));
         blocks.waiting -= found.as_ref().map_or(0, Vec::capacity);
         drop(blocks);
-        found.unwrap_or_else(|| Vec::with_capacity(n))
+        found.unwrap_or_else(|| new_block(n))
+    }
+
+    /// Rend au système les blocs qui attendent.
+    fn empty(&self) {
+        let mut blocks = self.blocks();
+        let idle = std::mem::take(&mut blocks.idle);
+        blocks.waiting = 0;
+        drop(blocks);
+        drop(idle);
     }
 
     /// Note qu'un bloc sert, d'où qu'il vienne.
@@ -89,6 +103,46 @@ impl<T> Pool<T> {
     fn blocks(&self) -> MutexGuard<'_, Blocks<T>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Ce que dit la panique d'un calcul à qui la mémoire a manqué.
+pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
+    "not enough memory, and a 32-bit program cannot have more: use the 64-bit version"
+} else {
+    "not enough memory"
+};
+
+/// Un bloc neuf.
+///
+/// `Vec::with_capacity` arrêterait net le programme quand la mémoire manque, et avec lui le logiciel de montage où l'on
+/// travaille depuis une heure. Une panique se rattrape : le greffon recommence avec moins d'images de front (`hosted`)
+/// ou, s'il n'y peut rien, dit ce qui manque à son hôte, qui garde la main. Celle-ci ne s'annonce donc pas d'elle-même,
+/// comme le font les autres.
+pub fn new_block<T>(n: usize) -> Vec<T> {
+    let spared = || {
+        // Ce que la réserve gardait fera peut-être l'affaire.
+        u8::pool().empty();
+        u16::pool().empty();
+        i16::pool().empty();
+        take(n)
+    };
+    take(n).or_else(spared).unwrap_or_else(|| resume_unwind(Box::new(NO_ROOM)))
+}
+
+/// Le bloc, si le système l'a et si l'hôte garde sa part.
+fn take<T>(n: usize) -> Option<Vec<T>> {
+    // Un fil à la fois : vingt fils verraient ensemble la place d'un seul bloc, et en prendraient vingt.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut block = Vec::new();
+    (fit(n.saturating_mul(size_of::<T>())) && block.try_reserve_exact(n).is_ok()).then_some(block)
+}
+
+/// `n` fois `value`, dans un bloc neuf : `vec!`, pour ce qui grandit avec l'image sans être un plan.
+pub fn filled<T: Copy>(n: usize, value: T) -> Vec<T> {
+    let mut block = new_block(n);
+    block.resize(n, value);
+    block
 }
 
 /// Les pixels d'un plan, qui se lisent comme une tranche. Quand plus personne ne s'en sert, leur
@@ -186,12 +240,19 @@ mod tests {
         assert_eq!((film[3].get(5, 0), copy.get(5, 0), copy.get(6, 0)), (3, 50, 3));
         assert_eq!(state(), (12 * 32 + 16, 0));
 
-        // La réserve garde moins d'un quart de ce qui sert, et rien quand le film est fini.
+        // La réserve garde moins de la moitié de ce qui sert, et rien quand le film est fini.
         drop((small, copy));
         while film.pop().is_some() {
             let (lent, waiting) = state();
             assert!(waiting < lent / SHARE || (lent, waiting) == (0, 0), "{waiting} pour {lent}");
         }
         assert!(film.is_empty() && i64::pool().blocks().idle.is_empty());
+    }
+
+    /// Un bloc que nul système n'a : une panique, que l'hôte rattrape, et non la fin du programme.
+    #[test]
+    fn a_block_too_large_is_a_panic_and_nothing_more() {
+        let panic = std::panic::catch_unwind(|| new_block::<u8>(isize::MAX as usize)).unwrap_err();
+        assert_eq!(crate::hosted::reason(&*panic), NO_ROOM);
     }
 }

@@ -313,7 +313,8 @@ the one Windows usually opens, damages the frames that pass from one program to 
 qtgmc also comes as a **plugin**, for those who work in another program. It is the same engine
 behind other doors, and all in one file again: neither ffmpeg nor any other plugin beside it. In the
 [releases](../../releases), take the `qtgmc-plugins` archive of your system: `windows-x86_64`,
-`linux-x86_64`, `linux-arm64`, or `macos` for both kinds of Mac.
+`linux-x86_64`, `linux-arm64`, or `macos` for both kinds of Mac. There is also `windows-x86`, for
+the programs that have stayed at 32 bits; more on this below.
 
 **In VapourSynth**, load `qtgmc_rs.dll` (`libqtgmc_rs.so` on Linux, `libqtgmc_rs.dylib` on macOS),
 or put it in the folder of plugins, which are loaded by themselves:
@@ -337,11 +338,17 @@ The function is called `QTGMC_rs` so that it can live beside the original script
 through untouched, and `Prefetch` is not needed: the work is already shared between the cores.
 
 **In VirtualDub**, on Windows, put `qtgmc.vdf` in the folder `plugins64`, beside the program. This
-goes for VirtualDub2 and for the original, VirtualDub 1.10.4, both in 64 bits. QTGMC is then in the
-list of filters (*Video > Filters > Add*). Put it first, before whatever crops or resizes the
-picture. It doubles the frame rate by itself; its dialog has the usual settings, and a line for the
-others. A 32-bit VirtualDub cannot take it in: deinterlace the capture with the program, and open
-the result there.
+goes for VirtualDub2 and for the original, VirtualDub 1.10.4. QTGMC is then in the list of filters
+(*Video > Filters > Add*). Put it first, before whatever crops or resizes the picture. It doubles
+the frame rate by itself; its dialog has the usual settings, and a line for the others.
+
+**If your VirtualDub2 or your AviSynth+ is a 32-bit one**, take the archive `windows-x86` instead:
+`qtgmc.vdf` then goes in `plugins32`, and `qtgmc_rs.dll` in `plugins+`. It needs Windows 10 or 11,
+as the program does. The frames are the same, byte for byte. But if you have the choice, prefer
+64 bits. In 32, the processor lends a program only half of its registers, and QTGMC runs at four
+fifths of its speed. And everything has to fit in 2 GB: plenty for a tape, and enough for 1080i with
+every preset but one, `Placebo` in 4:2:2 beyond 8 bits. When room runs short, the plugin takes more
+time; if it still cannot manage, it says so, and your program carries on.
 
 **In a video editor** that takes OpenFX effects, put the folder `QTGMC.ofx.bundle` where the editor
 looks for them:

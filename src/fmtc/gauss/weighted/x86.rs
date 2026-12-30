@@ -4,7 +4,7 @@
 //! On rend le nombre de sorties écrites ; les dernières reviennent au code commun.
 
 use super::{ONE, SHIFT, TAPS};
-use std::arch::x86_64::*;
+use crate::simd::x86::*;
 
 /// Le plus de paires de coefficients.
 const PAIRS: usize = TAPS.div_ceil(2);
@@ -17,7 +17,7 @@ fn coef_pairs(coefs: &[i32]) -> [__m128i; PAIRS] {
     for (c, &v) in c.iter_mut().zip(coefs) {
         *c = v as i16;
     }
-    // SAFETY : SSE2 fait partie du socle x86-64.
+    // SAFETY : SSE2 fait partie du socle.
     std::array::from_fn(|m| unsafe { _mm_set1_epi32(i32::from(c[2 * m] as u16) | i32::from(c[2 * m + 1]) << 16) })
 }
 
@@ -42,7 +42,7 @@ fn weighted_with(avx2: bool, taps: &[&[i16]; TAPS], coefs: &[i32], add: i32, out
     // SAFETY : `avx2` n'est vrai que si le processeur l'a.
     let done = if avx2 { unsafe { weighted_avx2(taps, pairs, add, out) } } else { 0 };
     for x in (done..whole).step_by(8) {
-        // SAFETY : SSE2 fait partie du socle x86-64 ; chaque lecture, comme l'écriture, porte sur les
+        // SAFETY : SSE2 fait partie du socle ; chaque lecture, comme l'écriture, porte sur les
         // 16 octets d'une tranche de huit éléments.
         unsafe {
             let (mut lo, mut hi) = (_mm_setzero_si128(), _mm_setzero_si128());

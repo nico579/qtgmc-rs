@@ -22,6 +22,7 @@ use crate::fftw::{Complex, Dft16};
 use crate::fma::{BaseFma, Fma};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
+use crate::pool::filled;
 use crate::simd::{rcp_newton, truncate};
 
 /// Le côté d'un bloc, ses pixels dans une image, et le pas d'un bloc au suivant.
@@ -107,7 +108,7 @@ impl Filter {
 
     /// L'image du milieu, débruitée mais pas encore arrondie.
     fn denoise<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
             // SAFETY : AVX2 et FMA sont présents, on vient de le vérifier.
             return unsafe { self.denoise_fast(stack) };
@@ -116,7 +117,7 @@ impl Filter {
     }
 
     /// Le même code, compilé pour les processeurs qui ont AVX2 et FMA : seule la vitesse change.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     #[target_feature(enable = "avx2,fma")]
     fn denoise_fast<P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         self.denoise_with::<crate::fma::HwFma, P>(stack)
@@ -125,7 +126,7 @@ impl Filter {
     #[inline(always)]
     fn denoise_with<F: Fma, P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         let (w, h) = (stack[0].w, stack[0].h);
-        let mut sums = vec![0f32; w * h];
+        let mut sums = filled(w * h, 0f32);
         let mut pixels = vec![0f32; self.images * PIXELS];
         let mut waves = vec![Complex::default(); self.dft.complex_len()];
         for y in (0..=h - SIDE).step_by(STEP) {

@@ -5,7 +5,7 @@
 
 use super::overlap::{Adder, Grid, obmc_planes};
 use super::planes::{Level, PelPlane, Super, SuperClip};
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 use super::strips;
 use super::{Mv, VectorClip, VectorField};
 use crate::clip::Clip;
@@ -78,7 +78,7 @@ fn compensate_planes<P: Pixel, const C: usize>(
     thsad: i64,
     g: &Grid,
 ) -> [Plane<P>; C] {
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
     if let Some(compensate) = strips::compensate(g) {
         return compensate(src, refp, own, mv, thsad, g);
     }
@@ -86,7 +86,7 @@ fn compensate_planes<P: Pixel, const C: usize>(
 }
 
 /// `compensate_planes`, vu comme une valeur.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
 pub(super) type Compensate<P, const C: usize> =
     fn([&Plane<P>; C], &PelPlane<P, C>, Option<&PelPlane<P, C>>, &[Mv], i64, &Grid) -> [Plane<P>; C];
 

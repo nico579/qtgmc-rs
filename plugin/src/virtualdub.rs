@@ -1,8 +1,8 @@
 //! La porte de VirtualDub : un filtre de plus dans sa liste, *QTGMC*.
 //!
-//! VirtualDub charge les greffons de son dossier `plugins64`. VirtualDub2 appelle [`FilterModModuleInit`], l'original
-//! [`VirtualdubFilterModuleInit2`], et l'un comme l'autre retient le filtre que nous lui décrivons. Posé sur une vidéo,
-//! ce filtre reçoit ensuite trois sortes de questions :
+//! VirtualDub charge les greffons de son dossier `plugins64`, ou `plugins32` s'il est de 32 bits. VirtualDub2 appelle
+//! [`FilterModModuleInit`], l'original [`VirtualdubFilterModuleInit2`], et l'un comme l'autre retient le filtre que
+//! nous lui décrivons. Posé sur une vidéo, ce filtre reçoit ensuite trois sortes de questions :
 //!
 //! - `param` : sais-tu lire ce format d'image ? VirtualDub en propose plusieurs, jusqu'à ce qu'un convienne, et
 //!   convertit la vidéo s'il le faut. Nous disons en retour la taille, la cadence et la longueur de ce qui sortira ;

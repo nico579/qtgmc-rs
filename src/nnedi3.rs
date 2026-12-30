@@ -15,7 +15,7 @@
 
 mod aligned;
 mod arith;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 mod gpu;
 #[cfg(target_arch = "aarch64")]
@@ -25,7 +25,7 @@ mod rows;
 mod screen;
 mod weights;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
@@ -150,7 +150,7 @@ impl Nnedi3 {
     /// ne se compilent donc qu'une fois, et ici : générique, `guess_fast` ne le serait que dans le programme
     /// qui l'emploie, loin des petites fonctions qu'elle incorpore, et y perdait 20 à 40 % de sa vitesse.
     fn guess(&self, rows: &[&[f32]; 6], line: &mut Line) {
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
         if kernels::available() {
             // SAFETY : les instructions voulues sont présentes, on vient de le vérifier.
             return unsafe { self.guess_fast(rows, line) };
@@ -159,8 +159,8 @@ impl Nnedi3 {
     }
 
     /// Avec les noyaux du processeur.
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    #[cfg_attr(target_arch = "x86_64", target_feature(enable = "avx2,fma"))]
+    #[cfg(any(target_feature = "sse2", target_arch = "aarch64"))]
+    #[cfg_attr(target_feature = "sse2", target_feature(enable = "avx2,fma"))]
     #[cfg_attr(target_arch = "aarch64", target_feature(enable = "neon"))]
     fn guess_fast(&self, rows: &[&[f32]; 6], line: &mut Line) {
         self.guess_with::<HwFma>(rows, line);

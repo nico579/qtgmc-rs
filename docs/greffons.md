@@ -33,6 +33,71 @@ ailleurs, le pari est perdu : ce qui était lancé s'arrête, et l'avance ne rep
 film se remet à défiler. Quel que soit l'ordre des demandes, les images sont les mêmes ; seul le
 temps change.
 
+## La mémoire, et le 4K
+
+Un greffon vit dans la mémoire d'un autre. S'il en prend trop, ce n'est pas lui qui tombe, c'est son
+hôte, avec le travail en cours. C'est arrivé : un lecteur de doom9 posa la 0.5.0 sur un film 4K,
+dans DaVinci Resolve, et Resolve se ferma. Une image y pèse vingt fois celle d'une cassette, et Rust
+arrête net un programme à qui la mémoire manque.
+
+Le greffon s'en garde maintenant de trois façons. D'abord, il ne garde que ce qui servira encore.
+Chaque étape du calcul rend un résultat [à son dernier
+usage](pipeline-qtgmc.md#ce-que-garde-chaque-étape), au lieu d'en tenir toujours le même nombre.
+
+Ensuite, il règle son avance sur la machine. Toutes ses chaînes ensemble visent le quart de la
+mémoire, la part que s'accorde aussi AviSynth+. Une cassette n'y perd rien ; en 4K, sur une machine
+de 16 Go, il ne mène plus que quelques images de front.
+
+Enfin, sous Windows, il regarde avant de prendre un bloc ce qui resterait ensuite, et laisse
+toujours 256 Mo à son hôte. S'il n'y a pas assez, il oublie tout, mène moitié moins d'images de
+front, et recommence celle qu'on attend ; puis moitié moins encore, jusqu'à n'en plus mener qu'une.
+Il y perd du temps, mais pas un octet ne change. Au-delà, il renonce à l'image, dit pourquoi, et
+l'hôte garde la main. Linux et macOS, eux, accordent volontiers une mémoire qu'ils n'ont pas : c'est
+en écrivant dans un bloc qu'on découvre qu'il manquait. On s'y tient aux deux premières précautions.
+
+Pour en juger, nous avons écrit un petit hôte, qui demande comme Resolve des images en nombres à
+virgule, à la cadence de la source, une à la fois ou dix. Le voici sur une machine de GitHub, avec
+quatre fils et 16 Go, le greffon calculant en 16 bits. La mémoire est celle de l'hôte et du greffon
+ensemble :
+
+| Le film | Demandes à la fois | la 0.5.0 | maintenant |
+|---|---|---|---|
+| 60 images de 1080i | 1 | 8,1 s et 2,6 Go | 7,2 s et 1,1 Go |
+| | 10 | 9,4 s et 4,2 Go | 6,8 s et 1,7 Go |
+| 30 images de 4K | 1 | 18,1 s et 9,7 Go | 13,5 s et 3,3 Go |
+| | 10 | l'hôte tombe | 13,5 s et 5,6 Go |
+
+Puis nous avons pris la mémoire de cette machine, jusqu'à n'en laisser que 700 Mo, et remis le
+greffon au travail sur les mêmes films, en relevant à chaque milliseconde ce qui restait : 254 Mo au
+plus bas, car les autres programmes bougent un peu, et toutes les images étaient justes.
+
+### Plusieurs images à la fois
+
+VapourSynth demande autant d'images que la machine a de fils, et elles arrivent dans le désordre.
+Celle du fond attend encore sa source que d'autres, dix rangs plus loin, sont déjà finies. Si les
+étapes ne regardaient que ces dernières, elles oublieraient ce qu'il faut à la première. Il faudrait
+le refaire, donc refaire d'abord ce dont il vient, et de proche en proche tout ce qui précède. Le
+greffon note donc chaque image, depuis sa demande jusqu'à sa fin, et les étapes gardent ce qui sert
+de la première à la dernière.
+
+Deux autres habitudes d'un hôte coûtaient cher. Un filtre placé après nous ne garde parfois qu'une
+image sur deux, comme `SelectEven()` ; l'avance calculait aussi les autres, que personne ne voulait.
+Elle suit maintenant son pas. Et un script peut montrer ensemble deux endroits du même clip : à
+chaque demande, l'un faisait oublier l'autre. Ils ont maintenant chacun leur chaîne.
+
+Voici ce qu'il en coûtait, et ce qu'il en coûte, pour 120 images du match de football de
+[`verification.md`](verification.md) dans VapourSynth, avec `Slower` : d'abord sur les quatre fils
+de notre portable, puis quand on lui en fait mener douze. Les images sont toujours les mêmes.
+
+| | 4 fils, 0.5.0 | maintenant | 12 fils, 0.5.0 | maintenant |
+|---|---|---|---|---|
+| le film d'un bout à l'autre | 4,4 s | 4,4 s | 5,4 s | 4,8 s |
+| une image rendue sur deux | 4,8 s | 4,8 s | 7,1 s | 4,7 s |
+| à la cadence de la source (`FPSDivisor=2`) | 5,4 s | 4,6 s | 28,5 s | 4,7 s |
+| deux endroits ensemble | 41,7 s | 6,5 s | 77,0 s | 5,7 s |
+
+La mémoire, elle, est partout divisée par deux ou par trois.
+
 ## AviSynth+ et VapourSynth
 
 QTGMC est né chez le premier, et le second l'a adopté. La traduction y est presque mot à mot.
@@ -102,8 +167,58 @@ Le VirtualDub d'origine entre par une porte plus ancienne, que connaît sa versi
 à ses filtres que des images de 8 bits : une capture de 10 bits y est réduite avant de nous arriver.
 Pour elle, mieux vaut VirtualDub2.
 
-L'une et l'autre n'existent que sous Windows, et en 64 bits, car les noyaux du port ne sont écrits
-que pour ces processeurs.
+Les deux portes n'existent que sous Windows.
+
+## En 32 bits
+
+Un programme ne charge que des greffons faits comme lui : un VirtualDub de 32 bits ne peut pas
+ouvrir une bibliothèque de 64. Or il en reste, et souvent pour une bonne raison, un vieux codec, un
+filtre que personne n'a refait en 64 bits. Le greffon existe donc aussi pour eux, dans l'archive
+`windows-x86`, et un AviSynth+ de 32 bits le prend de même. Il lui faut Windows 10 ou 11, comme au
+programme : la bibliothèque standard de Rust ne connaît plus les versions d'avant. Les images sont
+celles du programme, à l'octet près. Ce qui change, c'est le temps et la mémoire : si vous avez le
+choix, prenez les 64 bits.
+
+Le temps, d'abord. Un processeur tient les nombres de son calcul dans des registres, quelques cases
+à portée de main ; ce qui n'y entre pas se pose en mémoire et se reprend, avec un détour à chaque
+fois. Dans un programme de 32 bits, une instruction n'a que trois chiffres binaires pour désigner un
+registre, et n'en nomme donc que huit. Quand AMD fit passer cette famille de processeurs à 64 bits,
+en 2003, il y ajouta un quatrième chiffre, et le même processeur en montre seize.
+
+C'est dans NNEDI3 que cela se paie. Avec `Slower`, il fait plus de six mille produits pour chaque
+pixel qu'il devine. Le processeur en commence deux séries de huit par cycle, mais ne rend chaque
+résultat que quatre cycles plus tard ; pour ne jamais le faire attendre, il faut mener huit séries
+de front. En 64 bits, nous en menons douze. En 32, six séries, un poids et un pixel remplissent déjà
+les huit registres, et le calcul a dû s'écrire autrement. Voici ce qu'il en reste, dans AviSynth+
+3.7.6, en images par seconde, sur le portable et le film en 4:2:0 de [plus bas](#la-vitesse) :
+
+| | `Slower` | `Medium` | `Faster` |
+|---|---|---|---|
+| le greffon, en 64 bits | 47 | 82 | 140 |
+| le greffon, en 32 bits | 39 | 65 | 117 |
+| QTGMC 3.396s, en 64 bits | 26 | 49 | 81 |
+| QTGMC 3.396s, en 32 bits | 24 | 46 | 76 |
+
+Le greffon garde donc les quatre cinquièmes de sa vitesse. Ces mesures ont été faites à tour de
+rôle, un jour où la machine allait moins vite que pour celles de plus bas : seuls comptent leurs
+rapports.
+
+La mémoire, ensuite. Des adresses de 32 bits ne désignent que 4 Go, et Windows en garde d'ordinaire
+la moitié. VirtualDub, son codec, ses autres filtres et le nôtre se partagent les 2 Go qui restent.
+Une cassette n'en demande que le vingtième avec `Slower`, et moins du dixième avec `Placebo`. Mais
+une image de 1080i pèse cinq fois plus, et la place peut manquer.
+
+C'est donc ici que les précautions de [plus haut](#la-mémoire-et-le-4k) servent le plus, celle des
+256 Mo surtout ; ce sont alors des adresses qu'on laisse à l'hôte. Dans un AviSynth+ tenu dans 2 Go,
+le 1080i passe ainsi avec tous les préréglages, `Placebo` compris, sur 8 bits et sur 10 bits en
+4:2:0. En 4:2:2 au-delà de 8 bits, il passe jusqu'à `Very Slow` ; `Placebo` y demande trop, de même
+que `SourceMatch=3` avec `Lossless=2`. Près de la limite, le temps s'en ressent : ce `Very Slow`
+prend de 20 à 60 % de temps en plus qu'en 64 bits, selon le nombre de fils.
+
+Au-delà, le greffon renonce à l'image et dit pourquoi, et l'hôte garde la main. Qu'on lui rende de
+la place, et il reprend où il en était, avec les bonnes images. Pour l'éprouver, nous avons réservé
+dans VirtualDub2 des adresses sans rien y mettre, de plus en plus : sur une cassette, il a fallu en
+prendre 1,5 Go pour qu'il refuse.
 
 ## Les logiciels de montage
 
@@ -305,7 +420,8 @@ de machines pour lesquelles nous publions, les cinquante cas dont `cargo test` c
 empreintes, sur ses quatre films de 8, 10 et 16 bits.
 
 **Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
-`Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère.
+`Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère. La 3.7.6 de
+32 bits donne le même résultat, en 4:2:0, en 4:2:2 et en 4:4:4.
 
 **Dans VirtualDub2** (la version 44282), on exporte le film par un script, et l'on compare encore :
 YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et du RGB, que
@@ -313,7 +429,9 @@ VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux
 plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. On a rogné l'image, exporté un
 morceau du film, mis deux QTGMC à la file, et fait passer les filtres sur plusieurs fils, ce que les
 préférences de VirtualDub permettent. Pas un pixel ne diffère. Le VirtualDub d'origine, dans sa
-version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat.
+version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat. VirtualDub2 les a
+repassés en 32 bits, sur 8 et 10 bits, en RGB, sur l'image rognée et avec deux QTGMC à la file ;
+l'original n'y a pas encore été essayé.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le
@@ -350,8 +468,14 @@ proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
     cargo build --release -p qtgmc-plugin
 
 La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+,
-VapourSynth et VirtualDub, il suffit de la renommer. Pour les logiciels de montage, la norme veut
-un dossier qui dise à quel système elle est destinée :
+VapourSynth et VirtualDub, il suffit de la renommer. Celle de 32 bits se fait sous Windows, avec le
+compilateur de Microsoft :
+
+    rustup target add i686-pc-windows-msvc
+    cargo build --release -p qtgmc-plugin --target i686-pc-windows-msvc
+
+Pour les logiciels de montage, la norme veut un dossier qui dise à quel système la bibliothèque est
+destinée :
 
 ```text
 QTGMC.ofx.bundle/Contents/Win64/QTGMC.ofx

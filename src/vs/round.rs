@@ -13,7 +13,7 @@ const MAGIC: f32 = 12_582_912.0;
 
 /// L'entier le plus proche, au pair s'il y a égalité (celui de cvtps2dq), pour |v| < 2^22.
 ///
-/// `round_ties_even` donne le même résultat, mais sur un x86-64 sans SSE4.1 il devient un appel à
+/// `round_ties_even` donne le même résultat, mais sur un x86 sans SSE4.1 il devient un appel à
 /// `rintf` pour chaque pixel, et la boucle ne se vectorise plus ; ici tout reste en SSE2.
 #[inline]
 pub fn round_even(v: f32) -> i32 {

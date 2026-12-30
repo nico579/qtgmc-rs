@@ -18,13 +18,13 @@
 //! Ce fichier dit quand ce chemin vaut, et parcourt la rangée. `avx2` et `neon` y cherchent chaque
 //! bloc, dans les instructions de leur processeur.
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
 #[cfg(test)]
 mod tests;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use avx2 as kernels;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;

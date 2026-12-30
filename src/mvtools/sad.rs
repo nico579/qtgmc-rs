@@ -14,11 +14,11 @@
 
 #[cfg(target_arch = "aarch64")]
 mod neon;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 mod x86;
 #[cfg(target_arch = "aarch64")]
 use neon as kernels;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use x86 as kernels;
 
 /// La SAD de seize octets, que la recherche par rangées ajoute à ses propres sommes.
@@ -27,7 +27,7 @@ pub(super) use neon::add_sad;
 
 use super::planes::Patch;
 use crate::pixel::Pixel;
-#[cfg(target_arch = "x86_64")]
+#[cfg(target_feature = "sse2")]
 use crate::pixel::recast;
 
 /// La SAD des blocs d'une taille donnée.
@@ -46,7 +46,7 @@ type SadFn<P = u8> = unsafe fn(*const P, *const P, usize) -> i64;
 impl<P: Pixel> SadKernel<P> {
     /// Pour des blocs de `h` lignes de `w` pixels.
     pub(super) fn new(w: usize, h: usize) -> Self {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(target_feature = "sse2")]
         {
             let fixed = if size_of::<P>() == 1 {
                 x86::avx2(w, h).and_then(recast)
@@ -164,7 +164,7 @@ mod scalar {
         (0..h).map(line).sum()
     }
 }
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(not(any(target_feature = "sse2", target_arch = "aarch64")))]
 use scalar as kernels;
 
 /// La lumière d'un bloc carré de `blk` pixels : leur somme (LUMA).
@@ -180,7 +180,7 @@ pub(super) fn luma<P: Pixel>(block: Patch<P>, blk: usize) -> i32 {
 /// le plus grand des deux : peu importe donc à quel moment on la fait.
 #[inline]
 pub(super) fn satd<P: Pixel>(block: &[P], there: Patch<P>, blk: usize) -> i64 {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_feature = "sse2")]
     if let (Some([block]), Some(there)) = (P::bytes([block]), there.bytes())
         && (blk == 4 || blk.is_multiple_of(8))
     {

@@ -18,6 +18,7 @@
 
 use super::blocks::{PIXELS, WAVES};
 use crate::fftw::Complex;
+use crate::pool::filled;
 use std::sync::Arc;
 
 /// Les ondes de l'image du milieu, sans leur bruit. `spectra` en donne une, trois ou cinq qui se
@@ -44,7 +45,7 @@ fn each_wave<const N: usize>(
     flat: &[Complex],
     f: impl Fn([Complex; N], Complex) -> Complex,
 ) -> Vec<Complex> {
-    let mut out = vec![Complex::default(); spectra[0].len()];
+    let mut out = filled(spectra[0].len(), Complex::default());
     for (b, out) in out.chunks_exact_mut(WAVES).enumerate() {
         let blocks = spectra.map(|waves| &waves[b * WAVES..][..WAVES]);
         // La première onde d'un bloc est la somme de ses pixels : elle dit sa lumière.
