@@ -1,8 +1,8 @@
 name: CI
 
 # Les essais du projet, refaits à chaque envoi sur les cinq sortes de machines pour lesquelles nous
-# publions un programme. Le plus parlant est tests/images.rs : il dessine quatre petits films, les
-# désentrelace de cinquante façons, et retrouve les empreintes des images de havsfunc.
+# publions un programme, et une fois de plus en 32 bits. Le plus parlant est tests/images.rs : il dessine
+# quatre petits films, les désentrelace de cinquante façons, et retrouve les empreintes des images de havsfunc.
 #
 # Ce qui n'est pas fait ici : la comparaison avec havsfunc lui-même. Il y faut des greffons que ces
 # machines n'ont pas (voir docs/verification.md).
@@ -98,3 +98,28 @@ jobs:
       - name: Essais avec ffmpeg
         if: matrix.os != 'macos-26-intel'
         run: cargo test --release --locked --test ffmpeg -- --ignored
+
+  # Le greffon existe aussi en 32 bits, pour les VirtualDub et les AviSynth+ qui le sont restés. Le même
+  # processeur n'y offre que la moitié de ses registres, et quelques noyaux s'y écrivent autrement : tous les
+  # essais y repassent. Sauf celui de VapourSynth, qui ne se fait plus en 32 bits.
+  trente-deux-bits:
+    name: essais windows-latest, 32 bits
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Pour qui cargo compile, quand on ne lui dit rien d'autre.
+      CARGO_BUILD_TARGET: i686-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Installer Rust
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy \
+            --target "$CARGO_BUILD_TARGET"
+
+      - name: Clippy ne doit rien signaler
+        run: cargo clippy --release --workspace --all-targets --locked -- -D warnings
+
+      - name: Essais
+        run: cargo test --release --workspace --locked
