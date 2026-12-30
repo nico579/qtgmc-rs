@@ -410,7 +410,7 @@ same one. The tools are in [`tools/`](tools), for anyone who would like to
 [repeat the experiment](docs/verification.md). And for those without VapourSynth, `cargo test` draws
 four small films, of 8, 10 and 16 bits, deinterlaces them in fifty ways, and checks the fingerprints
 of havsfunc's frames. The plugin goes through the same fifty ways inside a real VapourSynth, on each
-of the five kinds of machines we publish for.
+of the five kinds of machines we publish for, and inside a real AviSynth+, of 64 and of 32 bits.
 
 Above 8 bits, the original itself makes a few mistakes: some of its thresholds do not grow as the
 numbers do, and the picture comes out a little too bright, or its noise is hardly removed. There the

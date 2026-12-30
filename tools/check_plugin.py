@@ -1,27 +1,32 @@
 """The compiled plugin, tried in a real host.
 
     python tools/check_plugin.py LIBRARY [PROGRAM FILM.y4m [FILM.y4m ...]]
+    python tools/check_plugin.py --avisynth AviSynth.dll LIBRARY PROGRAM FILM.y4m [FILM.y4m ...]
 
 LIBRARY is the plugin, under any of its names: qtgmc_rs.dll, libqtgmc_rs.so, libqtgmc_rs.dylib and QTGMC.ofx are the
 same file. Every case of tools/cases/images.txt is asked of it inside VapourSynth, which `pip install vapoursynth`
 brings on every system, and of PROGRAM, the command line tool: the frames must be the same, byte for byte. The films
 are those that `cargo test --test images` leaves in target/tmp. With LIBRARY alone, we only see that hosts can open it.
 
+On Windows, --avisynth does the same inside AviSynth+ (3.7.1 or later), which need not be installed. If that DLL is of
+32 bits, so must be LIBRARY and Python.
+
 At the door of the editors, we only ring: the file must introduce its plugin the way an OpenFX host expects. What lies
 behind is tried by `cargo test -p qtgmc-plugin`, which plays the editor.
 """
 
+import argparse
 import ctypes
+import itertools
+import json
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-import vapoursynth as vs
-
 CASES = Path(__file__).with_name("cases") / "images.txt"
 CHROMA = {"420": (1, 1), "422": (1, 0), "444": (0, 0)}
-FIELDS = {"p": vs.FIELD_PROGRESSIVE, "b": vs.FIELD_BOTTOM, "t": vs.FIELD_TOP}
+FIELDS = "pbt"  # progressive, bottom field first, top field first: 0, 1 and 2 for VapourSynth
 
 
 class OfxPlugin(ctypes.Structure):
@@ -41,33 +46,85 @@ def ring(library):
     return plugin.identifier.decode()
 
 
-def open_film(path):
-    """The y4m film as a clip, in memory."""
-    header, _, body = Path(path).read_bytes().partition(b"\n")
-    tags = {tag[:1]: tag[1:] for tag in header.decode().split()[1:]}
-    rate, scale = map(int, tags["F"].split(":"))
-    form, depth = tags["C"][:3], tags["C"][4:] if tags["C"][3:4] == "p" else ""
-    bits = int(depth) if depth.isdigit() else 8  # 422p10, but also 420paldv
-    form = vs.core.query_video_format(vs.YUV, vs.INTEGER, bits, *CHROMA[form])
-    blank = vs.core.std.BlankClip(width=int(tags["W"]), height=int(tags["H"]), format=form.id,
-                                  length=1, fpsnum=rate, fpsden=scale)
-    # In bytes, and in lines.
-    sizes = [((blank.width >> form.subsampling_w * (plane > 0)) * form.bytes_per_sample,
-              blank.height >> form.subsampling_h * (plane > 0)) for plane in range(form.num_planes)]
-    step = len(b"FRAME\n") + sum(width * height for width, height in sizes)
+class Film:
+    """A y4m film, in memory."""
 
-    def draw(n, f):
-        frame, at = f.copy(), n * step + len(b"FRAME\n")
-        for plane, (width, height) in enumerate(sizes):
-            to, stride = ctypes.cast(frame.get_write_ptr(plane), ctypes.c_void_p).value, frame.get_stride(plane)
+    def __init__(self, path):
+        self.path = path
+        header, _, self.body = Path(path).read_bytes().partition(b"\n")
+        tags = {tag[:1]: tag[1:] for tag in header.decode().split()[1:]}
+        self.width, self.height = int(tags["W"]), int(tags["H"])
+        self.rate, self.fields = tuple(map(int, tags["F"].split(":"))), tags.get("I")
+        self.chroma, depth = tags["C"][:3], tags["C"][4:] if tags["C"][3:4] == "p" else ""
+        self.bits = int(depth) if depth.isdigit() else 8  # 422p10, but also 420paldv
+        # In bytes, and in lines.
+        (ssx, ssy), sample = CHROMA[self.chroma], 1 if self.bits == 8 else 2
+        luma, chroma = (self.width * sample, self.height), ((self.width >> ssx) * sample, self.height >> ssy)
+        self.sizes = [luma, chroma, chroma]
+        self.step = len(b"FRAME\n") + sum(width * height for width, height in self.sizes)
+
+    def __len__(self):
+        return len(self.body) // self.step
+
+    def draw(self, n, planes):
+        """Copies frame n to a host, which gives of each plane the address, and the way from a line to the next."""
+        at = n * self.step + len(b"FRAME\n")
+        for (width, height), (to, stride) in zip(self.sizes, planes):
             for y in range(height):
-                ctypes.memmove(to + y * stride, body[at:at + width], width)
+                ctypes.memmove(to + y * stride, self.body[at:at + width], width)
                 at += width
-        return frame
 
-    clip = blank * (len(body) // step)
-    clip = clip.std.ModifyFrame(clip, draw)
-    return clip.std.SetFieldBased(FIELDS[tags["I"]]) if "I" in tags else clip
+
+class InVapourSynth:
+    def __init__(self, library):
+        # Not at the top: there is no VapourSynth of 32 bits.
+        import vapoursynth
+        self.vs, self.core = vapoursynth, vapoursynth.core
+        self.core.std.LoadPlugin(library)
+        print("VapourSynth", self.core.core_version.release_major, "sees", self.core.qtgmc.name)
+
+    def open(self, film):
+        rate, scale = film.rate
+        form = self.core.query_video_format(self.vs.YUV, self.vs.INTEGER, film.bits, *CHROMA[film.chroma])
+        blank = self.core.std.BlankClip(width=film.width, height=film.height, format=form.id, length=len(film),
+                                        fpsnum=rate, fpsden=scale)
+
+        def paint(n, f):
+            frame = f.copy()
+            film.draw(n, [(ctypes.cast(frame.get_write_ptr(i), ctypes.c_void_p).value, frame.get_stride(i))
+                          for i in range(3)])
+            return frame
+
+        clip = blank.std.ModifyFrame(blank, paint)
+        self.clip = clip.std.SetFieldBased(FIELDS.index(film.fields)) if film.fields else clip
+
+    def frames(self, settings):
+        for frame in self.core.qtgmc.QTGMC(self.clip, **settings).frames(close=True):
+            yield b"".join(bytes(plane) for plane in frame)
+
+    def close(self):
+        pass
+
+
+class InAviSynth:
+    def __init__(self, library, dll):
+        from avisynth import AviSynth
+        self.host = AviSynth(dll)
+        self.host.run(f'LoadPlugin("{library}")')
+        print(self.host.text("VersionString()"), "sees QTGMC_rs")
+        # One script out of two asks for several frames at a time.
+        self.ends = itertools.cycle(["", ".Prefetch(4)"])
+
+    def open(self, film):
+        self.host.show("film", film)
+
+    def frames(self, settings):
+        # Numbers, texts and booleans: a script writes them the way JSON does.
+        written = ", ".join(f"{name}={json.dumps(value)}" for name, value in settings.items())
+        return self.host.frames(f"film.QTGMC_rs({written})" + next(self.ends))
+
+    def close(self):
+        self.host.close()
 
 
 def value(text):
@@ -82,14 +139,13 @@ def value(text):
     return text
 
 
-def from_plugin(clip, words):
+def from_plugin(host, words):
     settings = {"TFF": True} | {key: value(text) for key, text in (word.split("=", 1) for word in words)}
-    frames = vs.core.qtgmc.QTGMC(clip, **settings).frames(close=True)
-    return b"".join(b"FRAME\n" + b"".join(bytes(plane) for plane in frame) for frame in frames)
+    return b"".join(b"FRAME\n" + frame for frame in host.frames(settings))
 
 
 def from_program(program, film, words):
-    with open(film, "rb") as source:
+    with open(film.path, "rb") as source:
         run = subprocess.run([program, "-", "-", "TFF=True", *words], stdin=source, capture_output=True)
     if run.returncode:
         sys.exit(f"{' '.join(words)}: {run.stderr.decode()}")
@@ -97,22 +153,28 @@ def from_program(program, film, words):
 
 
 def main():
-    library, *others = [str(Path(name).resolve()) for name in sys.argv[1:]]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--avisynth", metavar="AviSynth.dll")
+    parser.add_argument("library")
+    parser.add_argument("program", nargs="?")
+    parser.add_argument("films", metavar="FILM.y4m", nargs="*")
+    given = parser.parse_args()
+    library = str(Path(given.library).resolve())
     print("editors see", ring(library))
-    vs.core.std.LoadPlugin(library)
-    print("VapourSynth", vs.core.core_version.release_major, "sees", vs.core.qtgmc.name)
-    if not others:
+    host = InAviSynth(library, Path(given.avisynth).resolve()) if given.avisynth else InVapourSynth(library)
+    if not given.program:
         return
-    program, *films = others
+    program = str(Path(given.program).resolve())
     cases = [shlex.split(line.partition("#")[0]) for line in CASES.read_text(encoding="utf-8").splitlines()]
     wrong = tried = 0
-    for film in films:
-        clip = open_film(film)
+    for film in map(Film, given.films):
+        host.open(film)
         for words in filter(None, cases):
             tried += 1
-            if from_plugin(clip, words) != from_program(program, film, words):
+            if from_plugin(host, words) != from_program(program, film, words):
                 wrong += 1
-                print("DIFFERENT", Path(film).name, *words)
+                print("DIFFERENT", Path(film.path).name, *words)
+    host.close()
     print(f"{tried} outputs, {wrong} different from the program's")
     sys.exit(wrong > 0 or not tried)
 

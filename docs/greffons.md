@@ -421,7 +421,8 @@ empreintes, sur ses quatre films de 8, 10 et 16 bits.
 
 **Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
 `Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère. La 3.7.6 de
-32 bits donne le même résultat, en 4:2:0, en 4:2:2 et en 4:4:4.
+32 bits donne le même résultat, en 4:2:0, en 4:2:2 et en 4:4:4. Avec `--avisynth`, le même outil y
+refait les cinquante cas, en 64 et en 32 bits.
 
 **Dans VirtualDub2** (la version 44282), on exporte le film par un script, et l'on compare encore :
 YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et du RGB, que

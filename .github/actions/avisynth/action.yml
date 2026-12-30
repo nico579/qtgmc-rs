@@ -1,0 +1,19 @@
+name: AviSynth+
+description: AviSynth+ dans avisynth/x64 et avisynth/x86. Rien ne s'installe.
+
+# L'archive que publient ses auteurs, telle que nous l'avons essayée : l'empreinte y veille. Quatre travaux s'en servent,
+# dans ci.yml et dans release.yml.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VERSION: 3.7.6
+        ARCHIVE: AviSynthPlus_3.7.6_20261025-filesonly
+        SHA256: e7b6273563e10f59857a4085ba0ee7943a639efb73fe3b4ae1ef8c4d19878b9a
+      run: |
+        releases=https://github.com/AviSynth/AviSynthPlus/releases/download
+        curl --retry 3 -sSfLo avisynth.7z "$releases/v$VERSION/$ARCHIVE.7z"
+        echo "$SHA256  avisynth.7z" | sha256sum -c
+        7z x avisynth.7z > /dev/null
+        mv "$ARCHIVE" avisynth
