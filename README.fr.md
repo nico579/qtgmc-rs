@@ -379,9 +379,10 @@ QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il trav
 - mettez QTGMC **en premier**, avant tout ce qui agrandit, déplace ou recolore l'image ;
 - veillez à ce que le logiciel lui-même **ne désentrelace rien**. DaVinci Resolve le fait de son
   propre chef pour tout clip qu'il sait entrelacé : déclarez le clip progressif (*Clip Attributes >
-  Video > Field Dominance: Progressive*), et donnez au montage la taille de la vidéo, car Resolve y
-  met le clip avant d'appliquer l'effet. Dans VEGAS Pro, choisissez *Deinterlace method: None* et
+  Video > Field Dominance: Progressive*). Dans VEGAS Pro, choisissez *Deinterlace method: None* et
   *Resample mode: Disable* ;
+- donnez au montage **la taille de la vidéo** : Resolve et Baselight y mettent le clip avant
+  d'appliquer l'effet, et dans une image étirée on ne distingue plus les trames ;
 - si la vidéo a 10 bits ou davantage, cochez *16 bits* dans les réglages de l'effet. Ce que donne un
   logiciel de montage ne laisse pas voir la profondeur du fichier, et le greffon travaillerait sur 8
   bits ;
@@ -391,10 +392,12 @@ QTGMC figure alors parmi les effets, dans le groupe Deinterlace. Pour qu'il trav
 
 Nous l'avons essayé dans DaVinci Resolve 20.3 (la version gratuite, sous Windows), dans
 [Natron](https://github.com/NatronGitHub/Natron) 2.5 et dans
-[BananaV](https://github.com/acasoq-web/BananaV) 0.4, mais pas encore dans VEGAS Pro : si vous vous
-en servez, [dites-nous](../../issues) ce qu'il en est. Kdenlive et Shotcut ne peuvent pas
-l'accueillir, car le moteur qu'ils partagent ne montre à un effet qu'une image à la fois, et il faut
-à QTGMC ses voisines. Pour eux, désentrelacez d'abord le fichier.
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4. Un lecteur de doom9 [s'en sert dans
+Baselight](https://forum.doom9.org/showthread.php?p=2053928#post2053928), sur un Mac. Personne ne
+nous a encore parlé de VEGAS Pro : si vous vous en servez, [dites-nous](../../issues) ce qu'il en
+est. Kdenlive et Shotcut ne peuvent pas l'accueillir, car le moteur qu'ils partagent ne montre à un
+effet qu'une image à la fois, et il faut à QTGMC ses voisines. Pour eux, désentrelacez d'abord le
+fichier.
 
 [Une page](docs/greffons.md) raconte comment le greffon travaille dans chacun de ces programmes, à
 quelle vitesse, et comment on sait que ses images sont justes.

@@ -5,7 +5,7 @@
 //! que si le greffon l'avait demandée d'avance, et compte celles qu'on ne lui rend pas.
 
 use super::api::*;
-use super::chains::{count, forget, tidy};
+use super::chains::{age, count, forget, tidy};
 use super::colour::{Matrix, Sample, halve, widen};
 use super::{Level, OfxGetNumberOfPlugins, OfxGetPlugin, RECENT};
 use crate::sample;
@@ -19,7 +19,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Ce que répond un hôte à qui lui parle d'une chose qu'il ne connaît pas.
 const UNKNOWN: Status = 3;
@@ -460,6 +460,14 @@ impl Editor {
         named[name].set.0.lock().unwrap().insert(("OfxParamPropDefault".into(), 0), value);
     }
 
+    /// Comme Baselight, il ne dit pas où finit le clip ; et au-delà, il n'a rien à donner.
+    fn hide_the_end(&mut self) {
+        self.last = 1_000_000_000;
+        let named = self.named.lock().unwrap();
+        let mut source = named["Source"].set.0.lock().unwrap();
+        source.insert(("OfxImageEffectPropFrameRange".into(), 1), Value::Double(0.0));
+    }
+
     fn matrix<P: Level>(&self) -> Matrix {
         Matrix::new(false, self.bytes, self.linear, P::DEPTH)
     }
@@ -625,7 +633,7 @@ fn a_rounding_is_not_a_change() {
 }
 
 /// Deux copies de l'effet, l'une pour les images paires, l'autre pour les impaires : une seule chaîne leur suffit, et
-/// ce sont toujours les images du programme. Quand elles s'en vont, la chaîne aussi.
+/// ce sont toujours les images du programme. Quand elles s'en vont, elle les attend un peu, puis s'en va aussi.
 #[test]
 fn copies_of_the_effect_share_a_chain() {
     let film = film(19, 0);
@@ -636,7 +644,131 @@ fn copies_of_the_effect_share_a_chain() {
         assert_eq!(count::<u8>(19), 1, "instant {time}");
     }
     drop(copies);
+    assert_eq!(count::<u8>(19), 1);
+    forget(19);
     assert_eq!(count::<u8>(19), 0);
+}
+
+/// Baselight fait une copie de l'effet pour chaque image, et la jette aussitôt. Chacune reprend où en était celle
+/// d'avant : la même chaîne sert d'un bout à l'autre du clip, et l'on ne redemande rien de ce qu'on a déjà lu.
+#[test]
+fn a_copy_may_last_one_image() {
+    let film = film(27, 0);
+    let expected = whole(&film, &[]);
+    for cut in [0, 1] {
+        let before = JOB.with(|job| job.total.get());
+        for time in 0..54 - cut {
+            let copy = Editor::new(film.clone(), 2, cut, false);
+            assert!(copy.render(time).unwrap() == *expected[time + cut], "coupe {cut}, instant {time}");
+            drop(copy);
+            assert_eq!(count::<u8>(27), 1, "coupe {cut}, instant {time}");
+        }
+        // Une par instant, vingt-six d'avance, et de quoi deviner où change l'image.
+        let read = JOB.with(|job| job.total.get()) - before;
+        assert!(read <= 54 + 26 + 9, "coupe {cut} : {read} images lues");
+        forget(27);
+        assert_eq!(count::<u8>(27), 0);
+    }
+}
+
+/// Pendant un fondu, l'hôte passe d'un clip à l'autre à chaque image. Chaque copie retrouve la chaîne de son clip.
+#[test]
+fn a_dissolve_keeps_two_chains() {
+    let films = [film(28, 0), film(28, 30)];
+    let expected = films.each_ref().map(|film| whole(film, &[]));
+    let before = JOB.with(|job| job.total.get());
+    for time in 10..40 {
+        for (film, expected) in films.iter().zip(&expected) {
+            let copy = Editor::new(film.clone(), 2, 0, false);
+            assert!(copy.render(time).unwrap() == *expected[time], "instant {time}");
+        }
+        assert_eq!(count::<u8>(28), 2, "instant {time}");
+    }
+    let read = JOB.with(|job| job.total.get()) - before;
+    assert!(read <= 2 * (30 + 28 + 9), "{read} images lues");
+}
+
+/// Deux clips qui se suivent montrent au même instant le même noir, qui dure. Rien ne dit que l'un soit la suite de
+/// l'autre : on revoit toutes les images, et l'on s'aperçoit que non.
+#[test]
+fn a_still_image_proves_nothing() {
+    let (mut one, mut other) = (film(29, 0), film(29, 30));
+    let still = one[10].clone();
+    one[8..=12].fill(still.clone());
+    other[8..=12].fill(still);
+    let expected = whole(&other, &[]);
+    for time in 0..20 {
+        Editor::new(one.clone(), 2, 0, false).render(time).unwrap();
+    }
+    for (time, expected) in expected.iter().enumerate().take(30).skip(20) {
+        let copy = Editor::new(other.clone(), 2, 0, false);
+        assert!(copy.render(time).unwrap() == **expected, "instant {time}");
+    }
+}
+
+/// Si les images d'un hôte ne se suivent pas, chaque copie laisse une chaîne qui ne servira plus. Elles ne s'entassent
+/// pas pour autant.
+#[test]
+fn chains_do_not_pile_up() {
+    for light in 0..5 {
+        let copy = Editor::new(film(30, 10 * light), 2, 0, false);
+        copy.render(20).unwrap();
+        assert!(count::<u8>(30) <= 2, "film {light}");
+        drop(copy);
+        assert!(count::<u8>(30) <= 2, "film {light}");
+    }
+    forget(30);
+    // De même quand des effets s'en vont ensemble.
+    let copies = [0, 10, 20, 30].map(|light| {
+        let copy = Editor::new(film(30, light), 2, 0, false);
+        copy.render(20).unwrap();
+        copy
+    });
+    assert_eq!(count::<u8>(30), 4);
+    drop(copies);
+    assert_eq!(count::<u8>(30), 2);
+}
+
+/// Un hôte peut ne pas dire où finit le clip. Si loin qu'on prenne de l'avance, il n'en manque aucune image : tout se
+/// passe comme si la dernière durait.
+#[test]
+fn a_host_may_hide_the_end() {
+    let film = film(33, 0);
+    let expected = whole(&[film.clone(), vec![film[32].clone(); 20]].concat(), &[]);
+    for (time, expected) in expected.iter().enumerate().take(66).skip(30) {
+        let mut copy = Editor::new(film.clone(), 2, 0, false);
+        copy.hide_the_end();
+        assert!(copy.render(time).unwrap() == **expected, "instant {time}");
+    }
+}
+
+/// Et si son horloge repart à chaque copie, tous ses instants sont le premier. On n'y gagne rien, mais on ne se trompe
+/// pas de trame.
+#[test]
+fn a_clock_may_start_again_with_each_copy() {
+    let film = film(34, 0);
+    for time in [0, 1, 0, 2, 3, 3, 2, 4, 5, 6, 7, 6] {
+        let rest = film[time / 2..].to_vec();
+        let expected = whole(&rest, &[]);
+        let mut copy = Editor::new(rest, 2, time % 2, false);
+        copy.hide_the_end();
+        assert!(copy.render(0).unwrap() == *expected[time % 2], "instant {time}");
+    }
+}
+
+/// Après la dernière image, l'hôte ne nous appelle plus. La chaîne s'en va tout de même.
+#[test]
+fn a_chain_left_behind_goes_by_itself() {
+    let copy = Editor::new(film(31, 0), 2, 0, false);
+    copy.render(9).unwrap();
+    drop(copy);
+    assert_eq!(count::<u8>(31), 1);
+    age(31);
+    let start = Instant::now();
+    while count::<u8>(31) > 0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "elle est toujours là");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Deux clips de même longueur et qui commencent de même passent d'abord pour des copies. Dès qu'ils diffèrent, chacun

@@ -248,8 +248,9 @@ Sur une image de synthèse de même taille, en microsecondes :
 ## Ce qui reste
 
 - **dfttest** prenait 47 des 61 ms par image de `EZDenoise=2.0 Denoiser=dfttest`, une colonne
-  à la fois. Ses blocs passent désormais quatre de front (`src/simd/lanes.rs`). Sur le PC, où
-  ils vont par huit, l'étape dure cinq à sept fois moins ; aucun Mac ne l'a encore mesurée.
+  à la fois. Ses blocs passent désormais quatre de front (`src/simd/lanes.rs`). Sur les machines
+  de GitHub, un film ainsi débruité va 2,4 fois plus vite avec un processeur ARM de serveur, et
+  de 2,3 à 3,6 fois plus vite sur un Mac à puce Apple.
 - **NNEDI3** : 43 % du calcul aux réglages conseillés. Seule l'unité matricielle de la
   puce (SME) pourrait changer l'ordre de grandeur. Non essayé : les cœurs se la
   partagent, il faudrait de l'assembleur et une version NEON de repli.

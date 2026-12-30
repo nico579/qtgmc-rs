@@ -367,9 +367,9 @@ QTGMC is then among the effects, in the group Deinterlace. For it to work well:
 - put QTGMC **first**, before whatever resizes, moves or recolours the picture;
 - have the editor itself **deinterlace nothing**. DaVinci Resolve does it unasked to any clip it
   knows to be interlaced: declare the clip progressive (*Clip Attributes > Video > Field Dominance:
-  Progressive*), and give the timeline the size of the video, because Resolve brings the clip to
-  that size before the effect. In VEGAS Pro, choose *Deinterlace method: None* and *Resample mode:
-  Disable*;
+  Progressive*). In VEGAS Pro, choose *Deinterlace method: None* and *Resample mode: Disable*;
+- give the timeline **the size of the video**: Resolve and Baselight bring the clip to that size
+  before the effect, and a stretched picture has no fields left to tell apart;
 - if the video has 10 bits or more, tick *16 bits* among the settings of the effect. What an editor
   hands over does not show the depth of the file, and the plugin would work on 8 bits;
 - if motion jerks back and forth, the fields are taken in the wrong order: choose the other one in
@@ -377,10 +377,11 @@ QTGMC is then among the effects, in the group Deinterlace. For it to work well:
 
 We have tried it in DaVinci Resolve 20.3 (the free version, on Windows),
 [Natron](https://github.com/NatronGitHub/Natron) 2.5 and
-[BananaV](https://github.com/acasoq-web/BananaV) 0.4, but not yet in VEGAS Pro: if you use it,
-[tell us](../../issues) how it goes. Kdenlive and Shotcut cannot take it in, because the engine they
-share shows an effect one frame at a time, and QTGMC needs the neighbouring ones. For them,
-deinterlace the file first.
+[BananaV](https://github.com/acasoq-web/BananaV) 0.4. A reader of doom9 [runs it in
+Baselight](https://forum.doom9.org/showthread.php?p=2053928#post2053928), on a Mac. Nobody has told
+us about VEGAS Pro yet: if you use it, [let us know](../../issues) how it goes. Kdenlive and Shotcut
+cannot take it in, because the engine they share shows an effect one frame at a time, and QTGMC
+needs the neighbouring ones. For them, deinterlace the file first.
 
 [One page](docs/greffons.md), in French, tells how the plugin works in each of these programs, how
 fast it is, and how we know that its frames are right.
