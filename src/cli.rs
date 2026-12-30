@@ -2,7 +2,7 @@
 
 use crate::ffmpeg::ENCODING;
 use clap::Parser;
-use qtgmc::clip::{Format, affordable_requests};
+use qtgmc::clip::{Format, affordable_requests, usual_requests};
 use qtgmc::qtgmc::Params;
 use qtgmc::y4m::Header;
 use qtgmc::zimg::ChromaLoc;
@@ -140,7 +140,8 @@ impl Cli {
     /// Combien d'images calculer à la fois, quand la source en a de cette forme. Le programme est chez lui : il
     /// s'accorde la moitié de la mémoire.
     pub fn requests(&self, format: &Format, p: &Params) -> usize {
-        self.requests.unwrap_or_else(|| affordable_requests(format, p.fps_divisor.max(1) as usize, 2)).max(1)
+        let affordable = || affordable_requests(format, p.fps_divisor.max(1) as usize, 2);
+        self.requests.unwrap_or_else(|| usual_requests().min(affordable())).max(1)
     }
 }
 

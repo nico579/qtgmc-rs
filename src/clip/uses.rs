@@ -17,9 +17,10 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::mem::take;
 use std::panic::Location;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Combien de résultats garder, quand on n'en sait rien.
+/// À combien de rangs garder les résultats, quand on n'en sait rien.
 const UNTOLD: usize = 24;
 
 /// Et pendant la répétition : assez pour qu'aucun ne se refasse, car ce serait redemander ceux dont il vient.
@@ -66,10 +67,9 @@ impl Tally {
 
 /// Ce que doit savoir une étape qui se crée.
 pub(super) struct Known {
-    /// Combien de demandes recevra chaque résultat, d'après son rang : un tour du dessin.
-    pub asked: Arc<[usize]>,
-    /// Combien elle en garde au plus, et jusqu'à combien de rangs de celui qu'on demande.
-    pub room: usize,
+    habit: Habit,
+    /// Sur combien d'images s'étalent celles qu'on calcule en même temps. Chez un hôte, cela change à chaque demande.
+    span: Arc<AtomicUsize>,
     /// Pendant la répétition, où noter les demandes.
     pub tally: Option<Arc<Mutex<Tally>>>,
 }
@@ -77,7 +77,28 @@ pub(super) struct Known {
 impl Known {
     /// Rien, sinon la place qu'on lui donne : elle garde ce qu'elle a fait de plus proche.
     pub(super) fn only(room: usize) -> Known {
-        Known { asked: Arc::new([usize::MAX]), room, tally: None }
+        Known::with([usize::MAX].into(), room, 0, Arc::default())
+    }
+
+    /// Les images en cours et `more` autres, si souvent qu'on les demande.
+    pub(super) fn last(more: usize, span: Arc<AtomicUsize>) -> Known {
+        Known::with([usize::MAX].into(), more, 1, span)
+    }
+
+    pub(super) fn with(asked: Arc<[usize]>, back: usize, pace: usize, span: Arc<AtomicUsize>) -> Known {
+        Known { habit: Habit { asked, back, pace }, span, tally: None }
+    }
+
+    /// Combien de demandes recevra d'ordinaire le résultat `n`.
+    pub(super) fn usual(&self, n: usize) -> usize {
+        self.habit.asked[n % self.habit.asked.len()]
+    }
+
+    /// À combien de rangs de celui qu'on demande elle garde les autres. Pendant que se calcule la première des images
+    /// en cours, la dernière est loin devant. Et chacune demande ses résultats dans l'ordre qu'elle veut : il faut
+    /// compter une image de plus.
+    pub(super) fn room(&self) -> usize {
+        self.habit.back + self.habit.pace * (self.span.load(Ordering::Relaxed) + 1)
     }
 }
 
@@ -85,8 +106,8 @@ impl Known {
 #[derive(Default)]
 struct Rising {
     uses: Uses,
-    /// Combien d'images on en calculera de front.
-    at_once: usize,
+    /// Sur combien d'images s'étaleront celles qu'on calculera en même temps.
+    span: Arc<AtomicUsize>,
     /// Pendant la répétition : chaque étape, et les demandes qu'elle reçoit.
     tallies: Option<Vec<(Step, Arc<Mutex<Tally>>)>>,
     /// Combien d'étapes chaque ligne a déjà créées.
@@ -118,9 +139,10 @@ impl Uses {
         Uses(steps.collect())
     }
 
-    /// Ce que monte `build`, où l'on calculera `at_once` images de front : chaque étape sait ce qu'elle a à garder.
-    pub fn told_to<T>(&self, at_once: usize, build: impl FnOnce() -> T) -> T {
-        raise(Rising { uses: self.clone(), at_once, ..Rising::default() }, build).0
+    /// Ce que monte `build`, où les images qu'on calcule en même temps s'étaleront sur `span` : chaque étape sait ce
+    /// qu'elle a à garder.
+    pub fn told_to<T>(&self, span: &Arc<AtomicUsize>, build: impl FnOnce() -> T) -> T {
+        raise(Rising { uses: self.clone(), span: span.clone(), ..Rising::default() }, build).0
     }
 }
 
@@ -149,11 +171,8 @@ pub(super) fn known(site: &'static Location<'static>, len: usize) -> Known {
             tallies.push((step, tally.clone()));
             return Known { tally: Some(tally), ..Known::only(REHEARSED) };
         }
-        rising.uses.0.get(&step).map_or(Known::only(UNTOLD), |Habit { asked, back, pace }| {
-            // Pendant que se calcule la première des images de front, la dernière est loin devant. Et chacune demande
-            // ses résultats dans l'ordre qu'elle veut : il faut compter une image de plus.
-            Known { asked: asked.clone(), room: back + pace * (rising.at_once + 1), tally: None }
-        })
+        let habit = rising.uses.0.get(&step).cloned();
+        habit.map_or(Known::only(UNTOLD), |habit| Known { habit, span: rising.span.clone(), tally: None })
     })
 }
 
@@ -229,13 +248,15 @@ mod tests {
         let site = Location::caller();
         let habit = |times, back, pace| Habit { asked: Arc::new([times]), back, pace };
         let uses = Uses(BTreeMap::from([((site, 0), habit(3, 4, 1)), ((site, 1), habit(5, 6, 2))]));
+        let span = Arc::new(AtomicUsize::new(0));
         let told = |at_once| {
-            uses.told_to(at_once, || [0; 3].map(|_| known(site, 100)).map(|Known { asked, room, .. }| (asked[0], room)))
+            span.store(at_once, Ordering::Relaxed);
+            uses.told_to(&span, || [0; 3].map(|_| known(site, 100)).map(|known| (known.usual(0), known.room())))
         };
         assert_eq!(told(1), [(3, 6), (5, 10), (usize::MAX, UNTOLD)]);
         assert_eq!(told(24), [(3, 29), (5, 56), (usize::MAX, UNTOLD)]);
         // Hors de toute chaîne, une étape ne sait rien, même après une panique.
-        assert!(catch_unwind(|| uses.told_to(1, || panic!("exprès"))).is_err());
-        assert_eq!(known(site, 100).room, UNTOLD);
+        assert!(catch_unwind(|| uses.told_to(&span, || panic!("exprès"))).is_err());
+        assert_eq!(known(site, 100).room(), UNTOLD);
     }
 }

@@ -38,13 +38,12 @@ pub fn usual_requests() -> usize {
     (2 * rayon::current_num_threads()).min(most)
 }
 
-/// La même chose quand on ne veut prendre qu'une part de la mémoire de la machine, une sur `share`. La source a des
-/// images de cette forme, et l'on en rend une sur `divisor` (`FPSDivisor`). Une cassette n'y perd rien ; en 4K, vingt
-/// images de front prendraient plus de mémoire qu'il n'y en a.
+/// Combien on peut en calculer, si l'on ne prend qu'une part de la mémoire de la machine, une sur `share`. La source a
+/// des images de cette forme, et l'on en rend une sur `divisor` (`FPSDivisor`). Une cassette n'y perd rien ; en 4K,
+/// vingt images de front prendraient plus de mémoire qu'il n'y en a.
 pub fn affordable_requests(format: &Format, divisor: usize, share: u64) -> usize {
-    let usual = usual_requests();
     let within = |installed| within(installed / share, format.bytes(), divisor);
-    memory::installed().map_or(usual, |installed| within(installed).clamp(1, usual))
+    memory::installed().map_or(usize::MAX, |installed| within(installed).max(1))
 }
 
 /// Combien d'images on peut calculer à la fois avec `budget` octets, quand une image de la source en pèse `frame`.
@@ -171,7 +170,7 @@ mod tests {
         assert_eq!([64, 32, 16, 8].map(|gigabytes| within(quarter(gigabytes), uhd, 2)), [30, 12, 4, 0]);
         // Quand on ne sait pas encore ce que pèse une image, on ne s'en inquiète pas.
         assert!(within(quarter(8), 0, 1) > 24);
-        assert!((1..=usual_requests()).contains(&affordable_requests(&FMT, 1, 4)));
+        assert!(affordable_requests(&FMT, 1, 4) >= 1);
     }
 
     /// La panique d'un filtre remonte à celui qui rend, au lieu de bloquer le rendu ou d'arrêter le

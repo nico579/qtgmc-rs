@@ -42,6 +42,8 @@ use crate::pixel::Pixel;
 use interpolate::Fields;
 use motion::Motion;
 use sharpen::Limit;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 /// Monte la chaîne : du clip d'entrée à celui de sortie, dont on calculera `requests` images à la fois. Une
 /// répétition dit d'abord à chaque étape ce qu'on lui demandera, donc ce qu'elle a à garder.
@@ -51,7 +53,8 @@ pub fn chain<P: Pixel>(
     requests: usize,
     graph: &mut Graph<P>,
 ) -> Result<Clip<P>, String> {
-    rehearsal::uses(input.fmt, inject, &graph.settings).told_to(requests, || assemble(input, inject, graph))
+    let uses = rehearsal::uses(input.fmt, inject, &graph.settings);
+    uses.told_to(&Arc::new(AtomicUsize::new(requests)), || assemble(input, inject, graph))
 }
 
 /// La chaîne, une étape après l'autre.
@@ -177,8 +180,7 @@ mod tests {
     use crate::test_film::{FILM, film, settings};
     use crate::test_util::Lcg;
     use std::convert::Infallible;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     /// Ce que rend QTGMC du petit film, un peu de grain en plus, porté à la profondeur demandée : tous les
     /// pixels de la sortie, comptés en niveaux de 8 bits.

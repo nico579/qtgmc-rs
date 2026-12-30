@@ -275,7 +275,13 @@ impl<P: Pixel> Filter<P> {
     }
 
     /// L'image que promet `plan`, dans la mémoire de VapourSynth.
-    fn render(&self, n: usize, plan: &Plan, context: *mut Context, core: *mut Core) -> Result<*const Picture, String> {
+    fn render(
+        &self,
+        n: usize,
+        plan: &Plan<P>,
+        context: *mut Context,
+        core: *mut Core,
+    ) -> Result<*const Picture, String> {
         let api = self.source.api;
         let frame = self.hosted.render(plan, |n| self.copy(n, context))?;
         let origin = self.ask(self.hosted.origin(n), context)?;
@@ -327,7 +333,7 @@ unsafe extern "system" fn get_frame<P: Pixel>(
             return null_mut();
         }
         // Tout est là, ou bien la source a échoué : le plan a servi dans les deux cas.
-        let plan = (!(*frame_data).is_null()).then(|| Box::<Plan>::from_raw((*frame_data).cast()));
+        let plan = (!(*frame_data).is_null()).then(|| Box::<Plan<P>>::from_raw((*frame_data).cast()));
         *frame_data = null_mut();
         let Some(plan) = plan.filter(|_| reason == ALL_FRAMES_READY) else { return null_mut() };
         guarded(|| filter.render(n, &plan, context, core)).unwrap_or_else(|text| {

@@ -9,9 +9,10 @@
 //! Quand deux fils demandent ensemble le même résultat, un seul le calcule, et l'autre attend.
 
 use super::profile;
-use super::uses::{Known, Tally, known};
+use super::uses::{Known, known};
 use std::collections::BTreeMap;
 use std::panic::Location;
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Une suite de résultats qu'on demande par leur rang : des images, des vecteurs, des pyramides.
@@ -40,69 +41,53 @@ pub fn node<T: Send + Sync + 'static>(
     Arc::new(Computed::new(known(site, len), len, compute, site))
 }
 
-/// Une étape qui garde ses `room` derniers résultats, si souvent qu'on les ait demandés.
+/// Une étape qui garde les images en cours et `more` autres, si souvent qu'on les ait demandées.
 #[track_caller]
 pub fn keeping<T: Send + Sync + 'static>(
-    room: usize,
+    more: usize,
+    span: &Arc<AtomicUsize>,
     len: usize,
     compute: impl Fn(usize) -> T + Send + Sync + 'static,
 ) -> Node<T> {
-    Arc::new(Computed::new(Known::only(room), len, compute, Location::caller()))
+    Arc::new(Computed::new(Known::last(more, span.clone()), len, compute, Location::caller()))
 }
 
 struct Computed<T, F> {
     len: usize,
     compute: F,
+    known: Known,
     kept: Mutex<Kept<T>>,
-    /// Pendant une répétition, où noter les demandes.
-    tally: Option<Arc<Mutex<Tally>>>,
     /// La ligne qui a créé l'étape, pour le relevé des temps.
     site: &'static Location<'static>,
 }
 
 impl<T, F> Computed<T, F> {
     fn new(known: Known, len: usize, compute: F, site: &'static Location<'static>) -> Self {
-        let Known { asked, room, tally } = known;
-        Computed { len, compute, kept: Mutex::new(Kept { usual: asked, room, places: BTreeMap::new() }), tally, site }
+        Computed { len, compute, known, kept: Mutex::new(Kept(BTreeMap::new())), site }
     }
 }
 
 /// La place d'un résultat, vide tant qu'un fil le calcule.
 type Place<T> = Arc<OnceLock<Arc<T>>>;
 
-/// Les résultats que garde une étape.
-struct Kept<T> {
-    /// Combien de fois on demande d'ordinaire chacun, d'après son rang : un tour du dessin, qui se répète.
-    usual: Arc<[usize]>,
-    /// Combien elle en garde au plus, et de combien de rangs ils s'éloignent de celui qu'on demande. Ceux qui servent
-    /// encore y tiennent. Les autres, on ne les a pas demandés autant que d'habitude : à un changement de plan, on
-    /// regarde moins loin. Le film est passé, ils ne serviront plus.
-    room: usize,
-    /// Leurs places, et combien de fois on les a déjà demandées.
-    places: BTreeMap<usize, (Place<T>, usize)>,
-}
+/// Les résultats que garde une étape : leurs places, et combien de fois on les a déjà demandées.
+struct Kept<T>(BTreeMap<usize, (Place<T>, usize)>);
 
 impl<T> Kept<T> {
-    /// La place du résultat `n`. À son dernier usage, on ne la garde pas : ceux qui l'ont demandée la tiennent, et le
-    /// résultat s'en va avec eux.
+    /// La place du résultat `n`, qu'on demande d'ordinaire `usual` fois. À son dernier usage, on ne la garde pas : ceux
+    /// qui l'ont demandée la tiennent, et le résultat s'en va avec eux.
     ///
-    /// `at_an_end` : un des deux bouts du film. Les étapes qui regardent au-delà y retombent, et le demandent une
-    /// fois de plus qu'un autre.
-    fn place(&mut self, n: usize, at_an_end: bool) -> Place<T> {
-        let (place, asked) = self.places.entry(n).or_default();
+    /// Ceux qui servent encore sont à `room` rangs de lui, au plus. Les autres, on ne les a pas demandés autant que
+    /// d'habitude : à un changement de plan, on regarde moins loin. Le film est passé, ils ne serviront plus.
+    fn place(&mut self, n: usize, usual: usize, room: usize) -> Place<T> {
+        let places = &mut self.0;
+        let (place, asked) = places.entry(n).or_default();
         *asked += 1;
-        let (place, last) = (place.clone(), *asked >= self.usual[n % self.usual.len()] && !at_an_end);
+        let (place, last) = (place.clone(), *asked >= usual);
         if last {
-            self.places.remove(&n);
+            places.remove(&n);
         }
-        // S'il faut en oublier, que ce soit le plus éloigné : l'hôte peut aussi jouer le film à l'envers.
-        while let (Some((&first, _)), Some((&end, _))) = (self.places.first_key_value(), self.places.last_key_value()) {
-            let (before, after) = (n.saturating_sub(first), end.saturating_sub(n));
-            if self.places.len() <= self.room && before.max(after) <= self.room {
-                break;
-            }
-            self.places.remove(if before >= after { &first } else { &end });
-        }
+        places.retain(|&kept, _| kept.abs_diff(n) <= room);
         place
     }
 }
@@ -115,13 +100,17 @@ impl<T: Send + Sync, F: Fn(usize) -> T + Send + Sync> Source<T> for Computed<T, 
     fn get(&self, n: usize) -> Arc<T> {
         assert!(self.len > 0, "clip vide");
         let n = n.min(self.len - 1);
-        if let Some(tally) = &self.tally {
+        if let Some(tally) = &self.known.tally {
             tally.lock().unwrap().note(n);
         }
-        let place = self.kept.lock().unwrap().place(n, n == 0 || n == self.len - 1);
+        // Les étapes qui regardent au-delà du film retombent sur l'un de ses deux bouts, et le demandent une fois de
+        // plus qu'un autre.
+        let at_an_end = n == 0 || n == self.len - 1;
+        let usual = if at_an_end { usize::MAX } else { self.known.usual(n) };
+        let place = self.kept.lock().unwrap().place(n, usual, self.known.room());
         let compute = || Arc::new((self.compute)(n));
         // Le temps d'une répétition n'est pas celui du film.
-        if self.tally.is_none() && profile::enabled() {
+        if self.known.tally.is_none() && profile::enabled() {
             profile::timed(self.site, &place, compute).clone()
         } else {
             place.get_or_init(compute).clone()
@@ -145,19 +134,18 @@ impl<T: Send + Sync> Source<T> for Stored<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     /// Une étape dont chaque résultat est le double de son rang, et combien elle en a calculé.
     fn doubles(asked: &[usize], room: usize) -> (Computed<usize, impl Fn(usize) -> usize>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         let compute = move |n: usize| (counter.fetch_add(1, Ordering::SeqCst), 2 * n).1;
-        let known = Known { asked: asked.into(), ..Known::only(room) };
-        (Computed::new(known, 100, compute, Location::caller()), calls)
+        (Computed::new(Known::with(asked.into(), room, 0, Arc::default()), 100, compute, Location::caller()), calls)
     }
 
     fn held<T, F>(step: &Computed<T, F>) -> Vec<usize> {
-        step.kept.lock().unwrap().places.keys().copied().collect()
+        step.kept.lock().unwrap().0.keys().copied().collect()
     }
 
     /// Une fenêtre de cinq : chaque résultat est demandé cinq fois, calculé une seule, et rendu à la cinquième.
@@ -174,15 +162,15 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 100);
     }
 
-    /// Quand on ne sait pas combien de fois on les demandera, on garde les derniers, puis les plus proches.
+    /// Quand on ne sait pas combien de fois on les demandera, on garde les plus proches.
     #[test]
     fn without_a_count_the_nearest_results_stay() {
         let (step, calls) = doubles(&[usize::MAX], 24);
         (0..100).for_each(|n| assert_eq!([*step.get(n), *step.get(n)], [2 * n; 2]));
-        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100, (76..100).collect()));
+        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100, (75..100).collect()));
         // Joué à l'envers, le film n'emplit pas la mémoire, et l'étape n'en calcule pas davantage.
         (0..99).rev().for_each(|n| assert_eq!([*step.get(n), *step.get(n + 1)], [2 * n, 2 * n + 2]));
-        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100 + 76, (0..24).collect()));
+        assert_eq!((calls.load(Ordering::SeqCst), held(&step)), (100 + 75, (0..25).collect()));
         // Et quand on saute ailleurs, ceux d'avant s'en vont.
         step.get(60);
         assert_eq!(held(&step), [60]);

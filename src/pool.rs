@@ -14,9 +14,12 @@ use std::ops::{Deref, DerefMut};
 use std::panic::resume_unwind;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// La réserve garde moins d'un quart de ce qui sert. Elle se vide ainsi avec le dernier film : un
+/// La réserve garde moins de la moitié de ce qui sert. Elle se vide ainsi avec le dernier film : un
 /// logiciel de montage, qui ne quitte pas le greffon de la journée, retrouve toute sa mémoire.
-const SHARE: usize = 4;
+///
+/// Avec un quart, le système reprenait et redonnait deux à quatre fois plus de pages, pour la même mémoire au
+/// plus fort. Au-delà de la moitié, on n'y gagne presque plus.
+const SHARE: usize = 2;
 
 /// Un nombre dont les plans passent par une réserve, la même pour tous.
 pub trait Pooled: Copy + Default + 'static {
@@ -237,7 +240,7 @@ mod tests {
         assert_eq!((film[3].get(5, 0), copy.get(5, 0), copy.get(6, 0)), (3, 50, 3));
         assert_eq!(state(), (12 * 32 + 16, 0));
 
-        // La réserve garde moins d'un quart de ce qui sert, et rien quand le film est fini.
+        // La réserve garde moins de la moitié de ce qui sert, et rien quand le film est fini.
         drop((small, copy));
         while film.pop().is_some() {
             let (lent, waiting) = state();
