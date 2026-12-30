@@ -10,7 +10,8 @@
 //! En revanche, une image ne se partage jamais entre plusieurs fils. Celui qui la tient, en attendant
 //! ses aides, pourrait se voir confier un travail qui la demande, et s'attendrait lui-même.
 
-use super::Clip;
+use super::{Clip, Format};
+use crate::memory;
 use crate::pixel::Pixel;
 use crate::plane::Frame;
 use std::collections::VecDeque;
@@ -28,14 +29,33 @@ struct Launched<P> {
     frame: Receiver<Computed<P>>,
 }
 
-/// Combien d'images calculer à la fois, quand on n'en dit rien : deux par fil, mais 24 au plus. Avec davantage,
-/// les étapes oublieraient des résultats qu'on va leur redemander (`MOST`, dans `node`).
+/// Combien d'images calculer à la fois, quand on n'en dit rien : deux par fil, mais 24 au plus. Au-delà, un Mac de
+/// dix-huit cœurs n'y gagnait plus grand-chose (`docs/arm.md`).
 ///
-/// Un programme de 32 bits n'a que 2 Go, qu'il partage avec l'hôte et ses codecs. On s'y tient à huit : une cassette
-/// prend alors 190 Mo quel que soit le processeur, au lieu de 500 quand il a douze fils.
+/// Un programme de 32 bits n'a que 2 Go, qu'il partage avec l'hôte et ses codecs. On s'y tient à huit.
 pub fn usual_requests() -> usize {
     let most = if cfg!(target_pointer_width = "32") { 8 } else { 24 };
     (2 * rayon::current_num_threads()).min(most)
+}
+
+/// La même chose quand on ne veut prendre qu'une part de la mémoire de la machine, une sur `share`. La source a des
+/// images de cette forme, et l'on en rend une sur `divisor` (`FPSDivisor`). Une cassette n'y perd rien ; en 4K, vingt
+/// images de front prendraient plus de mémoire qu'il n'y en a.
+pub fn affordable_requests(format: &Format, divisor: usize, share: u64) -> usize {
+    let usual = usual_requests();
+    let within = |installed| within(installed / share, format.bytes(), divisor);
+    memory::installed().map_or(usual, |installed| within(installed).clamp(1, usual))
+}
+
+/// Combien d'images on peut calculer à la fois avec `budget` octets, quand une image de la source en pèse `frame`.
+///
+/// La chaîne de Slower tient à peu près 130 images de la source, et 15 de plus pour chacune de celles qu'elle calcule ;
+/// deux fois plus si l'on n'en rend qu'une sur deux, car elles s'étalent sur deux fois plus de film. C'est selon le
+/// préréglage : la moitié pour Faster, une fois et demie autant pour Placebo (`docs/pipeline-qtgmc.md`). La part qu'on
+/// s'accorde laisse de quoi se tromper d'autant.
+fn within(budget: u64, frame: usize, divisor: usize) -> usize {
+    let frames = budget / frame.max(1) as u64;
+    usize::try_from(frames.saturating_sub(130) / (15 * divisor.max(1) as u64)).unwrap_or(usize::MAX)
 }
 
 impl<P: Pixel> Clip<P> {
@@ -135,6 +155,23 @@ mod tests {
             });
             assert_eq!(seen, (0..len).collect::<Vec<_>>(), "{requests} requêtes");
         }
+    }
+
+    /// Une cassette se calcule à plein sur une machine modeste ; le 4K, sur une grosse, et de moins en moins à mesure
+    /// que la mémoire manque.
+    #[test]
+    fn large_frames_are_computed_fewer_at_a_time() {
+        let frame = |w, h, depth| Format { w, h, depth, ..FMT }.bytes();
+        let (tape, uhd) = (frame(720, 576, Depth::EIGHT), frame(3840, 2160, Depth::EIGHT));
+        assert_eq!((tape, uhd), (720 * 576 * 2, 3840 * 2160 * 2));
+        assert_eq!(frame(3840, 2160, Depth::new(10).unwrap()), 2 * uhd);
+        let quarter = |gigabytes: u64| (gigabytes << 30) / 4;
+        assert!(within(quarter(4), tape, 2) >= 24);
+        assert_eq!([64, 32, 16, 8].map(|gigabytes| within(quarter(gigabytes), uhd, 1)), [60, 25, 8, 0]);
+        assert_eq!([64, 32, 16, 8].map(|gigabytes| within(quarter(gigabytes), uhd, 2)), [30, 12, 4, 0]);
+        // Quand on ne sait pas encore ce que pèse une image, on ne s'en inquiète pas.
+        assert!(within(quarter(8), 0, 1) > 24);
+        assert!((1..=usual_requests()).contains(&affordable_requests(&FMT, 1, 4)));
     }
 
     /// La panique d'un filtre remonte à celui qui rend, au lieu de bloquer le rendu ou d'arrêter le

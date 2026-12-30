@@ -240,10 +240,9 @@ fn uneven<P: Pixel>(out: &Clip<P>, input: &Clip<P>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::qtgmc::Params;
+    use crate::qtgmc::{Params, rehearsal, resolve};
     use crate::test_film::{FILM, film, qtgmc, settings, whole};
     use crate::y4m::{Header, Writer};
-    use std::collections::BTreeSet;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn y4m(frames: &[Frame]) -> Vec<u8> {
@@ -339,30 +338,13 @@ mod tests {
         assert_eq!(result, Err("sortie fermée".into()));
     }
 
-    /// Une entrée qui note les images qu'on lui demande. Elles sont unies : aucune ne passe pour un
-    /// changement de plan, où la chaîne regarderait moins loin.
-    #[derive(Default)]
-    struct Watched(Mutex<BTreeSet<usize>>);
-
-    impl Source<Frame> for Watched {
-        fn len(&self) -> usize {
-            128
-        }
-
-        fn get(&self, n: usize) -> Arc<Frame> {
-            self.0.lock().unwrap().insert(n);
-            Arc::new(FILM.blank(128))
-        }
-    }
-
     /// Combien d'images séparent, au plus, une image d'entrée de celles dont dépend sa sortie.
     fn radius(p: &Params) -> usize {
-        let watched = Arc::new(Watched::default());
-        let out = qtgmc(p)(&Clip { fmt: FILM, fps: (25, 1), node: watched.clone() }).unwrap();
-        let (middle, rate) = (watched.len() / 2, out.len() / watched.len());
-        (middle * rate..(middle + 1) * rate).for_each(|n| drop(out.get(n)));
-        let seen = watched.0.lock().unwrap();
-        seen.iter().map(|n| n.abs_diff(middle)).max().unwrap()
+        let (s, middle) = (resolve(p).unwrap(), rehearsal::LEN / 2);
+        let rate = if s.input_type == 0 { 2 } else { 1 };
+        let read = |n| rehearsal::reads(FILM, &s, n).unwrap().unwrap();
+        let far = |(first, last): (usize, usize)| middle.abs_diff(first).max(middle.abs_diff(last));
+        (middle * rate..(middle + 1) * rate).map(read).map(far).max().unwrap()
     }
 
     /// La marge est le double de ce que demandent les réglages les plus lourds, débruitage compris.

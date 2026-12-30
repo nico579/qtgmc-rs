@@ -35,6 +35,6 @@ pub fn whole<P: Pixel>(format: Format, film: &[Arc<Frame<P>>], given: &[(&str, &
     let mut p = Params { tff: Some(true), interlaced: true, ..Params::default() };
     given.iter().for_each(|(key, value)| p.set(key, value).unwrap());
     let input = Clip::from_shared(format, (25, 1), film.to_vec());
-    let out = chain(&input, &Inject::default(), &mut Graph::new(resolve(&p).unwrap())).unwrap();
+    let out = chain(&input, &Inject::default(), 1, &mut Graph::new(resolve(&p).unwrap())).unwrap();
     (0..out.len()).map(|n| out.get(n)).collect()
 }

@@ -27,6 +27,7 @@ use api::{
 use chains::{Chain, Entry, Purpose};
 use colour::Matrix;
 use image::{FORMAT, Image, Layout};
+use qtgmc::clip::Format;
 use qtgmc::hosted;
 use qtgmc::pixel::{Depth, Pixel};
 use qtgmc::plane::Frame;
@@ -323,6 +324,8 @@ struct State {
     sixteen: Option<Arc<Made<u16>>>,
     /// Jusqu'où il faut lire dans la source, et ce qui l'a décidé : on ne le mesure qu'une fois.
     reach: Option<Reach>,
+    /// La forme des images, dès qu'on en a vu une.
+    layout: Option<Layout>,
     /// Quelle image montre l'hôte à quel instant, s'il est de ceux qui le disent.
     told: Option<Told>,
 }
@@ -330,6 +333,7 @@ struct State {
 struct Reach {
     wish: Wish,
     per_field: bool,
+    format: Format,
     before: usize,
     after: usize,
 }
@@ -610,24 +614,27 @@ impl Instance {
         state.told
     }
 
-    /// Les instants dont on aura besoin pour rendre celui-ci. Les réglages disent combien d'images de la source ; dans
-    /// un montage rapide, chacune prend deux instants, sauf chez un hôte qui compte en images.
+    /// Les instants dont on aura besoin pour rendre celui-ci. Les réglages et la taille des images disent combien il en
+    /// faut de la source ; dans un montage rapide, chacune prend deux instants, sauf chez un hôte qui compte en images.
     fn frames_needed(&self, in_args: Props, out_args: Props) -> Result<Status, Status> {
         const RANGE: &CStr = c"OfxImageClipPropFrameRange_Source";
         let time = self.source_time(in_args.double(c"OfxPropTime", 0).ok_or(FAILED)?)?;
         let (wish, (rate, (first, last))) = (self.wish()?, self.span()?);
         let (told, doubles) = (self.listen(in_args, time), self.doubles(&wish));
         let per_field = wish.is_per_field(rate) && told.is_none_or(|told| told.timing(first, true).twice);
-        let same = |reach: &&Reach| (&reach.wish, reach.per_field) == (&wish, per_field);
+        let depth = if wish.deep { Depth::SIXTEEN } else { Depth::EIGHT };
+        let layout = lock(&self.state).layout;
+        let format = Format { depth, ..layout.map_or(FORMAT, |layout| layout.format()) };
+        let same = |reach: &&Reach| (&reach.wish, reach.per_field, reach.format) == (&wish, per_field, format);
         let known = lock(&self.state).reach.as_ref().filter(same).map(|reach| (reach.before, reach.after));
         let (before, after) = match known {
             Some(reach) => reach,
             None => {
-                let Ok((before, after)) = wish.params_for(per_field).and_then(|p| hosted::reach(FORMAT, &p)) else {
+                let Ok((before, after)) = wish.params_for(per_field).and_then(|p| hosted::reach(format, &p)) else {
                     // Un réglage impossible se dira au rendu, où l'on peut s'expliquer.
                     return Ok(REPLY_DEFAULT);
                 };
-                lock(&self.state).reach = Some(Reach { wish, per_field, before, after });
+                lock(&self.state).reach = Some(Reach { wish, per_field, format, before, after });
                 (before, after)
             }
         };
@@ -654,6 +661,7 @@ impl Instance {
                 return output.write::<u8>(&shown, None);
             }
             let told = self.listen(in_args, time);
+            lock(&self.state).layout = Some(shown.layout);
             let wish = self.wish().map_err(mute)?;
             if wish.deep {
                 self.draw::<u16>(wish, time, told, [&shown, &output])
@@ -841,7 +849,10 @@ impl Instance {
         if unsafe { (self.suites.effect.abort)(self.effect) } != 0 {
             return Err("stopped".into());
         }
-        chain.compute(&plan, loan).map(Some)
+        let frame = chain.compute(&plan, loan);
+        // En 4K, ce calcul peut durer plus longtemps qu'on ne garde une chaîne oisive.
+        chain.touch();
+        frame.map(Some)
     }
 
     /// L'image `n` de la source. Au bout du clip, certains hôtes en promettent une de trop : on répète la dernière.

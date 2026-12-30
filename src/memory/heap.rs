@@ -1,25 +1,14 @@
-//! Les adresses d'un programme Windows de 32 bits.
+//! D'où vient la mémoire d'un greffon Windows de 32 bits.
 //!
-//! Il en a pour 2 Go, 4 s'il les demande, quelle que soit la mémoire de la machine, et un greffon les partage avec son
-//! hôte. Il lui doit deux politesses : ne pas toucher à sa part, et lui rendre pour de bon ce qu'il rend.
+//! Il partage avec son hôte les adresses d'un seul programme, et lui doit deux politesses : ne pas toucher à sa part
+//! (`fit`), et lui rendre pour de bon ce qu'il rend. Voici la seconde.
 
+use super::system::{READ_AND_WRITE, RELEASE, RESERVE_AND_COMMIT, VirtualAlloc, VirtualFree};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::ffi::c_void;
 use std::ptr::null_mut;
-
-/// La part de l'hôte. Il ne saurait peut-être pas, lui, se passer de ce qu'il veut.
-const LEFT_TO_THE_HOST: u64 = 256 << 20;
 
 /// À partir de combien d'octets un bloc vient droit de Windows, qui donne les adresses par 64 Ko.
 const LARGE: usize = 64 << 10;
-
-/// Peut-on prendre `bytes` octets de plus sans toucher à la part de l'hôte ?
-pub fn fit(bytes: usize) -> bool {
-    let mut status = Status { size: size_of::<Status>() as u32, ..Status::default() };
-    // SAFETY : Windows ne remplit que cette structure, dont on lui dit la taille.
-    let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
-    !known || status.addresses[1] >= LEFT_TO_THE_HOST + bytes as u64
-}
 
 /// D'où vient la mémoire : les petits blocs du tas, comme d'ordinaire, et les grands tout droit de Windows.
 ///
@@ -35,8 +24,6 @@ static MEMORY: Memory = Memory;
 // l'agrandir, Rust en prend un autre à l'aide de ces deux fonctions, et y recopie le premier.
 unsafe impl GlobalAlloc for Memory {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        const RESERVE_AND_COMMIT: u32 = 0x3000;
-        const READ_AND_WRITE: u32 = 4;
         if layout.size() < LARGE {
             unsafe { System.alloc(layout) }
         } else {
@@ -45,32 +32,12 @@ unsafe impl GlobalAlloc for Memory {
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
-        const RELEASE: u32 = 0x8000;
         if layout.size() < LARGE {
             unsafe { System.dealloc(block, layout) };
         } else {
             unsafe { VirtualFree(block.cast(), 0, RELEASE) };
         }
     }
-}
-
-/// MEMORYSTATUSEX, dans l'API de Windows. Des adresses : combien il y en a, et combien sont libres.
-#[repr(C)]
-#[derive(Default)]
-struct Status {
-    size: u32,
-    load: u32,
-    physical: [u64; 2],
-    page_file: [u64; 2],
-    addresses: [u64; 2],
-    extended: u64,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
-    fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protection: u32) -> *mut c_void;
-    fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
 }
 
 #[cfg(test)]

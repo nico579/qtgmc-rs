@@ -32,7 +32,7 @@ pub(crate) fn settings(given: &[(&str, &str)]) -> Params {
 }
 
 pub(crate) fn qtgmc(p: &Params) -> impl Fn(&Clip) -> Result<Clip, String> {
-    |clip: &Clip| chain(clip, &Inject::default(), &mut Graph::new(resolve(p)?))
+    |clip: &Clip| chain(clip, &Inject::default(), 4, &mut Graph::new(resolve(p)?))
 }
 
 /// Ce que rend QTGMC d'un film qu'il a tout entier sous la main.

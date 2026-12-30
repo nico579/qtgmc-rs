@@ -114,7 +114,7 @@ fn from_file<P: Pixel>(cli: &Cli, film: Film) -> Outcome<usize> {
     }
     let out = target(cli, &clip, &p, &inject, true)?;
     let mut output = Output::open(cli, &header, &out)?;
-    let done = out.render(cli.requests(), |frame| output.write(frame));
+    let done = out.render(cli.requests(&header.format, &p), |frame| output.write(frame));
     output.close(done)
 }
 
@@ -138,8 +138,8 @@ fn through<P: Pixel>(cli: &Cli, reader: Reader<impl BufRead + Send>, name: &str)
     // avertissement suffit.
     let first = Cell::new(true);
     let build = |clip: &Clip<P>| target(cli, clip, &p, &inject, first.replace(false));
-    let options =
-        stream::Options { margin: stream::margin(p.input_type), limit: cli.frames, requests: cli.requests() };
+    let (margin, requests) = (stream::margin(p.input_type), cli.requests(&header.format, &p));
+    let options = stream::Options { margin, limit: cli.frames, requests };
     // La sortie n'est ouverte qu'à la première image : un réglage refusé ne laisse pas de fichier derrière lui.
     let mut output = None;
     let done = stream::process(reader, &options, build, |clip, frame| {
@@ -216,7 +216,7 @@ fn target<P: Pixel>(
     warn: bool,
 ) -> Result<Clip<P>, String> {
     let mut graph = Graph::new(resolve(p)?);
-    let out = chain(clip, inject, &mut graph);
+    let out = chain(clip, inject, cli.requests(&clip.fmt, p), &mut graph);
     let Some(name) = &cli.stage else { return out };
     if let Err(refusal) = out
         && warn
@@ -231,8 +231,8 @@ fn target<P: Pixel>(
 /// `--stage vectors` : les vecteurs, tels que MVTools les range dans ses images, chacun précédé de sa
 /// longueur. Pour chaque image, dans l'ordre : bVec1, fVec1, bVec2, fVec2.
 fn write_vectors<P: Pixel>(cli: &Cli, clip: &Clip<P>, p: &Params, inject: &Inject<P>) -> Outcome<usize> {
-    let mut graph = Graph::new(resolve(p)?);
-    let out = chain(clip, inject, &mut graph);
+    let (batch, mut graph) = (cli.requests(&clip.fmt, p), Graph::new(resolve(p)?));
+    let out = chain(clip, inject, batch, &mut graph);
     let Some(vectors) = graph.vectors.get(..4) else {
         let why = "--stage vectors: these settings do not search the motion two frames away (try ForceTR=2)";
         return Err(out.err().unwrap_or(why.into()).into());
@@ -241,7 +241,7 @@ fn write_vectors<P: Pixel>(cli: &Cli, clip: &Clip<P>, p: &Params, inject: &Injec
         eprintln!("warning: {refusal}");
     }
     let of_frame = |n| vectors.iter().map(move |v| mvtools::serialize_vectors(&v.node.get(n)));
-    let (len, batch) = (vectors[0].node.len(), cli.requests());
+    let len = vectors[0].node.len();
     let mut output = create(&cli.output)?;
     // Par lots, calculés en parallèle comme les images, puis écrits dans l'ordre.
     for start in (0..len).step_by(batch) {

@@ -19,8 +19,6 @@
 //! `docs/comprendre.md` explique ce que fait QTGMC sans rien supposer connu, et
 //! `docs/pipeline-qtgmc.md` pourquoi le port est écrit ainsi.
 
-#[cfg(all(windows, target_pointer_width = "32"))]
-mod addresses;
 pub mod clip;
 pub mod dfttest;
 pub mod eedi3;
@@ -32,6 +30,7 @@ pub mod font;
 pub mod fused;
 pub mod havs;
 pub mod hosted;
+mod memory;
 pub mod mvtools;
 pub mod nnedi3;
 mod opencl;

@@ -7,7 +7,7 @@
 //! (2010), et sa version pour VapourSynth, havsfunc r33, de HolyWu : c'est elle qu'on suit
 //! ici, et dont on refait les images à l'octet près.
 //!
-//! La fonction `chain` est toute la méthode, dans l'ordre où la raconte le guide
+//! La fonction `assemble` est toute la méthode, dans l'ordre où la raconte le guide
 //! (docs/comprendre.md, deuxième partie). Chaque étape a son fichier :
 //!
 //! - `motion` prépare une image pour chercher, et y cherche le mouvement ;
@@ -25,6 +25,7 @@ mod interpolate;
 mod motion;
 mod noise;
 mod params;
+pub mod rehearsal;
 mod settings;
 mod settings_text;
 mod sharpen;
@@ -42,12 +43,23 @@ use interpolate::Fields;
 use motion::Motion;
 use sharpen::Limit;
 
-/// Monte la chaîne : du clip d'entrée à celui de sortie, une étape après l'autre.
+/// Monte la chaîne : du clip d'entrée à celui de sortie, dont on calculera `requests` images à la fois. Une
+/// répétition dit d'abord à chaque étape ce qu'on lui demandera, donc ce qu'elle a à garder.
+pub fn chain<P: Pixel>(
+    input: &Clip<P>,
+    inject: &Inject<P>,
+    requests: usize,
+    graph: &mut Graph<P>,
+) -> Result<Clip<P>, String> {
+    rehearsal::uses(input.fmt, inject, &graph.settings).told_to(requests, || assemble(input, inject, graph))
+}
+
+/// La chaîne, une étape après l'autre.
 ///
 /// Rien ne se calcule ici. Une étape est un `Clip`, qui fera ses images quand la suivante les
 /// lui demandera (`crate::clip`). Si une étape refuse un réglage, `graph` tient celles qui la
 /// précèdent.
-pub fn chain<P: Pixel>(input: &Clip<P>, inject: &Inject<P>, graph: &mut Graph<P>) -> Result<Clip<P>, String> {
+pub fn assemble<P: Pixel>(input: &Clip<P>, inject: &Inject<P>, graph: &mut Graph<P>) -> Result<Clip<P>, String> {
     let Graph { settings: s, stages, vectors } = graph;
     check_height(input, s)?;
     let source = if s.border { havs::pad_border(input, s.border_by_field) } else { input.clone() };
@@ -159,11 +171,14 @@ fn unsupported(what: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clip::Format;
+    use crate::clip::{Format, Source};
     use crate::pixel::Depth;
     use crate::plane::{Frame, Plane};
     use crate::test_film::{FILM, film, settings};
     use crate::test_util::Lcg;
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Ce que rend QTGMC du petit film, un peu de grain en plus, porté à la profondeur demandée : tous les
     /// pixels de la sortie, comptés en niveaux de 8 bits.
@@ -175,10 +190,47 @@ mod tests {
         };
         let frames = film(12).iter().map(|f| Frame { planes: f.planes.iter().map(&mut deeper).collect() }).collect();
         let clip = Clip::from_frames(Format { depth, ..FILM }, (25, 1), frames);
-        let out = chain(&clip, &Inject::default(), &mut Graph::new(resolve(&settings(given)).unwrap())).unwrap();
+        let out = chain(&clip, &Inject::default(), 1, &mut Graph::new(resolve(&settings(given)).unwrap())).unwrap();
         let level = |v: &P| f64::from(v.real()) / f64::from(depth.scale(1));
         let seen = |n| out.get(n).planes.iter().flat_map(|p| p.data.iter().map(level)).collect::<Vec<_>>();
         (0..out.len()).flat_map(seen).collect()
+    }
+
+    /// Un film dont on compte les lectures.
+    struct Counted(Vec<Arc<Frame>>, AtomicUsize);
+
+    impl Source<Frame> for Counted {
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+
+        fn get(&self, n: usize) -> Arc<Frame> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0[n.min(self.0.len() - 1)].clone()
+        }
+    }
+
+    /// Un résultat oublié trop tôt se refait, et l'image n'en dit rien : elle est la même. Le film, lui, prend plus de
+    /// temps, jusqu'à quatre fois plus dans la 0.5.0. Avec vingt-quatre images de front, sur plus de fils que n'en a
+    /// souvent la machine qui essaie, on ne lit donc pas la source une fois de plus qu'en les calculant une par une.
+    #[test]
+    fn many_frames_at_once_cost_no_more() {
+        let frames: Vec<_> = film(60).into_iter().map(Arc::new).collect();
+        let threads = rayon::ThreadPoolBuilder::new().num_threads(12).build().unwrap();
+        let reads = |given: &[(&str, &str)], requests: usize| {
+            let source = Arc::new(Counted(frames.clone(), AtomicUsize::new(0)));
+            let clip = Clip { fmt: FILM, fps: (25, 1), node: source.clone() };
+            let mut graph = Graph::new(resolve(&settings(given)).unwrap());
+            let out = chain(&clip, &Inject::default(), requests, &mut graph).unwrap();
+            let Ok(()) = threads.install(|| out.render(requests, |_| Ok::<_, Infallible>(())));
+            source.1.load(Ordering::Relaxed)
+        };
+        for preset in ["Faster", "Slower"] {
+            for divisor in ["1", "2", "3"] {
+                let given = [("Preset", preset), ("FPSDivisor", divisor)];
+                assert_eq!(reads(&given, 24), reads(&given, 1), "{given:?}");
+            }
+        }
     }
 
     /// Un film porté de 8 à 16 bits revient comme il serait revenu, aux arrondis près. Il n'y faut aucun

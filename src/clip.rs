@@ -6,16 +6,19 @@
 //! s'écrivent alors dans l'ordre où on les pense, et rien ne se calcule qui ne serve : c'est le modèle
 //! de VapourSynth, réduit à l'essentiel.
 //!
-//! - `node` : une étape, qui calcule à la demande et garde ses derniers résultats ;
+//! - `node` : une étape, qui calcule à la demande et garde ce qu'on lui redemandera ;
+//! - `uses` : combien de fois on le lui redemandera ;
 //! - `render` : plusieurs images à la fois, remises dans l'ordre ;
 //! - `profile` : où passe le temps.
 
 mod node;
 pub mod profile;
 mod render;
+mod uses;
 
-pub use node::{Node, Source, Stored, node, sparing};
-pub use render::{render_jobs, usual_requests};
+pub use node::{Node, Source, Stored, keeping, node};
+pub use render::{affordable_requests, render_jobs, usual_requests};
+pub use uses::Uses;
 
 use crate::pixel::{Depth, Pixel};
 use crate::plane::{Frame, Plane};
@@ -38,6 +41,11 @@ impl Format {
     /// La largeur et la hauteur du plan `i`.
     pub fn plane_dims(&self, i: usize) -> (usize, usize) {
         if i == 0 { (self.w, self.h) } else { (self.w >> self.ssx, self.h >> self.ssy) }
+    }
+
+    /// Combien d'octets pèse une image.
+    pub fn bytes(&self) -> usize {
+        (0..self.planes).map(|i| self.plane_dims(i)).map(|(w, h)| w * h).sum::<usize>() * self.depth.bytes()
     }
 
     pub fn is_gray(&self) -> bool {

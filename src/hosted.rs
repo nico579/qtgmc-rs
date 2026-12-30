@@ -13,11 +13,11 @@
 //!
 //! Les images sont celles du programme, à l'octet près, quel que soit l'ordre des demandes.
 
-use crate::clip::{Clip, Format, Source, scale_fps, sparing, usual_requests};
-use crate::pixel::{Depth, Pixel};
+use crate::clip::{Clip, Format, Source, affordable_requests, keeping, scale_fps};
+use crate::pixel::Pixel;
 use crate::plane::Frame;
 use crate::pool::NO_ROOM;
-use crate::qtgmc::{Graph, Inject, Params, chain, resolve};
+use crate::qtgmc::{Graph, Inject, Params, assemble, rehearsal, resolve};
 use crate::stream;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -44,13 +44,30 @@ pub struct Hosted<P: Pixel = u8> {
     jumps: Arc<AtomicUsize>,
 }
 
-type Builder<P> = dyn Fn() -> Result<Clip<P>, String> + Send + Sync;
+/// La chaîne qu'il faut pour calculer tant d'images de front.
+type Builder<P> = dyn Fn(usize) -> Result<Clip<P>, String> + Send + Sync;
+
+/// Combien il en vit. Un montage passe d'un clip à l'autre, et un fondu en montre deux à la fois : toutes se partagent
+/// la même part de la mémoire.
+static LIVING: AtomicUsize = AtomicUsize::new(0);
 
 /// La chaîne montée.
 struct Chain<P> {
     out: Clip<P>,
     /// La mémoire a-t-elle manqué à une image lancée d'avance ?
     short: AtomicBool,
+}
+
+impl<P: Pixel> Chain<P> {
+    /// Celle que monte `build`, avec `ahead` images d'avance. Elles attendent ici que l'hôte les demande, et les
+    /// dernières rendues, qu'il les redemande.
+    fn new(build: &Builder<P>, ahead: usize) -> Result<Self, String> {
+        let at_once = ahead + NEAR;
+        let out = build(at_once)?;
+        let rendered = out.clone();
+        let node = keeping(at_once, out.len(), move |n| Frame::clone(&rendered.get(n)));
+        Ok(Chain { out: Clip { node, ..out }, short: AtomicBool::new(false) })
+    }
 }
 
 /// Ce qu'il faut pour rendre une image : les images de la source à réunir, et ce qu'on lancera d'avance.
@@ -67,14 +84,25 @@ impl<P: Pixel> Hosted<P> {
         if len == 0 {
             return Err("the clip has no frames".into());
         }
+        if p.edi_ext.is_some() {
+            return Err("EdiExt names a file, and works only with the qtgmc program".into());
+        }
         let shelf = Arc::new(Shelf { format, len, frames: Mutex::default() });
-        let (source, params) = (Clip { fmt: format, fps, node: shelf.clone() }, p.clone());
-        Self::built_by(Box::new(move || build(&source, &params)), shelf, Reach::measure(format, len, p)?)
+        let source = Clip { fmt: format, fps, node: shelf.clone() };
+        let (inject, settings) = (Inject::default(), resolve(p)?);
+        // Une seule répétition : la chaîne qu'on remonte quand la mémoire manque a les mêmes habitudes.
+        let uses = rehearsal::uses(format, &inject, &settings);
+        let build = move |at_once| {
+            uses.told_to(at_once, || assemble(&source, &inject, &mut Graph::new(settings.clone())))
+        };
+        Self::built_by(Box::new(build), shelf, Reach::measure(format, len, p)?)
     }
 
     fn built_by(build: Box<Builder<P>>, shelf: Arc<Shelf<P>>, reach: Reach) -> Result<Self, String> {
-        let chain = Mutex::new(Arc::new(Chain { out: build()?, short: AtomicBool::new(false) }));
-        let (ahead, next) = (AtomicUsize::new(usual_requests()), Mutex::new(usize::MAX));
+        let ahead = reach.lead(&shelf.format, LIVING.load(Ordering::Relaxed) + 1);
+        let chain = Mutex::new(Arc::new(Chain::new(&*build, ahead)?));
+        LIVING.fetch_add(1, Ordering::Relaxed);
+        let (ahead, next) = (AtomicUsize::new(ahead), Mutex::new(usize::MAX));
         Ok(Hosted { chain, build, shelf, reach, ahead, next, jumps: Arc::default() })
     }
 
@@ -232,16 +260,15 @@ impl<P: Pixel> Hosted<P> {
         }
     }
 
-    /// La mémoire a manqué avec la chaîne `short`, pendant qu'on travaillait à l'image `n`. On en monte une plus
-    /// légère : elle prend moitié moins d'avance, et ses étapes gardent moins de résultats. Rend `false` s'il n'y a
-    /// plus rien à ôter.
+    /// La mémoire a manqué avec la chaîne `short`, pendant qu'on travaillait à l'image `n`. On en monte une autre, qui
+    /// prend moitié moins d'avance. Rend `false` s'il n'y a plus rien à ôter.
     fn lighten(&self, short: Arc<Chain<P>>, n: usize) -> bool {
         let mut chain = lock(&self.chain);
         // Un autre fil de l'hôte a pu s'en charger.
         if Arc::ptr_eq(&chain, &short) {
             let ahead = self.ahead();
-            let Some(Ok(out)) = (ahead > 0).then(|| sparing(&self.build)) else { return false };
-            *chain = Arc::new(Chain { out, short: AtomicBool::new(false) });
+            let Some(Ok(lighter)) = (ahead > 0).then(|| Chain::new(&*self.build, ahead / 2)) else { return false };
+            *chain = Arc::new(lighter);
             self.ahead.store(ahead / 2, Ordering::Relaxed);
             // Les images lancées avec l'ancienne ne serviront plus.
             *lock(&self.next) = n + 1;
@@ -266,15 +293,17 @@ impl<P: Pixel> Hosted<P> {
 impl<P: Pixel> Drop for Hosted<P> {
     /// Ce qu'on avait lancé d'avance ne servira plus.
     fn drop(&mut self) {
+        LIVING.fetch_sub(1, Ordering::Relaxed);
         self.jumps.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 /// Combien d'images de la source un hôte aura au plus à donner pour en rendre une, avant et après celle dont elle
-/// vient, avance comprise. Cela ne dépend que des réglages : on peut le demander avant d'avoir vu la moindre image.
+/// vient, avance comprise. Cela dépend des réglages et de la taille des images ; si on ne la connaît pas encore, zéro
+/// convient, et c'est la réponse la plus large.
 pub fn reach(format: Format, p: &Params) -> Result<(usize, usize), String> {
     let reach = Reach::measure(format, 1, p)?;
-    Ok((reach.before, reach.after + (usual_requests() * reach.mul).div_ceil(reach.div)))
+    Ok((reach.before, reach.after + (reach.lead(&format, 1) * reach.mul).div_ceil(reach.div)))
 }
 
 /// Pourquoi un calcul s'est arrêté. Que la mémoire manque n'est pas une faute du programme ; toute autre panique en
@@ -288,13 +317,6 @@ pub fn reason(panic: &(dyn Any + Send)) -> String {
 /// Un calcul s'est-il arrêté parce que la mémoire manquait ?
 fn ran_short(panic: &(dyn Any + Send)) -> bool {
     panic.downcast_ref::<&str>() == Some(&NO_ROOM)
-}
-
-fn build<P: Pixel>(input: &Clip<P>, p: &Params) -> Result<Clip<P>, String> {
-    if p.edi_ext.is_some() {
-        return Err("EdiExt names a file, and works only with the qtgmc program".into());
-    }
-    chain(input, &Inject::default(), &mut Graph::new(resolve(p)?))
 }
 
 /// Un fil qui a paniqué ne laisse rien ici à moitié fait.
@@ -313,33 +335,32 @@ struct Reach {
 }
 
 impl Reach {
-    /// On ne le déduit pas des réglages : on regarde faire la chaîne. Montée sur des images grises et minuscules,
-    /// elle dit elle-même lesquelles elle a lues. Grises, donc toutes pareilles : aucune ne passe pour un
-    /// changement de plan, où elle regarderait moins loin. Et de 8 bits, car la profondeur n'y change rien.
+    /// Une répétition le dit (`rehearsal`).
     fn measure(format: Format, len: usize, p: &Params) -> Result<Reach, String> {
         let s = resolve(p)?;
         let (mul, div) = (s.fps_divisor.max(1) as usize, if s.input_type == 0 { 2 } else { 1 });
         let reach = |before, after| Reach { mul, div, before, after, len };
-        let format = Format { depth: Depth::EIGHT, ..format.with_size(96, 64) };
-        let quiet = Params { opencl: false, show_settings: false, ..p.clone() };
-        // Quatre images de suite : une trame de chaque parité, dans une image paire et dans une impaire. À chacune sa
-        // chaîne, car les étapes gardent leurs résultats : la deuxième ne redemanderait pas ce qu'a lu la première.
+        // Quatre images de suite : une trame de chaque parité, dans une image paire et dans une impaire.
         let (mut before, mut after) = (0, 0);
-        let first = WATCHED / 2 * div / mul;
+        let first = rehearsal::LEN / 2 * div / mul;
         for n in first..first + 4 {
-            let watched = Arc::new(Watched { format, seen: Mutex::new(None) });
-            let Ok(out) = build(&Clip { fmt: format, fps: (25, 1), node: watched.clone() }, &quiet) else {
+            let Ok(asked) = rehearsal::reads(format, &s, n) else {
                 // Des blocs trop grands pour ces images-là : on prend la marge des flux, le double de ce qu'il faut.
                 let margin = stream::margin(s.input_type);
                 return Ok(reach(margin, margin));
             };
-            out.get(n);
-            if let Some((least, most)) = *lock(&watched.seen) {
+            if let Some((least, most)) = asked {
                 before = before.max((n * mul / div).saturating_sub(least));
                 after = after.max(most.saturating_sub(n * mul / div));
             }
         }
         Ok(reach(before, after))
+    }
+
+    /// L'avance que prend chacune de `chains` chaînes, sur des images de cette forme. Elles ont à elles toutes le quart
+    /// de la mémoire de la machine : la part que s'accorde aussi AviSynth+.
+    fn lead(&self, format: &Format, chains: usize) -> usize {
+        affordable_requests(format, self.mul, 4 * chains as u64)
     }
 
     /// L'image de la source dont vient l'image `n`. havsfunc en rend parfois une de plus qu'il n'en reçoit
@@ -355,27 +376,6 @@ impl Reach {
     }
 }
 
-/// Combien d'images compte l'entrée qu'on regarde lire. Celles du milieu sont loin des deux bouts.
-const WATCHED: usize = 128;
-
-/// Une entrée toute grise, qui note la première et la dernière image qu'on lui a demandées.
-struct Watched {
-    format: Format,
-    seen: Mutex<Option<(usize, usize)>>,
-}
-
-impl Source<Frame> for Watched {
-    fn len(&self) -> usize {
-        WATCHED
-    }
-
-    fn get(&self, n: usize) -> Arc<Frame> {
-        let mut seen = lock(&self.seen);
-        *seen = Some(seen.map_or((n, n), |(least, most)| (least.min(n), most.max(n))));
-        Arc::new(self.format.blank(128))
-    }
-}
-
 /// Les images de la source que l'on a en main : celles dont un calcul se sert, et celles de la dernière demande ou
 /// presque, car la suivante en reprendra la plupart.
 struct Shelf<P> {
@@ -384,7 +384,7 @@ struct Shelf<P> {
     frames: Mutex<BTreeMap<usize, Arc<Frame<P>>>>,
 }
 
-/// De combien d'images deux demandes qui se suivent peuvent arriver en désordre sans qu'on ait à relire la source.
+/// De combien d'images deux demandes qui se suivent peuvent arriver en désordre sans qu'on ait rien à refaire.
 const NEAR: usize = 8;
 
 impl<P: Pixel> Shelf<P> {
@@ -437,7 +437,8 @@ impl<P: Pixel> Loan<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_film::{FILM, film, settings, whole};
+    use crate::clip::usual_requests;
+    use crate::test_film::{FILM, film, qtgmc, settings, whole};
     use crate::test_util::Lcg;
     use std::panic::resume_unwind;
 
@@ -487,6 +488,23 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Plus les images sont grandes, et plus il y a de chaînes, moins on prend d'avance ; mais toujours un peu.
+    #[test]
+    fn the_lead_is_cut_to_the_memory() {
+        let lead = |format: &Format, chains| Reach::measure(FILM, 1, &settings(&[])).unwrap().lead(format, chains);
+        assert_eq!(lead(&FILM, 1), usual_requests());
+        let vast = FILM.with_size(1 << 20, 1 << 20);
+        assert_eq!(lead(&vast, 1), 1);
+        let wide = FILM.with_size(3840, 2160);
+        let leads: Vec<_> = (1..=64).map(|chains| lead(&wide, chains)).collect();
+        assert!(leads.is_sorted_by(|a, b| a >= b) && leads[63] == 1, "{leads:?}");
+        // L'hôte apprend donc qu'il aura moins d'images à préparer. Sans connaître leur taille, on lui en dit le plus.
+        let after = |format| reach(format, &settings(&[])).unwrap().1;
+        assert_eq!(after(FILM.with_size(0, 0)), after(FILM));
+        assert!(after(vast) <= after(FILM));
+        assert_eq!(after(vast), 4);
     }
 
     /// Slower lit trois images de part et d'autre, comme `stream` le sait déjà ; les réglages lourds, davantage.
@@ -547,8 +565,8 @@ mod tests {
         let shelf = Arc::new(Shelf { format: FILM, len: film.len(), frames: Mutex::default() });
         let source = Clip { fmt: FILM, fps: (25, 1), node: shelf.clone() };
         let (scarce, built) = (Arc::new(scarce), AtomicUsize::new(0));
-        let build = move || {
-            let (out, scarce, k) = (build(&source, &p)?, scarce.clone(), built.fetch_add(1, Ordering::Relaxed));
+        let build = move |_| {
+            let (out, scarce, k) = (qtgmc(&p)(&source)?, scarce.clone(), built.fetch_add(1, Ordering::Relaxed));
             Ok(Clip::new(out.fmt, out.fps, out.len(), move |n| {
                 if scarce(n, k) {
                     resume_unwind(Box::new(NO_ROOM));

@@ -7,8 +7,7 @@
 //! On garde donc les derniers blocs rendus, et ils resservent tels quels. Les logiciels de vidéo ont
 //! presque tous leur réserve : AVBufferPool dans ffmpeg, MemoryUse dans VapourSynth.
 
-#[cfg(all(windows, target_pointer_width = "32"))]
-use crate::addresses::fit;
+use crate::memory::fit;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -129,14 +128,11 @@ pub fn new_block<T>(n: usize) -> Vec<T> {
 
 /// Le bloc, si le système l'a et si l'hôte garde sa part.
 fn take<T>(n: usize) -> Option<Vec<T>> {
+    // Un fil à la fois : vingt fils verraient ensemble la place d'un seul bloc, et en prendraient vingt.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut block = Vec::new();
     (fit(n.saturating_mul(size_of::<T>())) && block.try_reserve_exact(n).is_ok()).then_some(block)
-}
-
-/// En 64 bits, les adresses ne manquent pas : seul le système sait s'il a encore de la mémoire.
-#[cfg(not(all(windows, target_pointer_width = "32")))]
-fn fit(_bytes: usize) -> bool {
-    true
 }
 
 /// `n` fois `value`, dans un bloc neuf : `vec!`, pour ce qui grandit avec l'image sans être un plan.
