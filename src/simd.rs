@@ -1,10 +1,10 @@
 //! Tirer parti du processeur, quel qu'il soit.
 //!
-//! Tout processeur x86-64 sait calculer sur seize octets d'un coup (SSE2), et Rust l'exige aussi d'un
-//! x86 de 32 bits : c'est notre socle. La plupart, depuis 2013, en mènent trente-deux (AVX2), mais un
-//! programme compilé pour eux s'arrêterait net sur les autres. Les boucles qui comptent se compilent
-//! donc deux fois, et l'on choisit au moment de l'appel : c'est ce que fait `multiversion!`. Le compilateur C de GNU offre la même chose, sous le nom de `target_clones`, et le
-//! crate `multiversion` à Rust ; trente lignes évitent ici d'en dépendre.
+//! Tout processeur x86-64 sait calculer sur seize octets d'un coup (SSE2), et Rust l'exige aussi d'un x86 de 32 bits :
+//! c'est notre socle. La plupart, depuis 2013, en mènent trente-deux (AVX2), mais un programme compilé pour eux
+//! s'arrêterait net sur les autres. Les boucles qui comptent se compilent donc deux fois, et l'on choisit au moment de
+//! l'appel : c'est ce que fait `multiversion!`. Le compilateur C de GNU offre la même chose, sous le nom de
+//! `target_clones`, et le crate `multiversion` à Rust ; trente lignes évitent ici d'en dépendre.
 //!
 //! Le résultat est le même des deux côtés, car seule change la largeur des paquets : Rust ne réunit
 //! jamais de lui-même un produit et une somme en une seule opération, ce qui ôterait un arrondi, et ne

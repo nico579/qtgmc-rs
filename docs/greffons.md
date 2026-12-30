@@ -102,8 +102,69 @@ Le VirtualDub d'origine entre par une porte plus ancienne, que connaît sa versi
 à ses filtres que des images de 8 bits : une capture de 10 bits y est réduite avant de nous arriver.
 Pour elle, mieux vaut VirtualDub2.
 
-L'une et l'autre n'existent que sous Windows, et en 64 bits, car les noyaux du port ne sont écrits
-que pour ces processeurs.
+Les deux portes n'existent que sous Windows.
+
+## En 32 bits
+
+Un programme ne charge que des greffons faits comme lui : un VirtualDub de 32 bits ne peut pas
+ouvrir une bibliothèque de 64. Or il en reste, et souvent pour une bonne raison, un vieux codec, un
+filtre que personne n'a refait en 64 bits. Le greffon existe donc aussi pour eux, dans l'archive
+`windows-x86`, et un AviSynth+ de 32 bits le prend de même. Il lui faut Windows 10 ou 11, comme au
+programme : la bibliothèque standard de Rust ne connaît plus les versions d'avant. Les images sont
+celles du programme, à l'octet près. Ce qui change, c'est le temps et la mémoire : si vous avez le
+choix, prenez les 64 bits.
+
+Le temps, d'abord. Un processeur tient les nombres de son calcul dans des registres, quelques cases
+à portée de main ; ce qui n'y entre pas se pose en mémoire et se reprend, avec un détour à chaque
+fois. Dans un programme de 32 bits, une instruction n'a que trois chiffres binaires pour désigner un
+registre, et n'en nomme donc que huit. Quand AMD fit passer cette famille de processeurs à 64 bits,
+en 2003, il y ajouta un quatrième chiffre, et le même processeur en montre seize.
+
+C'est dans NNEDI3 que cela se paie. Avec `Slower`, il fait plus de six mille produits pour chaque
+pixel qu'il devine. Le processeur en commence deux séries de huit par cycle, mais ne rend chaque
+résultat que quatre cycles plus tard ; pour ne jamais le faire attendre, il faut mener huit séries
+de front. En 64 bits, nous en menons douze. En 32, six séries, un poids et un pixel remplissent déjà
+les huit registres, et le calcul a dû s'écrire autrement. Voici ce qu'il en reste, dans AviSynth+
+3.7.6, en images par seconde, sur le portable et le film en 4:2:0 de [plus bas](#la-vitesse) :
+
+| | `Slower` | `Medium` | `Faster` |
+|---|---|---|---|
+| le greffon, en 64 bits | 47 | 82 | 140 |
+| le greffon, en 32 bits | 39 | 65 | 117 |
+| QTGMC 3.396s, en 64 bits | 26 | 49 | 81 |
+| QTGMC 3.396s, en 32 bits | 24 | 46 | 76 |
+
+Le greffon garde donc les quatre cinquièmes de sa vitesse. Ces mesures ont été faites à tour de
+rôle, un jour où la machine allait moins vite que pour celles de plus bas : seuls comptent leurs
+rapports.
+
+La mémoire, ensuite. Des adresses de 32 bits ne désignent que 4 Go, et Windows en garde d'ordinaire
+la moitié. VirtualDub, son codec, ses autres filtres et le nôtre se partagent les 2 Go qui restent.
+Une cassette n'en demande que le dixième avec `Slower`, le cinquième avec `Placebo`. Mais une image
+de 1080i pèse cinq fois plus, et la place peut manquer.
+
+Rust arrête net un programme à qui la mémoire manque. VirtualDub serait parti avec nous, en
+emportant le travail en cours. Le greffon regarde donc, avant de prendre un bloc, combien d'adresses
+resteraient libres, et en laisse toujours 256 Mo à son hôte, qui ne saurait peut-être pas s'en
+passer. S'il n'y en a pas assez, il se fait plus petit. D'ordinaire il mène plusieurs images de
+front, et chaque étape garde ses derniers résultats pour ne pas les refaire. Il en mène alors moitié
+moins, garde moins de résultats, et recommence l'image ; puis moitié moins encore s'il le faut,
+jusqu'à n'en plus mener qu'une. Ce qu'il n'a pas gardé, il le recalcule : il y perd du temps, mais
+pas un octet ne change.
+
+Voici jusqu'où l'on va ainsi en 1080i, dans un AviSynth+ tenu dans 2 Go :
+
+| la vidéo | le préréglage le plus lent qui passe |
+|---|---|
+| 8 bits, en 4:2:0 ou en 4:2:2 | `Very Slow` |
+| 10 bits, en 4:2:0 | `Slower` |
+| 10 ou 16 bits, en 4:2:2 | `Slow` |
+
+`Placebo` et `SourceMatch=3` en demandent davantage. Près de la limite, le temps s'en ressent : sur
+10 bits, `Slower` prend moitié plus de temps qu'en 64 bits. Au-delà, le greffon renonce à l'image et
+dit pourquoi, et l'hôte garde la main. Qu'on lui rende de la place, et il reprend où il en était,
+avec les bonnes images. Pour l'éprouver, nous avons réservé dans VirtualDub2 des adresses sans rien
+y mettre, de plus en plus : sur une cassette, il a fallu en prendre 1,5 Go pour qu'il refuse.
 
 ## Les logiciels de montage
 
@@ -305,7 +366,8 @@ de machines pour lesquelles nous publions, les cinquante cas dont `cargo test` c
 empreintes, sur ses quatre films de 8, 10 et 16 bits.
 
 **Dans AviSynth+**, versions 3.7.3 et 3.7.6, on compare aux images du programme, avec et sans
-`Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère.
+`Prefetch`, dans l'ordre et dans le désordre, sur 8, 10 et 16 bits. Aucune ne diffère. La 3.7.6 de
+32 bits donne le même résultat, en 4:2:0, en 4:2:2 et en 4:4:4.
 
 **Dans VirtualDub2** (la version 44282), on exporte le film par un script, et l'on compare encore :
 YUY2, 4:2:0, 4:2:2, HuffYUV, 10 bits en `v210` et en FFV1, 16 bits en FFV1, et du RGB, que
@@ -313,7 +375,9 @@ VirtualDub change lui-même en 4:4:4 avant de nous le donner. On a pris les deux
 plusieurs jeux de réglages, jusqu'à ceux qui regardent le plus loin. On a rogné l'image, exporté un
 morceau du film, mis deux QTGMC à la file, et fait passer les filtres sur plusieurs fils, ce que les
 préférences de VirtualDub permettent. Pas un pixel ne diffère. Le VirtualDub d'origine, dans sa
-version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat.
+version 1.10.4, a passé les mêmes essais sur 8 bits, avec le même résultat. VirtualDub2 les a
+repassés en 32 bits, sur 8 et 10 bits, en RGB, sur l'image rognée et avec deux QTGMC à la file ;
+l'original n'y a pas encore été essayé.
 
 **En OpenFX**, l'hôte a sa part. Dans Natron, les 48 images d'un essai en 4:2:2 sont celles du
 programme, à l'octet près. Avec la case *16 bits*, un film de 10 bits en revient de même ; si le
@@ -350,8 +414,14 @@ proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
     cargo build --release -p qtgmc-plugin
 
 La bibliothèque est dans `target/release`, sous le nom de `qtgmc_plugin`. Pour AviSynth+,
-VapourSynth et VirtualDub, il suffit de la renommer. Pour les logiciels de montage, la norme veut
-un dossier qui dise à quel système elle est destinée :
+VapourSynth et VirtualDub, il suffit de la renommer. Celle de 32 bits se fait sous Windows, avec le
+compilateur de Microsoft :
+
+    rustup target add i686-pc-windows-msvc
+    cargo build --release -p qtgmc-plugin --target i686-pc-windows-msvc
+
+Pour les logiciels de montage, la norme veut un dossier qui dise à quel système la bibliothèque est
+destinée :
 
 ```text
 QTGMC.ofx.bundle/Contents/Win64/QTGMC.ofx

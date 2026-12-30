@@ -6,8 +6,8 @@ pub(crate) use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use std::arch::x86_64::*;
 
-/// Huit octets d'un registre ordinaire dans un registre de calcul. En 32 bits, un registre ordinaire n'en a que quatre :
-/// l'instruction n'existe pas, et l'on passe par deux d'entre eux.
+/// Huit octets d'un registre ordinaire dans un registre de calcul. En 32 bits, un registre ordinaire n'en a que quatre
+/// : l'instruction n'existe pas, et l'on passe par deux d'entre eux.
 #[cfg(target_arch = "x86")]
 #[inline(always)]
 #[allow(unused_unsafe)]

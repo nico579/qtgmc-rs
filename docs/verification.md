@@ -236,9 +236,10 @@ NNEDI3 ou par un débruiteur, qui demandent au processeur des inverses approché
 chiffres de ces inverses changent d'un fabricant à l'autre (voir
 [plus bas](#selon-le-processeur)).
 
-GitHub refait ces essais à chaque changement du code, sur cinq sortes de machines : Windows, Linux et
-macOS, à processeur Intel ou AMD comme à processeur ARM. Le programme de chaque archive y passe à son
-tour avant d'être publié. Les deux recettes sont dans `.github/workflows/`.
+GitHub refait ces essais à chaque changement du code, sur cinq sortes de machines : Windows, Linux
+et macOS, à processeur Intel ou AMD comme à processeur ARM. Il les refait une sixième fois en 32
+bits, sous Windows. Le programme de chaque archive y passe à son tour avant d'être publié. Les deux
+recettes sont dans `.github/workflows/`.
 
     cargo clippy --release --all-targets
 
@@ -407,6 +408,11 @@ sur le modèle de l'attribut `target_clones` de GCC). Rust ne contracte jamais a
 ne réassocie pas les sommes flottantes : les deux exemplaires rendent les mêmes octets, ce que
 confirme une vidéo traitée par les chemins de base, et un processeur sans AVX2 n'y perd que de
 la vitesse.
+
+En 32 bits, sous Windows, ce sont les mêmes noyaux et les mêmes octets : on l'a vérifié contre la
+version de 64 bits avec tous les réglages de `tools/cases`, 456 en tout, sur 8, 10 et 16 bits. Un
+seul noyau s'écrit autrement, la somme des produits de NNEDI3, faute de registres :
+[`greffons.md`](greffons.md#en-32-bits) dit pourquoi, et ce qu'il en coûte.
 
 Au-delà de 8 bits, un pixel occupe deux octets, et ce sont d'autres instructions qui en font la
 somme ou la différence. Les étapes les plus lourdes ont donc leurs noyaux pour lui aussi, en AVX2

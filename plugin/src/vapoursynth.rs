@@ -65,7 +65,13 @@ fn arguments() -> String {
 }
 
 /// Un script appelle notre fonction.
-unsafe extern "system" fn create(arguments: *const Map, out: *mut Map, _: *mut c_void, core: *mut Core, api: *const Api) {
+unsafe extern "system" fn create(
+    arguments: *const Map,
+    out: *mut Map,
+    _: *mut c_void,
+    core: *mut Core,
+    api: *const Api,
+) {
     // SAFETY : VapourSynth garde sa table de fonctions tant qu'il vit, et nous n'y survivons pas.
     let api = unsafe { &*api };
     if let Err(text) = guarded(|| make(api, arguments, out, core)) {

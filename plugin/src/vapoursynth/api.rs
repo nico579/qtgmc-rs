@@ -109,8 +109,13 @@ pub struct Api {
     _get_node_type: Unused,
     pub get_video_info: unsafe extern "system" fn(*mut Node) -> *const VideoInfo,
     _get_audio_info: Unused,
-    pub new_video_frame:
-        unsafe extern "system" fn(*const VideoFormat, c_int, c_int, properties: *const Picture, *mut Core) -> *mut Picture,
+    pub new_video_frame: unsafe extern "system" fn(
+        format: *const VideoFormat,
+        width: c_int,
+        height: c_int,
+        properties: *const Picture,
+        core: *mut Core,
+    ) -> *mut Picture,
     _other_frames: [Unused; 3],
     pub free_frame: unsafe extern "system" fn(*const Picture),
     _add_frame_ref: Unused,

@@ -322,7 +322,8 @@ venue la première : d'où le `TFF`. Et sous Windows, tapez ces deux commandes d
 qtgmc existe aussi en **greffon**, pour qui travaille dans un autre programme. C'est le même moteur
 derrière d'autres portes, et tout en un fichier là encore : ni ffmpeg, ni aucun autre greffon à
 côté. Dans les [releases](../../releases), prenez l'archive `qtgmc-plugins` de votre système :
-`windows-x86_64`, `linux-x86_64`, `linux-arm64`, ou `macos` pour les deux sortes de Mac.
+`windows-x86_64`, `linux-x86_64`, `linux-arm64`, ou `macos` pour les deux sortes de Mac. Il y a
+aussi `windows-x86`, pour les programmes restés en 32 bits ; on y revient plus bas.
 
 **Dans VapourSynth**, chargez `qtgmc_rs.dll` (`libqtgmc_rs.so` sous Linux, `libqtgmc_rs.dylib` sous
 macOS), ou rangez-la dans le dossier des greffons, qui se chargent tout seuls :
@@ -347,11 +348,19 @@ La fonction s'appelle `QTGMC_rs` pour pouvoir voisiner avec le script d'origine.
 qu'on y touche, et `Prefetch` est inutile : le travail est déjà réparti entre les cœurs.
 
 **Dans VirtualDub**, sous Windows, rangez `qtgmc.vdf` dans le dossier `plugins64`, à côté du
-programme. Cela vaut pour VirtualDub2 et pour l'original, VirtualDub 1.10.4, l'un et l'autre en 64
-bits. QTGMC est alors dans la liste des filtres (*Video > Filters > Add*). Mettez-le en premier,
-avant tout ce qui recadre ou agrandit l'image. Il double de lui-même la cadence ; son dialogue a les
-réglages courants, et une ligne où écrire les autres. Un VirtualDub de 32 bits ne peut pas
-l'accueillir : désentrelacez alors la capture avec le programme, et ouvrez-y le résultat.
+programme. Cela vaut pour VirtualDub2 et pour l'original, VirtualDub 1.10.4. QTGMC est alors dans la
+liste des filtres (*Video > Filters > Add*). Mettez-le en premier, avant tout ce qui recadre ou
+agrandit l'image. Il double de lui-même la cadence ; son dialogue a les réglages courants, et une
+ligne où écrire les autres.
+
+**Si votre VirtualDub2 ou votre AviSynth+ est de 32 bits**, prenez plutôt l'archive `windows-x86` :
+`qtgmc.vdf` va alors dans `plugins32`, et `qtgmc_rs.dll` dans `plugins+`. Il lui faut Windows 10 ou
+11, comme au programme. Les images sont les mêmes, à l'octet près. Mais si vous avez le choix,
+préférez les 64 bits. En 32, le processeur ne prête à un programme que la moitié de ses registres,
+et QTGMC va aux quatre cinquièmes de sa vitesse. Et tout doit tenir dans 2 Go : c'est bien assez
+pour une cassette, assez pour du 1080i sur 8 bits avec tous les préréglages sauf `Placebo`, parfois
+trop peu pour du 1080i sur 10 bits. Quand la place manque, le greffon prend plus de temps ; s'il n'y
+arrive toujours pas, il le dit, et votre programme garde la main.
 
 **Dans un logiciel de montage** qui accepte les effets OpenFX, rangez le dossier `QTGMC.ofx.bundle`
 là où il les cherche :

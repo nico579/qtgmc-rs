@@ -979,6 +979,15 @@ taille des blocs, ou à décaler leurs débuts pour que deux plans ne se dispute
 mêmes places du cache, le calcul y perdait dans le premier cas, et n'y gagnait rien dans le
 second.
 
+En 32 bits, les adresses sont comptées, et le greffon en laisse 256 Mo à son hôte
+([`greffons.md`](greffons.md#en-32-bits)). Du moins il le croyait. Dans VirtualDub2, sur une
+cassette, on n'en a trouvé que 68, puis 2. C'était encore ce tas, avec le défaut inverse.
+Au-dessous de 508 Ko, il garde pour lui les blocs qu'on lui rend, et les plans d'une
+cassette sont tous plus petits : le greffon rendait sa mémoire, et l'hôte ne la retrouvait
+pas. `src/addresses.rs` demande maintenant les blocs de 64 Ko et plus droit à Windows, et
+les lui rend de même. Comme la réserve les fait resservir, il en demande peu, et le temps
+n'a pas bougé.
+
 [heapcreate]: https://learn.microsoft.com/en-us/windows/win32/api/heapapi/nf-heapapi-heapcreate
 [avbufferpool]: https://ffmpeg.org/doxygen/trunk/group__lavu__bufferpool.html
 

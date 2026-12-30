@@ -32,7 +32,7 @@ struct Launched<P> {
 /// les étapes oublieraient des résultats qu'on va leur redemander (`MOST`, dans `node`).
 ///
 /// Un programme de 32 bits n'a que 2 Go, qu'il partage avec l'hôte et ses codecs. On s'y tient à huit : une cassette
-/// prend alors 170 Mo quel que soit le processeur, au lieu de 500 quand il a douze fils.
+/// prend alors 190 Mo quel que soit le processeur, au lieu de 500 quand il a douze fils.
 pub fn usual_requests() -> usize {
     let most = if cfg!(target_pointer_width = "32") { 8 } else { 24 };
     (2 * rayon::current_num_threads()).min(most)

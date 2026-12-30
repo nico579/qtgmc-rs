@@ -3,9 +3,9 @@
 //! Elle est écrite en C++. Mais une référence n'y est qu'une adresse, et un objet commence par l'adresse d'une table,
 //! où ses fonctions se suivent dans l'ordre où sa classe les déclare. On peut donc l'écrire aussi en Rust.
 //!
-//! En 32 bits, elle emploie trois conventions d'appel. Le filtre et les fonctions de VirtualDub suivent celle du C ; les
-//! objets, celle de Windows (`system`) quand leur classe la nomme, et sinon la leur ([`method!`]). En 64 bits, il n'y en a
-//! plus qu'une.
+//! En 32 bits, elle emploie trois conventions d'appel. Le filtre et les fonctions de VirtualDub suivent celle du C ;
+//! les objets, celle de Windows (`system`) quand leur classe la nomme, et sinon la leur ([`method!`]). En 64 bits, il
+//! n'y en a plus qu'une.
 //!
 //! Deux fonctions du filtre, `start` et `run`, peuvent finir par une exception de C++ : c'est ainsi que VirtualDub veut
 //! apprendre une erreur. D'où leur `C-unwind`, qui la laisse passer.
