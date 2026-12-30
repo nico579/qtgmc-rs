@@ -337,12 +337,13 @@ QTGMC_rs(Preset="Slower")
 The function is called `QTGMC_rs` so that it can live beside the original script. The sound goes
 through untouched, and `Prefetch` is not needed: the work is already shared between the cores.
 
-**In VirtualDub**, on Windows, put `qtgmc.vdf` in the folder `plugins64`, beside the program. This
-goes for VirtualDub2 and for the original, VirtualDub 1.10.4. QTGMC is then in the list of filters
-(*Video > Filters > Add*). Put it first, before whatever crops or resizes the picture. It doubles
-the frame rate by itself; its dialog has the usual settings, and a line for the others.
+**In VirtualDub**, on Windows, put `qtgmc.vdf` in the folder `plugins64`, beside the program; create
+it if there is none. This goes for VirtualDub2 and for the original VirtualDub, 1.9.11 or 1.10.4.
+QTGMC is then in the list of filters (*Video > Filters > Add*). Put it first, before whatever crops
+or resizes the picture. It doubles the frame rate by itself; its dialog has the usual settings, and
+a line for the others.
 
-**If your VirtualDub2 or your AviSynth+ is a 32-bit one**, take the archive `windows-x86` instead:
+**If your VirtualDub or your AviSynth+ is a 32-bit one**, take the archive `windows-x86` instead:
 `qtgmc.vdf` then goes in `plugins32`, and `qtgmc_rs.dll` in `plugins+`. It needs Windows 10 or 11,
 as the program does. The frames are the same, byte for byte. But if you have the choice, prefer
 64 bits. In 32, the processor lends a program only half of its registers, and QTGMC runs at four
