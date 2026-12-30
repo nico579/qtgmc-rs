@@ -4,6 +4,7 @@
 //! Au-dessous de l'image entière, un vecteur compte toujours en pixels entiers.
 
 use crate::mvtools::vectors::{Blocks, Mv};
+use crate::pool::new_block;
 
 /// Le mouvement de toute l'image, tel qu'on le voit au niveau précédent
 /// (pobEstimateGlobalMVDoubled) : la moyenne des vecteurs voisins du plus fréquent, doublée, puis
@@ -84,7 +85,7 @@ fn mix(vectors: &[Mv], coarse: Blocks, fine: Blocks, pel: usize, unit: i64, resc
     let round = if overlap == 0 { 8 } else { 0 };
 
     let mut mixed = vec![[0i64; 3]; coarse.nbx];
-    let mut out = Vec::with_capacity(fine.count());
+    let mut out = new_block(fine.count());
     for by in 0..fine.nby {
         let row = pair(by, coarse.nby);
         // Sur la première et la dernière rangée, MVTools donne au voisin en x les poids de l'axe y.

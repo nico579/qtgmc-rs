@@ -22,6 +22,7 @@ use super::window::Window;
 use crate::fftw::{Complex, Dft32};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
+use crate::pool::filled;
 use crate::simd::truncate;
 
 /// Le côté d'un bloc, ce que deux voisins ont en commun, et le pas de l'un à l'autre.
@@ -63,7 +64,7 @@ impl Blocks {
         let size = |count: usize| count * STEP + OVERLAP;
         let framed = plane.framed((STEP, STEP), (size(self.across), size(self.down)));
         let mut pixels = [0f32; PIXELS];
-        let mut spectra = vec![Complex::default(); self.across * self.down * WAVES];
+        let mut spectra = filled(self.across * self.down * WAVES, Complex::default());
         for (i, waves) in spectra.chunks_exact_mut(WAVES).enumerate() {
             self.take(&framed, (i % self.across, i / self.across), base as f32, &mut pixels);
             Dft32::r2c(&pixels, waves);
@@ -95,7 +96,7 @@ impl Blocks {
     pub(super) fn join<P: Pixel>(&self, mut spectra: Vec<Complex>, base: i32) -> Plane<P> {
         // La transformée aller et retour multiplie les pixels par leur nombre.
         const SCALE: f32 = 1.0 / PIXELS as f32;
-        let mut pixels = vec![0f32; self.across * self.down * PIXELS];
+        let mut pixels = filled(self.across * self.down * PIXELS, 0f32);
         for (waves, out) in spectra.chunks_exact_mut(WAVES).zip(pixels.chunks_exact_mut(PIXELS)) {
             Dft32::c2r(waves, out);
         }

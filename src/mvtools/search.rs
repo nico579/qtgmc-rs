@@ -29,6 +29,7 @@ use super::Search;
 use super::planes::{Level, Super};
 use super::vectors::{Blocks, Mv};
 use crate::pixel::{Depth, Pixel};
+use crate::pool::filled;
 use cost::{BlockSearch, Window};
 use measure::{Measure, Waves};
 
@@ -104,7 +105,7 @@ impl<'a, P: Pixel> LevelSearch<'a, P> {
             block: BlockSearch::new(measure, rules.pnew),
             rules,
             coarsest: predicted.is_none(),
-            vectors: predicted.unwrap_or_else(|| vec![Mv::default(); blocks.count()]),
+            vectors: predicted.unwrap_or_else(|| filled(blocks.count(), Mv::default())),
             global,
             bad_blocks: 0,
             light: 0,

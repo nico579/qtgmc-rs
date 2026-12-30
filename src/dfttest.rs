@@ -22,6 +22,7 @@ use crate::fftw::{Complex, Dft16};
 use crate::fma::{BaseFma, Fma};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::Plane;
+use crate::pool::filled;
 use crate::simd::{rcp_newton, truncate};
 
 /// Le côté d'un bloc, ses pixels dans une image, et le pas d'un bloc au suivant.
@@ -125,7 +126,7 @@ impl Filter {
     #[inline(always)]
     fn denoise_with<F: Fma, P: Pixel>(&self, stack: &[Plane<P>]) -> Vec<f32> {
         let (w, h) = (stack[0].w, stack[0].h);
-        let mut sums = vec![0f32; w * h];
+        let mut sums = filled(w * h, 0f32);
         let mut pixels = vec![0f32; self.images * PIXELS];
         let mut waves = vec![Complex::default(); self.dft.complex_len()];
         for y in (0..=h - SIDE).step_by(STEP) {

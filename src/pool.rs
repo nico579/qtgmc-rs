@@ -7,6 +7,8 @@
 //! On garde donc les derniers blocs rendus, et ils resservent tels quels. Les logiciels de vidéo ont
 //! presque tous leur réserve : AVBufferPool dans ffmpeg, MemoryUse dans VapourSynth.
 
+#[cfg(all(windows, target_pointer_width = "32"))]
+use crate::addresses::fit;
 use std::collections::VecDeque;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
@@ -103,7 +105,7 @@ impl<T> Pool<T> {
 
 /// Ce que dit la panique d'un calcul à qui la mémoire a manqué.
 pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
-    "not enough memory: this video needs more than a 32-bit program can have. Use the 64-bit version."
+    "not enough memory, and a 32-bit program cannot have more: use the 64-bit version"
 } else {
     "not enough memory"
 };
@@ -114,7 +116,7 @@ pub const NO_ROOM: &str = if cfg!(target_pointer_width = "32") {
 /// travaille depuis une heure. Une panique se rattrape : le greffon recommence avec moins d'images de front (`hosted`)
 /// ou, s'il n'y peut rien, dit ce qui manque à son hôte, qui garde la main. Celle-ci ne s'annonce donc pas d'elle-même,
 /// comme le font les autres.
-fn new_block<T>(n: usize) -> Vec<T> {
+pub fn new_block<T>(n: usize) -> Vec<T> {
     let spared = || {
         // Ce que la réserve gardait fera peut-être l'affaire.
         u8::pool().empty();
@@ -125,49 +127,23 @@ fn new_block<T>(n: usize) -> Vec<T> {
     take(n).or_else(spared).unwrap_or_else(|| resume_unwind(Box::new(NO_ROOM)))
 }
 
-/// Le bloc, si le système l'a, et si l'hôte n'en est pas trop à l'étroit.
-///
-/// Un programme de 32 bits n'a que 2 Go d'adresses, 4 s'il les demande, et nous les partageons avec lui : on lui en
-/// laisse 256 Mo, car il ne saurait peut-être pas, lui, se passer de ce qu'il veut. En deçà, on ne prend plus que ce
-/// qui ne lui ôte rien : une place déjà rendue, que Windows gardait sous la main.
+/// Le bloc, si le système l'a et si l'hôte garde sa part.
 fn take<T>(n: usize) -> Option<Vec<T>> {
-    const LEFT_TO_THE_HOST: u64 = 256 << 20;
-    let (mut block, before) = (Vec::new(), free_addresses());
-    block.try_reserve_exact(n).ok()?;
-    let after = free_addresses();
-    (after >= LEFT_TO_THE_HOST.min(before)).then_some(block)
-}
-
-/// Combien d'octets un programme de 32 bits peut encore adresser.
-#[cfg(all(windows, target_pointer_width = "32"))]
-fn free_addresses() -> u64 {
-    /// MEMORYSTATUSEX, dans l'API de Windows. Des adresses : combien il y en a, et combien sont libres.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Status {
-        size: u32,
-        load: u32,
-        physical: [u64; 2],
-        page_file: [u64; 2],
-        addresses: [u64; 2],
-        extended: u64,
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GlobalMemoryStatusEx(status: *mut Status) -> i32;
-    }
-
-    let mut status = Status { size: size_of::<Status>() as u32, ..Status::default() };
-    // SAFETY : Windows ne remplit que cette structure, dont on lui dit la taille.
-    let known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
-    if known { status.addresses[1] } else { u64::MAX }
+    let mut block = Vec::new();
+    (fit(n.saturating_mul(size_of::<T>())) && block.try_reserve_exact(n).is_ok()).then_some(block)
 }
 
 /// En 64 bits, les adresses ne manquent pas : seul le système sait s'il a encore de la mémoire.
 #[cfg(not(all(windows, target_pointer_width = "32")))]
-fn free_addresses() -> u64 {
-    u64::MAX
+fn fit(_bytes: usize) -> bool {
+    true
+}
+
+/// `n` fois `value`, dans un bloc neuf : `vec!`, pour ce qui grandit avec l'image sans être un plan.
+pub fn filled<T: Copy>(n: usize, value: T) -> Vec<T> {
+    let mut block = new_block(n);
+    block.resize(n, value);
+    block
 }
 
 /// Les pixels d'un plan, qui se lisent comme une tranche. Quand plus personne ne s'en sert, leur

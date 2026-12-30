@@ -7,6 +7,7 @@
 
 use crate::clip::Node;
 use crate::pixel::Depth;
+use crate::pool::filled;
 
 /// Un vecteur et sa SAD, dans la disposition de C : `search::rows` lit x et y d'un seul coup.
 #[repr(C)]
@@ -115,7 +116,7 @@ impl VectorField {
         depth: Depth,
     ) -> VectorField {
         let nowhere = Mv { x: 0, y: 0, sad: ((blocks.blk * blocks.blk) as i64) << depth.bits() };
-        let field = |level: usize| vec![nowhere; blocks.at_level(level).count()];
+        let field = |level: usize| filled(blocks.at_level(level).count(), nowhere);
         let coarser = (1..levels).map(field).collect();
         VectorField { blocks, pel, chroma, depth, valid: false, mv: field(0), coarser }
     }

@@ -10,6 +10,7 @@ use super::{Mv, VectorClip, VectorField};
 use crate::clip::Clip;
 use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
+use crate::pool::filled;
 
 /// MFlowBlur, avec `prec=1` : l'image n, étalée sur `blur` pour cent de l'intervalle entre deux
 /// images. Elle lit les vecteurs qui mènent à elle : ceux de l'image d'avant vers la suivante
@@ -99,7 +100,7 @@ impl Course {
             // MVTools range les vecteurs sur 16 bits ; il les réduit de moitié pour la chroma.
             let halve = usize::from(ratio == 2);
             let small: Vec<i16> = field.mv.iter().map(|v| coordinate(v) as i16 >> halve).collect();
-            let mut out = vec![0; w * h];
+            let mut out = filled(w * h, 0);
             enlarge(&small, (field.blocks.nbx, field.blocks.nby), (w, h), |x, y, v| {
                 let place = along(x, y) as i32 * pel;
                 out[y * w + x] = v.min(length as i32 * pel - place - 1).max(-place);

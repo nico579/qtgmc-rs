@@ -22,6 +22,7 @@ use crate::clip::Clip;
 use crate::fma::{BaseFma, Fma};
 use crate::pixel::{Depth, Pixel};
 use crate::plane::{Plane, folded, mirrored};
+use crate::pool::filled;
 use path::Scratch;
 
 /// Les réglages d'eedi3m.EEDI3 que QTGMC emploie, avec les valeurs par défaut du greffon.
@@ -139,7 +140,7 @@ impl Eedi3 {
     ) -> Plane<P> {
         let (w, h) = (src.w, src.h);
         let mut image = src.clone();
-        let mut directions = vec![0i8; h / 2 * w];
+        let mut directions = filled(h / 2 * w, 0i8);
         let mut scratch = Scratch::new(self, w);
         for (k, directions) in directions.chunks_exact_mut(w).enumerate() {
             // La ligne absente suit la ligne k - parity de la trame.

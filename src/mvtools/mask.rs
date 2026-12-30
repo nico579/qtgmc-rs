@@ -12,6 +12,7 @@ use super::{Mv, VectorClip, VectorField};
 use crate::clip::{Clip, Format};
 use crate::pixel::Pixel;
 use crate::plane::{Frame, Plane};
+use crate::pool::filled;
 
 /// Les deux masques de MMask dont QTGMC se sert.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,7 +75,7 @@ fn per_block(field: &VectorField, kind: MaskKind, ml: f64) -> Vec<i32> {
 fn mask_plane<P: Pixel>(small: &[i32], field: &VectorField, (xr, yr): (usize, usize), fmt: Format) -> Plane<P> {
     let (w, h) = field.blocks.covered();
     let (w, h) = (w / xr, h / yr);
-    let mut covered = vec![P::default(); w * h];
+    let mut covered = filled(w * h, P::default());
     enlarge(small, (field.blocks.nbx, field.blocks.nby), (w, h), |x, y, v| covered[y * w + x] = P::new(v));
     Plane::from_rows(fmt.w / xr, fmt.h / yr, |y, out| {
         let row = &covered[y.min(h - 1) * w..][..w];
