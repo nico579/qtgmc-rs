@@ -424,7 +424,8 @@ l'original a une réponse, le port donne la même. Les outils sont dans [`tools/
 voudrait [refaire l'expérience](docs/verification.md). Et pour qui n'a pas VapourSynth, `cargo test`
 dessine quatre petits films, de 8, 10 et 16 bits, les désentrelace de cinquante façons, et retrouve
 l'empreinte des images de havsfunc. Le greffon passe par les mêmes cinquante façons dans un vrai
-VapourSynth, sur chacune des cinq sortes de machines pour lesquelles nous publions.
+VapourSynth, sur chacune des cinq sortes de machines pour lesquelles nous publions, et dans un vrai
+AviSynth+, de 64 et de 32 bits.
 
 Au-delà de 8 bits, l'original lui-même fait quelques erreurs : certains de ses seuils ne grandissent
 pas comme les nombres, et l'image sort un peu trop claire, ou garde presque tout son bruit. Là, le

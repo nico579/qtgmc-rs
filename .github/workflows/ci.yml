@@ -81,6 +81,18 @@ jobs:
           esac
           python tools/check_plugin.py "target/release/$library" target/release/qtgmc target/tmp/images-*.y4m
 
+      # Puis dans AviSynth+, chez qui QTGMC est né. Notre greffon ne s'y ouvre que sous Windows.
+      - name: Apporter AviSynth+
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/avisynth
+
+      - name: Essais du greffon dans AviSynth+
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python tools/check_plugin.py --avisynth avisynth/x64/AviSynth.dll \
+            target/release/qtgmc_plugin.dll target/release/qtgmc target/tmp/images-*.y4m
+
       # La commande de tous les jours a besoin de ffmpeg, que ces machines n'ont pas ; chaque système
       # l'installe à sa façon. Sauf le Mac à puce Intel : Homebrew n'a plus de ffmpeg tout prêt pour lui,
       # et le compilerait.
@@ -101,7 +113,7 @@ jobs:
 
   # Le greffon existe aussi en 32 bits, pour les VirtualDub et les AviSynth+ qui le sont restés. Le même
   # processeur n'y offre que la moitié de ses registres, et quelques noyaux s'y écrivent autrement : tous les
-  # essais y repassent. Sauf celui de VapourSynth, qui ne se fait plus en 32 bits.
+  # essais y repassent. Sauf celui de VapourSynth, qui ne se fait plus en 32 bits : AviSynth+ le remplace.
   trente-deux-bits:
     name: essais windows-latest, 32 bits
     runs-on: windows-latest
@@ -123,3 +135,21 @@ jobs:
 
       - name: Essais
         run: cargo test --release --workspace --locked
+
+      # Un hôte de 32 bits demande un Python de 32 bits.
+      - name: Installer Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: x86
+
+      - name: Apporter AviSynth+
+        uses: ./.github/actions/avisynth
+
+      - name: Essais du greffon dans AviSynth+
+        shell: bash
+        run: |
+          cargo build --release --workspace --locked
+          built="target/$CARGO_BUILD_TARGET"
+          python tools/check_plugin.py --avisynth avisynth/x86/AviSynth.dll \
+            "$built/release/qtgmc_plugin.dll" "$built/release/qtgmc" "$built"/tmp/images-*.y4m

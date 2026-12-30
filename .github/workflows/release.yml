@@ -203,6 +203,17 @@ jobs:
           "$python" -m pip install --quiet vapoursynth==83
           "$python" tools/check_plugin.py "$PLUGIN" "./$ASSET/$EXE" target/tmp/images-*.y4m
 
+      # Et de même dans AviSynth+, où il ne s'ouvre que sous Windows.
+      - name: Apporter AviSynth+
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/avisynth
+
+      - name: Éprouver le greffon dans AviSynth+
+        if: runner.os == 'Windows'
+        run: |
+          python tools/check_plugin.py --avisynth avisynth/x64/AviSynth.dll \
+            "$PLUGIN" "./$ASSET/$EXE" target/tmp/images-*.y4m
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ startsWith(matrix.os, 'macos') && 'moitie' || 'qtgmc-plugins' }}-${{ matrix.asset }}
@@ -239,8 +250,7 @@ jobs:
           cp README.md README.fr.md LICENSE CREDITS.md THIRD-PARTY-LICENSES.txt "$ASSET"
           7z a -tzip "$ASSET.zip" "$ASSET"
 
-      # Il n'y a plus de VapourSynth de 32 bits où le charger. Les essais jouent VirtualDub et AviSynth+ à sa place,
-      # et retrouvent les images de havsfunc.
+      # Les essais jouent VirtualDub et AviSynth+, et retrouvent les images de havsfunc.
       - name: Éprouver
         run: cargo test --release --locked --workspace
 
@@ -258,6 +268,16 @@ jobs:
           plugin = ctypes.CDLL(os.path.abspath(os.environ["ASSET"] + "/qtgmc.vdf"))
           for door in ("FilterModModuleInit", "VirtualdubFilterModuleInit2", "avisynth_c_plugin_init2"):
               print(door, getattr(plugin, door))
+
+      # Puis le vrai AviSynth+ de 32 bits. De VapourSynth, il n'y en a plus.
+      - name: Apporter AviSynth+
+        uses: ./.github/actions/avisynth
+
+      - name: Éprouver le greffon dans AviSynth+
+        run: |
+          built="target/$CARGO_BUILD_TARGET"
+          python tools/check_plugin.py --avisynth avisynth/x86/AviSynth.dll \
+            "$ASSET/qtgmc_rs.dll" "$built/release/qtgmc" "$built"/tmp/images-*.y4m
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
