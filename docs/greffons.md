@@ -318,6 +318,17 @@ les copies qui regardent le même endroit du même film s'en partagent une. On r
 pas servi depuis dix secondes : un montage compte parfois cent clips, quand une chaîne tient
 quelques centaines de mégaoctets, et cinq fois plus en 1080i.
 
+Baselight va plus loin. Il fait une copie pour chaque image, et la jette dès qu'elle l'a rendue. La
+chaîne partait avec elle, et tout recommençait à l'image suivante. Le résultat était juste, mais un
+lecteur de doom9 n'en tirait que [sept images par seconde][baselight] sur un Mac M2, quand notre
+petit portable en fait cinquante ailleurs. Une copie qui s'en va laisse donc maintenant sa chaîne à
+la suivante, et ce qu'elle savait du clip. Dans le logiciel de montage que jouent nos essais, réglé
+pour en user comme Baselight, on passe ainsi de 4 à 50 images par seconde, sur un film de 720 pixels
+sur 480. Et comme personne ne nous dit que l'export est fini, un veilleur rend la mémoire dix
+secondes après la dernière image.
+
+[baselight]: https://forum.doom9.org/showthread.php?p=2053928#post2053928
+
 ### Qui attend qui
 
 Pour que deux fils n'écrivent pas ensemble au même endroit, on y met un verrou : le second attend
@@ -342,7 +353,8 @@ Nos essais n'avaient rien vu, parce que le logiciel de montage qu'ils jouent ne 
 | DaVinci Resolve 20.3.2, version gratuite, sous Windows | essayé |
 | Natron 2.5.0 | essayé |
 | BananaV 0.4.0 | essayé |
-| VEGAS Pro, Nuke, Fusion, Baselight | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
+| Baselight, sous macOS | [un lecteur de doom9][baselight] s'en sert ; nous ne l'avons pas nous-mêmes |
+| VEGAS Pro, Nuke, Fusion | pas encore essayés ; d'après leur description, ils donnent ce qu'il faut |
 | Kdenlive, Shotcut | impossible : leur moteur commun, MLT, ne donne à un effet que l'image du moment |
 
 Si vous vous servez de l'un des autres, [dites-nous](https://github.com/nico579/qtgmc-rs/issues) ce
@@ -351,8 +363,8 @@ qu'il en est.
 Deux précautions valent partout. L'effet doit venir en premier, avant tout ce qui agrandit ou
 déplace l'image : une fois l'image étirée, ses lignes ne sont plus celles des trames, et rien ne les
 retrouvera. Pour la même raison, le montage doit avoir la taille de la vidéo quand le logiciel met
-le clip à cette taille avant d'appliquer les effets, comme le fait DaVinci Resolve. Et le logiciel
-ne doit pas désentrelacer de son côté.
+le clip à cette taille avant d'appliquer les effets, comme le font DaVinci Resolve et Baselight. Et
+le logiciel ne doit pas désentrelacer de son côté.
 
 Or DaVinci Resolve et VEGAS Pro le font d'office. Le premier, depuis sa version 17, [désentrelace de
 lui-même][resolve17] tout clip entrelacé qu'on pose dans un montage progressif. On l'en empêche en
@@ -451,9 +463,9 @@ et l'on remonte à 59.
 
 Les essais de `cargo test -p qtgmc-plugin` jouent eux-mêmes le logiciel de montage : ils coupent un
 clip au milieu d'une image, changent la source en cours de route, demandent un réglage impossible,
-font deux copies de l'effet, comptent les voisines à la façon de Resolve, en donnent de fausses dans
-un aperçu, et rendent une image pendant que l'autre attend. Ils jouent aussi VirtualDub, lui font
-proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
+font deux copies de l'effet, ou une par image, comptent les voisines à la façon de Resolve, en
+donnent de fausses dans un aperçu, et rendent une image pendant que l'autre attend. Ils jouent aussi
+VirtualDub, lui font proposer tous ses formats, et poussent les boutons du dialogue sans le montrer.
 
 ## Ce qu'il ne fait pas
 
