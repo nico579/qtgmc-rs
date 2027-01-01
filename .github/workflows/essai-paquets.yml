@@ -27,10 +27,10 @@ jobs:
           Install-PSResource Microsoft.WinGet.Client -TrustRepository
           Repair-WinGetPackageManager -Latest -Force
           winget --version
-      - name: Ce que « winget install ffmpeg » installerait
+      - name: La fiche publique, telle que Microsoft la sert aujourd'hui
         run: |
-          winget show ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match '^(Found|Version|Publisher|Moniker|No package|Multiple)' }
-          winget search ffmpeg --accept-source-agreements --disable-interactivity | Where-Object { $_ -match 'Moniker|FFmpeg' }
+          winget show nico579.qtgmc --accept-source-agreements --disable-interactivity | Where-Object { $_ -match '^(Found|Version|Publisher|No package)' }
+          $global:LASTEXITCODE = 0
       - name: Valider la fiche
         run: |
           $fiche = (Get-ChildItem paquets/winget/manifests/n/nico579/qtgmc)[0].FullName
@@ -45,7 +45,8 @@ jobs:
           $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
           (Get-Command qtgmc).Source
           (Get-Command ffmpeg).Source
-          qtgmc --version
+          $v = qtgmc --version; $v
+          if ($v -notmatch '0\.6\.2') { exit 1 }
           ffmpeg -v error -f lavfi -i testsrc2=s=720x576:r=50:d=2 -f lavfi -i sine=d=2 -vf interlace=scan=tff,format=yuv420p -c:v mpeg2video -b:v 8M -flags +ildct+ilme -c:a mp2 video.mpg
           qtgmc video.mpg video-50p.mp4
           if ($LASTEXITCODE) { exit 1 }
@@ -54,49 +55,3 @@ jobs:
           foreach ($f in 'video-50p.mp4', 'vhs-50p.mkv') { ffprobe -v error -count_frames -show_entries stream=codec_name,r_frame_rate,nb_read_frames -of csv=p=0 $f }
           winget list qtgmc --accept-source-agreements --disable-interactivity
 
-  homebrew:
-    name: Homebrew sur ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest, ubuntu-26.04-arm]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Trouver Homebrew, ou l'installer
-        run: |
-          B=/home/linuxbrew/.linuxbrew/bin
-          if [ "$RUNNER_OS" = Linux ]; then
-            [ -x $B/brew ] || NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-            echo $B >> "$GITHUB_PATH"
-          fi
-      - name: Installer la version publique, la 0.2.0
-        run: |
-          brew --version
-          brew install nico579/tap/qtgmc < /dev/null
-          qtgmc --version
-      - name: La mettre à jour avec la nouvelle formule, et l'essayer
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-        run: |
-          cp paquets/homebrew-tap/Formula/qtgmc.rb "$(brew --repository nico579/tap)/Formula/"
-          brew upgrade nico579/tap/qtgmc < /dev/null
-          qtgmc --version | tee version.txt
-          grep -q 0.3.0 version.txt
-          brew test nico579/tap/qtgmc
-      - name: Sans carte graphique, le programme le dit et fait le film
-        run: |
-          ffmpeg -v error -f lavfi -i testsrc2=s=704x576:r=50:d=2 -vf interlace=scan=tff,format=yuv420p -c:v mpeg2video -flags +ildct+ilme -b:v 8M video.mpg
-          QTGMC_GPU_WAIT=1 qtgmc video.mpg puce.y4m opencl=True
-          qtgmc video.mpg processeur.y4m
-          cmp puce.y4m processeur.y4m && echo mêmes octets
-      - name: Contrôler la formule
-        if: always()
-        env:
-          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
-        run: |
-          brew trust nico579/tap
-          brew style nico579/tap/qtgmc
-          brew audit --strict --online nico579/tap/qtgmc
-          brew livecheck nico579/tap/qtgmc

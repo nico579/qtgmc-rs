@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: nico579.qtgmc
-PackageVersion: 0.3.0
+PackageVersion: 0.6.2
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -10,10 +10,10 @@ NestedInstallerFiles:
 Dependencies:
   PackageDependencies:
   - PackageIdentifier: Gyan.FFmpeg
-ReleaseDate: 2026-12-25
+ReleaseDate: 2026-12-30
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/nico579/qtgmc-rs/releases/download/v0.3.0/qtgmc-windows-x86_64.zip
-  InstallerSha256: D34CA54C96D2EEC54BB89A1FBC1D5C96797199B02E4D4ED805EE181205B0BCD0
+  InstallerUrl: https://github.com/nico579/qtgmc-rs/releases/download/v0.6.2/qtgmc-windows-x86_64.zip
+  InstallerSha256: 21A6D4CA8724B6F71CF1813FD6D6E24D0FAD24853B017F74AAD10A6F40B5E4B4
 ManifestType: installer
 ManifestVersion: 1.28.0
